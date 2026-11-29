@@ -1,14 +1,29 @@
 # 变更记录
 
-## [Unreleased]
+## [1.7.0] - 2026-11-30
 
-- v1.6 TCP 帧级时间对齐：TCP 分段记录捕获时间，RFC4571 帧映射到首个分段；新增 RTP/PS 帧索引（帧号、抓包时间、RTP 序号/时基、关键帧），媒体页曲线与视频双向定位，无索引时优雅降级。
-- v1.6 NAT / SDP 拓扑：新增只读 `/tasks/:id/nat-topology` 与 `NatTopology.vue`，以实线/虚线对照实际 RTP 与 SDP 声明，标出 IP/端口 mismatch 与 NAT 出口；接入智能洞察与会话详情，支持键盘、文本替代与双主题。
-- v1.6 跨抓包候选配对：新增只读 `/comparisons/candidates`，按 ±3 秒时间窗 + SSRC / SDP y= / Payload Type / 设备通道打分；候选默认不绑定，工程师在双包对比页确认后以 `confirmed_pairs` 写入快照。
-- v1.5 视觉降噪与前端底座：品牌红收敛到 Logo 与唯一主 CTA，常规数据/交互/焦点统一精密钢蓝，新增 `--color-*` 语义令牌并保留旧令牌别名；修正 `--space-7/8` 阶梯倒挂，深色 Bento 面板改用 7% 白线 + 两档灰阶。
+### v1.7 极端性能与交付闭环
+
+- 原始报文改为定高虚拟列表：一次加载最多 50,000 行、只渲染可视区 ±10 行；J/K/↑/↓、Enter、选中态与详情联动保留。50,000 行基准 60.6 FPS、17 个行节点 / 327 个整页节点。
+- SIP 长会话窗口化：超过 500 条时渲染窗口封顶 120 条，保留分页、缩放/平移与跳原始帧；5,000 条基准 60.2 FPS、120 hit / 863 SVG 节点，翻页约 302 ms；消息明细表限制前 500 行。
+- 新增单文件脱敏离线 HTML 报告：内联 CSS/JS/SIP 梯形图 SVG，默认隐藏 IP 与 20 位设备编码，认证/密码字段始终移除；所有动态文本转义、无外部资源、1 MB 上限自动截断并注明。代表性报告 13,982 字节。
+- 新增 100 MB PCAP 基准脚本与手动 workflow；本机无 TShark 时如实标记 extract skipped，Python RTP 统计/帧索引 0.41 s（74,051 帧，约 180,667 包/秒）。
+- 首屏同步 JS 108.3 KB，保留 110 KB 门禁（≤100 KB 目标未达成，原因与后续压缩计划见 PR/docs）。
+
+### v1.6 协议深度与排障可视化
+
+- TCP 帧级时间对齐：TCP 分段记录捕获时间，RFC4571 帧映射首个分段；新增 RTP/PS 帧索引（帧号、抓包时间、RTP 序号/时基、关键帧），媒体页曲线与视频双向定位，无索引优雅降级。
+- NAT / SDP 拓扑：只读 `/tasks/:id/nat-topology` 与 `NatTopology.vue`，实线/虚线对照实际 RTP 与 SDP 声明，标出 IP/端口 mismatch 与 NAT 出口；接入洞察与会话详情，支持键盘、文本替代与双主题。
+- 跨抓包候选配对：只读 `/comparisons/candidates`，按 ±3 秒时间窗 + SSRC / SDP y= / Payload Type / 设备通道打分；候选默认不绑定，工程师确认后以 `confirmed_pairs` 写入快照。
+
+### v1.5 视觉降噪与前端底座
+
+- 品牌红收敛到 Logo 与唯一主 CTA，常规数据/交互/焦点统一精密钢蓝，新增 `--color-*` 语义令牌并保留旧令牌别名；修正 `--space-7/8` 阶梯倒挂，深色 Bento 面板改用 7% 白线 + 两档灰阶。
 - 全局 CSS 入口 4 → 3，`desktop-workspace.css` 合并进 `theme.css`，`insight.css` 下沉到视图 scoped 样式，`verdict.css`/`workstation.css` 按使用方 scoped 加载；字体栈只由 `tokens.css` 导出。
 - 新增 `useShortcuts`（Esc 分层关闭、`[`/`]`、Ctrl+1~5、`/`、J/K、Enter 跳转、`?` 速查）；ConfirmDialog 统一为 `role="dialog"` 并置于 AI 抽屉之上；底部状态栏加入快捷键入口。
 - 新增 `scripts/capture-uiux.mjs` 与隔离合成数据种子，覆盖工作台/总览/SIP 双主题截图、横向溢出、红色 CTA 计数与键盘行为断言；修复结果页固定导航 12px 横向溢出。
+
+## [Unreleased]
 
 - 前端视觉重写（分支 `rem/ux-visual-redesign`）：洞察页 verdict hero + 根因链 stepper + 5 阶段速览收进首屏第一视觉单元，工作台只留一行结论条加跳转、诊断页顶部收敛为计数条加链回洞察（F1 落地）；视觉系统重做 token（字阶 / 间距 / 阴影，明暗双主题，状态色语义不变）、App 外壳（设置入口只留顶栏）、共享空 / 加载 / 错误态；AI 会诊入口改成“请专家看一眼”，会诊状态芯片挂在结论区，无 Key 不卡人；只改 `frontend/`，无新依赖，首屏 105.0 / 110 KB，前端测试 150 项通过。未做：阶段内真实包数进度（需后端下发已处理包数）、深色主题逐屏目视与对比度审计。
 - 合并 main（12 提交，至 1e4f3c1）：合入 SIP-004/SIP-006/SDP-002 规则重校准、根因链共享渲染、阶段状态语义统一、link verdict、SIP-001 短抓包防护、黑屏诊断补全、工作台共享指标阈值、指标判定语义集中化等；4 文件 6 处冲突已解（取消任务补队列撤队、删除任务合入清理中登记与审计、Packet 索引两边全留、根因链改走共享 RootCauseChain 组件），两边改动均保留；洞察页以 :deep 样式复刻 stepper 呈现，insight.css 里孤儿的 .ins-rc-chain/.ins-rc-stepper/.ins-rc-node/.ins-rc-next 规则已清理。

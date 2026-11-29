@@ -162,6 +162,56 @@ node scripts/capture-uiux.mjs --skip-build --python backend/.venv/Scripts/python
 3. 打开 **双包对比**，选择两个已完成任务；候选列表默认不勾选，逐一确认后创建快照，对比结果中出现 `method=confirmed` 的人工绑定；不勾选直接创建则不会绑定候选。
 4. 回归：工作台导入、SIP 时序（Enter 跳报文）、报文表、AI 面板、既有对比快照打开。
 
+## v1.7 极端性能与交付闭环
+
+### 大报文表与时序图
+
+- `PacketsView.vue` 改为定高虚拟列表（36 px 行高，可视区 ±10 行）：非嵌入视图一次加载最多 50,000 行，只渲染窗口内 `<tr>`，用上下占位行维持滚动高度。过滤/排序/分页变化会重置滚动与索引；选中态、右侧详情、J/K/↑/↓ 步进和 Enter 打开报文的原有行为保留。
+- J/K 与方向键在虚拟列表上通过 `workspace-shortcut-step` 交给视图移动完整数据集的选中项，视图再滚动并聚焦对应行；其他页面仍走原有 DOM 行步进。
+- `SipLadder.vue` 超过 500 条时把渲染窗口封顶为 120 条（`effectivePageSize`），保留分页、缩放、平移、节点选中与跳原始帧；页脚提示“长会话窗口化”。SipView 的消息明细表额外限制为前 500 行，超出时提示用方法/Call-ID 过滤。
+- 基准脚本 `scripts/bench-ui.mjs`（隔离后端 + Edge CDP，默认 50,000 报文 / 5,000 SIP）：
+
+| 指标 | 实测 |
+| --- | --- |
+| 报文表实际渲染 `<tr>` | 17 |
+| 报文表整页 DOM 节点 | 327 |
+| 50,000 行程序化滚动 | **60.6 FPS**（2,012 ms / 122 帧，最大帧间隔 17 ms） |
+| J 键虚拟列表步进 | 选中 `data-packet-id=1`，DOM 行仍 17 |
+| SIP 5000 条当前页 hit 节点 | 120（SVG 863 节点） |
+| SIP 时序滚动 | **60.2 FPS**（2,011 ms / 121 帧） |
+| SIP 翻页（第 1 → 2 页） | 302 ms，仍 120 hit |
+| SIP 页面总 DOM（含消息表上限 500） | 6,280 |
+
+环境：Windows 11、Edge 158.0.4370.45 headless、1440×900、无 GPU。headless 合成器的 FPS 只作参考，DOM 节点数与窗口行数是确定性证据。
+
+### 一键导出脱敏离线 HTML 报告
+
+- `/api/v1/tasks/{id}/report?format=html` 改为调用 `report.build_standalone_html()`：单文件内联 CSS/JS/SIP 梯形图 SVG，包含一眼结论、根因链、阶段表、会话、媒体流、诊断与证据、纯文本范围声明；无外部 CDN、字体或图片引用。
+- 脱敏默认开启：IPv4/IPv6 → `[IP]`/`[IPv6]`，20 位国标设备编码 → `[设备ID]`；`Authorization` / `Proxy-Authorization` / `WWW-Authenticate` / 密码类字段**无论开关如何都移除**。界面提供 IP/设备两个开关、认证字段常开只读与风险提示。
+- 安全：所有任务/SIP/诊断文本经 `html.escape`；恶意 `<script>`、`<img onerror>` 样本断言不会原样出现。自包含断言禁止 `src/href=http`、`@import`、`url(http)`。
+- 体积：代表性演示报告 **13,982 字节**；硬上限 **1,000,000 字节**，超出时按 240→100→40→0 条 SIP、200→100→40→20 条诊断等阶梯裁剪，并在报告内注明“已自动截断”，最终仍以 `</html>` 收尾。
+- 前端新增 `ExportReportDialog.vue`：洞察页与工作台结果页入口，支持脱敏开关、生成进度、错误与实际体积提示；确认后直接下载 HTML。
+
+### 100MB PCAP 基准与 JS 门禁
+
+- `scripts/bench-100mb.py` 生成合法 100 MB UDP/RTP pcap 并测量：本机 Windows 11 / Python 3.14.10 / 无 TShark 环境下，生成 74,051 帧耗时 0.141 s；Python RTP 统计与帧索引构建 **0.41 s（180,667 包/秒，索引封顶 6000 帧）**。真实 `extract_udp_rtp_and_rtcp` 因缺 TShark 标记为 `skipped`，未编造数字。
+- 新增手动工作流 `.github/workflows/bench.yml`（workflow_dispatch，安装 tshark/ffmpeg）可在具备外部工具的环境运行 100 MB 基准并上传 `build/bench-100mb.json`；不进入常规 PR CI。
+- 首屏 JS：v1.6 108.1 KB → 当前 **108.3 KB**，现有 `npm run budget` 门禁保持 **110 KB**（CI 已执行）。走查目标 ≤100 KB 本轮未达成：入口静态依赖为 Vue 43.9 KB + 应用壳 64.2 KB，导出对话框已改为异步 chunk（节省约 1.6 KB）；在不删除 v1.5 快捷键/模态栈与 v1.6 组件的前提下，未找到低风险再压 8 KB 的方案，因此保留 110 KB 并记录后续压缩计划（评估 Vue 3 运行时裁剪、把更多共享组件改为按路由异步、减少首屏同步工具模块）。
+
+### 测试与产物
+
+- 后端 **513 passed, 8 skipped**（新增单文件报告 3、报告 API 1；v1.6 基线 509）。
+- 前端 lint、**199 passed**（新增虚拟窗口 4、报告导出 2、窗口化 J/K 1、SIP 窗口 1；v1.6 基线 191）、build、budget 通过。
+- 截图：[原始报文虚拟列表浅色](screenshots/uiux/v17/packets-light.png) / [深色](screenshots/uiux/v17/packets-dark.png)、[导出选项浅色](screenshots/uiux/v17/report-dialog-light.png) / [深色](screenshots/uiux/v17/report-dialog-dark.png)。
+- 基准原始数据：`build/bench-report.json`、`build/bench-100mb.json`（构建目录，不入库；数值已记录在上表/本节）。
+
+### 手工验证
+
+1. 打开原始报文（大任务）：滚动 50,000 行应保持 60 FPS 左右，DOM 行数约 20；J/K/↑/↓ 可继续步进并按需滚动，Enter 打开详情；修改过滤条件后列表回到第 1 页顶部且选中态清空。
+2. SIP 信令 5,000 条：页脚显示“长会话窗口化”，每页 120 条；缩放、拖拽、选中、跳原始报文正常；消息明细表只渲染前 500 行并提示过滤。
+3. 洞察/结果页 → 导出报告：默认全脱敏，输入项显示风险提示；生成后离线打开 HTML，确认无网络请求、SIP 梯形图与结论/根因链存在；含恶意文本的抓包不会执行脚本。
+4. 100 MB 基准与管理端工作流按上文命令/手动 workflow 运行。
+
 ## 待补验收
 - AI 联网提交、流式报告与停止生成需要已配置的服务及明确的发送确认。本次只验证了本地界面和现有自动化测试。
 - 未操作真实网卡采集、批量删除本地业务数据，也未执行逐组件对比度审计。

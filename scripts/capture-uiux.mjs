@@ -353,6 +353,18 @@ async function main() {
       { name: 'diagnostics', path: `/diagnostics?task=${taskId}`, task: true, wait: '.findings-layout .diag-card' },
       { name: 'media', path: `/media?task=${taskId}`, task: true, wait: '.page' },
       { name: 'tasks', path: '/tasks', task: false, wait: '.task-list table' },
+      { name: 'packets', path: `/packets?task=${taskId}`, task: true,
+        wait: '.pkt-tbl tbody tr[data-packet-id]' },
+      { name: 'report-dialog', path: `/insight?task=${taskId}`, task: true,
+        wait: '.report-dialog',
+        setup: () => `(async () => {
+          for (let i = 0; i < 60; i++) {
+            const button = document.querySelector('.ins-head-actions .btn');
+            if (button) { button.click(); return true; }
+            await new Promise(resolve => setTimeout(resolve, 200));
+          }
+          return false;
+        })()` },
       ...(taskBId ? [{ name: 'compare', path: '/compare', task: false,
         wait: '.cand-row, .cand-state.empty',
         setup: (a, b) => `(async () => {
