@@ -187,6 +187,11 @@ class PacketIndex(Base):
 
     __table_args__ = (
         Index('ix_packet_task_number', 'task_id', 'packet_number'),
+        # P2-16：packets 筛选常用 protocol / source_port / destination_port，
+        # 与 task_id 组成复合索引（protocol、源/目的端口各一）。
+        Index('ix_packet_task_protocol', 'task_id', 'protocol'),
+        Index('ix_packet_task_srcport', 'task_id', 'source_port'),
+        Index('ix_packet_task_dstport', 'task_id', 'destination_port'),
     )
 
 
@@ -463,6 +468,14 @@ class DiagnosticEvent(Base):
 
     task: Mapped[AnalysisTask] = relationship(
         back_populates='diagnostics', foreign_keys=[task_id])
+
+    __table_args__ = (
+        # P2-16：诊断常按 stream_id / timestamp / device_id 筛选排序，
+        # 与 task_id 组成复合索引。
+        Index('ix_diag_task_stream', 'task_id', 'stream_id'),
+        Index('ix_diag_task_time', 'task_id', 'timestamp'),
+        Index('ix_diag_task_device', 'task_id', 'device_id'),
+    )
 
 
 # ============================================================
