@@ -175,11 +175,11 @@ node scripts/capture-uiux.mjs --skip-build --python backend/.venv/Scripts/python
 | --- | --- |
 | 报文表实际渲染 `<tr>` | 17 |
 | 报文表整页 DOM 节点 | 327 |
-| 50,000 行程序化滚动 | **60.6 FPS**（2,012 ms / 122 帧，最大帧间隔 17 ms） |
+| 50,000 行程序化滚动 | **60.8 FPS**（2,007 ms / 122 帧，最大帧间隔 17 ms） |
 | J 键虚拟列表步进 | 选中 `data-packet-id=1`，DOM 行仍 17 |
 | SIP 5000 条当前页 hit 节点 | 120（SVG 863 节点） |
-| SIP 时序滚动 | **60.2 FPS**（2,011 ms / 121 帧） |
-| SIP 翻页（第 1 → 2 页） | 302 ms，仍 120 hit |
+| SIP 时序滚动 | **60.8 FPS**（2,008 ms / 122 帧） |
+| SIP 翻页（第 1 → 2 页） | 305 ms，仍 120 hit |
 | SIP 页面总 DOM（含消息表上限 500） | 6,280 |
 
 环境：Windows 11、Edge 158.0.4370.45 headless、1440×900、无 GPU。headless 合成器的 FPS 只作参考，DOM 节点数与窗口行数是确定性证据。
