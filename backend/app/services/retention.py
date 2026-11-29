@@ -33,6 +33,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from ..core import analysis_control
+from ..core.audit import log_audit
 from ..core.config import settings
 from ..core.timeutil import utcnow
 from ..models.entities import AnalysisTask, TaskComparison, TaskStatus
@@ -365,12 +366,20 @@ def cleanup_orphan_resumes(max_age_hours: float | None = None) -> dict:
     return {'removed': removed, 'count': len(removed)}
 
 
-def auto_purge(db: Session, *, keep_tasks: int | None = None) -> dict:
+def auto_purge(db: Session, *, keep_tasks: int | None = None,
+                 trigger: str = 'auto') -> dict:
     """按策略自动清理
 
     在以下时机调用：
-      - 服务启动时
-      - 每次分析完成后
+      - 服务启动时（trigger='auto'）
+      - 每次分析完成后（trigger='auto'）
+      - POST /storage/purge 手动清理（trigger='manual'）
+
+    KEEP_UPLOADS 口径（已核实）：默认 KEEP_UPLOADS=1 时，下面
+    ``if not settings.KEEP_UPLOADS`` 的分支绝不执行，保留窗口内任务的
+    原始抓包不会被清理；只有运维显式把环境变量设为 KEEP_UPLOADS=0
+    时，该分支才会对已完成任务只清原始抓包（保留重建视频与数据库结果）。
+    每次实际清理都会写一条审计日志（见 core/audit.py）。
     """
     actions = []
     keep_tasks = settings.KEEP_TASKS if keep_tasks is None else keep_tasks
@@ -459,8 +468,69 @@ def auto_purge(db: Session, *, keep_tasks: int | None = None) -> dict:
                 })
                 usage = total_disk_usage()
 
+    for _action in actions:
+        log_audit(trigger=trigger, task_id=_action.get('task_id'),
+                  reason=_action.get('reason', ''),
+                  removed=_action.get('removed', 0),
+                  freed_mb=_action.get('freed_mb', 0),
+                  upload_only=bool(_action.get('upload_purged')))
     return {'actions': actions, 'usage': total_disk_usage(),
             'reconciliation': reconciliation, 'orphan_resumes': resumes['count']}
+
+
+def purge_preview(db: Session, *, keep_tasks: int | None = None) -> list[dict]:
+    """只计算、不删除：下次 auto_purge 会清理的任务 [{task_id, reason}]。
+
+    供 GET /storage/usage 返回，前端据此做“将被清理”提示。
+    口径与 auto_purge 的三段决策一致（数量 / 天数 / 磁盘预算），
+    另含 KEEP_UPLOADS=0 时的“只清原始抓包”分支。
+    """
+    keep_tasks = settings.KEEP_TASKS if keep_tasks is None else keep_tasks
+    preview: list[dict] = []
+    seen: set[int] = set()
+
+    def _add(task_id: int, reason: str):
+        if task_id not in seen:
+            seen.add(task_id)
+            preview.append({'task_id': task_id, 'reason': reason})
+
+    tasks = db.scalars(
+        select(AnalysisTask).order_by(AnalysisTask.created_at.desc())).all()
+    if not settings.KEEP_UPLOADS:
+        for t in tasks:
+            cfg = t.configuration or {}
+            if t.status != TaskStatus.COMPLETED or cfg.get('upload_purged') \
+                    or cfg.get('media_purged'):
+                continue
+            if any(cf.stored_path and os.path.isfile(cf.stored_path)
+                   for cf in t.files):
+                _add(t.id, '不保留原始上传')
+    if keep_tasks > 0:
+        for t in tasks[keep_tasks:]:
+            if t.files and not (t.configuration or {}).get('media_purged'):
+                _add(t.id, '超出保留数量')
+    elif keep_tasks == 0:
+        for t in tasks:
+            if t.status == TaskStatus.COMPLETED and \
+                    not (t.configuration or {}).get('media_purged'):
+                _add(t.id, '不保留历史')
+    if settings.KEEP_DAYS > 0:
+        cutoff = utcnow() - timedelta(days=settings.KEEP_DAYS)
+        for t in tasks:
+            if t.created_at and t.created_at < cutoff:
+                if t.files and not (t.configuration or {}).get('media_purged'):
+                    _add(t.id, '超出保留天数')
+    usage = total_disk_usage()
+    if usage['total_mb'] > settings.DISK_BUDGET_MB:
+        target = settings.DISK_BUDGET_MB * 0.8
+        for t in reversed(tasks):
+            if usage['total_mb'] <= target:
+                break
+            if (t.configuration or {}).get('media_purged'):
+                continue
+            _add(t.id, '磁盘预算')
+            usage['total_mb'] -= round(_task_size(t) / 1024 / 1024, 1)
+    return preview
 
 
 def delete_task_completely(db: Session, task_id: int) -> bool:

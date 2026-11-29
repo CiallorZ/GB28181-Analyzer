@@ -46,6 +46,21 @@ log = logging.getLogger('gb28181.analyzer')
 MIN_REBUILD_PACKETS = 5
 
 
+# P1-6（已核实）：SipMessage.headers / body[:20000] 确实入库
+# （见 _load_sip），且 GET /sessions/{id}/sip 会原样返回 headers，
+# 报告导出（report.py）则不含头域/正文。入库前把鉴权头的值打码为 ***，
+# 只保留头名；已入库的旧数据由 sessions.session_sip 输出时再打码一次。
+SENSITIVE_SIP_HEADERS = frozenset({'authorization', 'proxy-authorization'})
+
+
+def mask_sensitive_headers(headers: dict | None) -> dict:
+    """把 SIP 鉴权头的值打码为 ***（保留头名），其余头原样返回。"""
+    if not headers:
+        return {}
+    return {k: ('***' if str(k).lower() in SENSITIVE_SIP_HEADERS else v)
+            for k, v in headers.items()}
+
+
 def should_rebuild(pkts) -> bool:
     """短流仍记录媒体存在性，但不值得启动 FFmpeg 重建。"""
     return len(pkts) >= MIN_REBUILD_PACKETS
@@ -56,6 +71,9 @@ def _update_active(db, task_id, **values):
         AnalysisTask.id == task_id, AnalysisTask.status != TaskStatus.CANCELLED,
     ).values(**values)).rowcount
     db.commit()
+    if not changed:
+        # P2-30：取消后完成分支不再静默 return，记一条日志说明跳过原因。
+        log.info('任务 #%s 已取消，跳过状态更新 %s', task_id, sorted(values))
     return bool(changed)
 
 
@@ -282,6 +300,9 @@ def _run(db: Session, task: AnalysisTask):
     # ---------------- 3. SIP 消息 ----------------
     _set_progress(db, task, '解析 SIP 信令', 30)
     sip_msgs = _load_sip(db, task, path, rows_raw=sip_rows)
+    # P2-14 最小安全一步：原始 SIP 字段行已消费，立即释放，
+    # 别让它活到内存最重的 RTP 阶段。
+    sip_rows.clear()
 
     # ---------------- 4. 会话重建 ----------------
     _set_progress(db, task, '重建点播会话', 45)
@@ -558,7 +579,7 @@ def _load_sip(db: Session, task: AnalysisTask, path: str,
             user_agent=info.user_agent or None,
             contact=info.contact or None,
             content_type=info.content_type or None,
-            headers=info.headers,
+            headers=mask_sensitive_headers(info.headers),
             body=info.body[:20000] if info.body else None,
             sdp=info.sdp.to_dict() if info.sdp else None,
             gb_command=info.gb_command or None,
@@ -567,6 +588,11 @@ def _load_sip(db: Session, task: AnalysisTask, path: str,
         db.add(row)
         rows.append(row)
         out.append({'info': info, 'row': row})
+        # P2-14 最小安全一步：每 2000 条 flush 一次，避免整库 SIP 消息
+        # 全攒在 session 待提交区。注意只 flush 不 expunge/commit——
+        # 下游会话重建还要用 out 里各 row 的 id，expunge 会断开对象。
+        if len(rows) % 2000 == 0:
+            db.flush()
 
     # 批量提交一次，避免逐条 flush 的往返开销
     db.flush()
@@ -736,7 +762,7 @@ def _analyze_rtp(db: Session, task: AnalysisTask,
                         for tag, pkts, st, _k, _tr, _m, _ps in pending
                         if should_rebuild(pkts)]
             workers = settings.REBUILD_WORKERS or max(
-                1, min(4, (os.cpu_count() or 2) // 2))
+                1, min(settings.REBUILD_DEFAULT_WORKERS, (os.cpu_count() or 2) // 2))
             rb_map = rb_mod.rebuild_streams_parallel(rb_tasks, out_dir,
                                                      max_workers=workers)
         except analysis_control.Cancelled:
