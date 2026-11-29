@@ -49,9 +49,49 @@ def test_nat_ip_inference_and_private_address():
     assert item['nat']['inferred'] is True
     assert item['nat']['public_ip'] == '1.2.3.4'
     assert any(node['kind'] == 'nat' for node in item['nodes'])
-    actual_edges = [e for e in item['edges'] if e['id'].startswith('actual:')]
-    assert actual_edges[0]['target'].startswith('nat:')
+    actual_edges = [e for e in item['edges'] if e['kind'] == 'actual']
+    assert len(actual_edges) == 1
+    assert actual_edges[0]['source'].startswith('nat:')
+    assert actual_edges[0]['target'].startswith('media:')
+    assert actual_edges[0]['evidence'] == 'confirmed'
+    # 从 SDP 声明端到 NAT 的路径是推断，必须是虚线且带证据等级。
+    inferred = [e for e in item['edges'] if e['kind'] == 'inferred']
+    assert inferred and inferred[0]['source'].startswith('device:')
+    assert inferred[0]['evidence'] == 'suspected'
+    declared = [e for e in item['edges'] if e['kind'] == 'declared']
+    assert declared and declared[0]['evidence'] == 'declared'
+    device = next(node for node in item['nodes'] if node['kind'] == 'device')
+    assert device['address'].startswith('192.168.1.10')
+    nat_node = next(node for node in item['nodes'] if node['kind'] == 'nat')
+    assert nat_node['address'].startswith('1.2.3.4')
     assert data['summary']['mismatched'] == 1
+
+
+def test_public_source_to_declared_private_destination_draws_one_verified_line():
+    # 复验样本：SDP 的私网目的端与实际 RTP 目的端完全相同，但实际源是公网。
+    # 唯一实线必须等于实际五元组（公网源 → 私网目的），声明端到 NAT 只能虚线。
+    data = topology.summarize(
+        [session()],
+        [stream(source_ip='8.8.8.8', source_port=50000,
+                destination_ip='192.168.1.10', destination_port=9000)],
+        [message(sdp(ip='192.168.1.10', port=9000))])
+    item = data['sessions'][0]
+    assert item['nat']['public_ip'] == '8.8.8.8'
+    actual_edges = [e for e in item['edges'] if e['kind'] == 'actual']
+    assert len(actual_edges) == 1
+    edge = actual_edges[0]
+    nat_node = next(node for node in item['nodes'] if node['kind'] == 'nat')
+    media_node = next(node for node in item['nodes'] if node['kind'] == 'media')
+    assert edge['source'] == nat_node['id']
+    assert edge['target'] == media_node['id']
+    assert nat_node['address'] == '8.8.8.8:50000'
+    assert media_node['address'] == '192.168.1.10:9000'
+    assert edge['evidence'] == 'confirmed'
+    assert not any(e['kind'] == 'actual' and e['source'].startswith('device:')
+                   for e in item['edges'])
+    inferred = [e for e in item['edges'] if e['kind'] == 'inferred']
+    assert inferred[0]['evidence'] == 'suspected'
+    assert '疑似' in inferred[0]['detail']
 
 
 def test_declared_matching_actual_source_is_not_a_mismatch():

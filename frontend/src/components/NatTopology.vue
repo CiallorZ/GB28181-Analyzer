@@ -29,15 +29,23 @@ const ordered = computed(() => props.sessions || [])
 
 function detailOf(item) {
   const parts = []
-  if (item.declared) {
-    parts.push(`SDP 声明 ${item.declared.ip || '地址未知'}${item.declared.port != null ? ':' + item.declared.port : ''}`)
+  if (item.nat) parts.push(`NAT 出口 ${item.nat.public_ip}${item.nat.public_port != null ? ':' + item.nat.public_port : ''}（${item.nat.basis}，推断/疑似）`)
+  for (const edge of item.edges || []) {
+    if (['actual', 'inferred', 'declared', 'control'].includes(edge.kind)) {
+      parts.push(`${edge.label}（${evidenceLabel(edge)}）：${edge.detail}`)
+    }
   }
-  if (item.actual) {
-    parts.push(`实际 RTP ${item.actual.src_ip || '?'}:${item.actual.src_port ?? '?'} → ${item.actual.dst_ip || '?'}:${item.actual.dst_port ?? '?'}`)
-  }
-  if (item.nat) parts.push(`NAT 出口 ${item.nat.public_ip}${item.nat.public_port != null ? ':' + item.nat.public_port : ''}（${item.nat.basis}）`)
   for (const mismatch of item.mismatches || []) parts.push(mismatch.message)
   return parts.join('；')
+}
+
+function edgeOf(item, kind) {
+  return (item.edges || []).find(edge => edge.kind === kind)
+}
+
+function evidenceLabel(edge) {
+  return { confirmed: '已观测', suspected: '推断/疑似', declared: '声明' }[
+    edge?.evidence] || '未分级'
 }
 
 function activate(key) {
@@ -76,36 +84,56 @@ function activate(key) {
             <path d="M0,0 L10,5 L0,10 z" fill="var(--color-status-error)" />
           </marker>
         </defs>
-        <g class="topo-edge control" aria-hidden="true">
+        <g class="topo-edge control" tabindex="0" role="button"
+           :aria-label="`SIP 控制路径（声明）：${edgeOf(item, 'control')?.detail || ''}`"
+           @click="activate('control-' + item.session_id, item)"
+           @keydown.enter.prevent="activate('control-' + item.session_id, item)"
+           @keydown.space.prevent="activate('control-' + item.session_id, item)">
           <line x1="438" y1="34" x2="86" y2="34" stroke-dasharray="3 4" />
-          <text x="262" y="26">SIP 控制</text>
+          <text x="262" y="26">SIP 控制（声明）</text>
         </g>
 
         <g v-if="item.actual && !nodeMap(item).nat" class="topo-edge actual" :class="{ mismatch: toneClass(item) === 'error' }"
-           tabindex="0" role="button" :aria-label="`实际 RTP 流向：${item.edges.find(e => e.kind === 'actual')?.detail || ''}`"
+           tabindex="0" role="button"
+           :aria-label="`RTP 实际流向（${evidenceLabel(edgeOf(item, 'actual'))}）：${edgeOf(item, 'actual')?.detail || ''}`"
            @click="activate('actual-' + item.session_id, item)"
            @keydown.enter.prevent="activate('actual-' + item.session_id, item)"
            @keydown.space.prevent="activate('actual-' + item.session_id, item)">
           <line x1="105" y1="104" x2="535" y2="104"
              :marker-end="toneClass(item) === 'error' ? 'url(#nat-arrow-error)' : 'url(#nat-arrow)'" />
-          <text x="320" y="96">RTP 实际</text>
+          <text x="320" y="96">RTP 实际（五元组）</text>
         </g>
-        <g v-else-if="item.actual" class="topo-edge actual" :class="{ mismatch: true }">
-          <line x1="105" y1="104" x2="180" y2="104" marker-end="url(#nat-arrow-error)" />
-          <line x1="270" y1="104" x2="535" y2="104" marker-end="url(#nat-arrow-error)" />
-          <text x="145" y="96">NAT 前</text>
-          <text x="410" y="96">NAT 后实际</text>
-        </g>
+        <template v-else-if="item.actual">
+          <!-- 设备 → NAT 是推断映射，只能画虚线；实线只保留实际五元组段。 -->
+          <g class="topo-edge inferred" tabindex="0" role="button"
+             :aria-label="`推断 NAT 映射（${evidenceLabel(edgeOf(item, 'inferred'))}）：${edgeOf(item, 'inferred')?.detail || ''}`"
+             @click="activate('inferred-' + item.session_id, item)"
+             @keydown.enter.prevent="activate('inferred-' + item.session_id, item)"
+             @keydown.space.prevent="activate('inferred-' + item.session_id, item)">
+            <line x1="105" y1="104" x2="180" y2="104" stroke-dasharray="5 5" />
+            <text x="142" y="96">推断 NAT</text>
+          </g>
+          <g class="topo-edge actual" :class="{ mismatch: toneClass(item) === 'error' }"
+             tabindex="0" role="button"
+             :aria-label="`RTP 实际流向（${evidenceLabel(edgeOf(item, 'actual'))}）：${edgeOf(item, 'actual')?.detail || ''}`"
+             @click="activate('actual-' + item.session_id, item)"
+             @keydown.enter.prevent="activate('actual-' + item.session_id, item)"
+             @keydown.space.prevent="activate('actual-' + item.session_id, item)">
+            <line x1="270" y1="104" x2="535" y2="104"
+               :marker-end="toneClass(item) === 'error' ? 'url(#nat-arrow-error)' : 'url(#nat-arrow)'" />
+            <text x="410" y="96">RTP 实际（五元组）</text>
+          </g>
+        </template>
 
         <g v-if="item.declared" class="topo-edge declared" :class="{ mismatch: toneClass(item) === 'error' }"
            tabindex="0" role="button"
-           :aria-label="`SDP 声明路径：${item.declared ? (item.declared.ip + ':' + item.declared.port) : '无媒体行'}`"
+           :aria-label="`SDP 声明路径（${evidenceLabel(edgeOf(item, 'declared'))}）：${edgeOf(item, 'declared')?.detail || ''}`"
            @click="activate('declared-' + item.session_id, item)"
            @keydown.enter.prevent="activate('declared-' + item.session_id, item)"
            @keydown.space.prevent="activate('declared-' + item.session_id, item)">
           <line x1="105" y1="70" x2="535" y2="70" stroke-dasharray="5 5"
              :marker-end="toneClass(item) === 'error' ? 'url(#nat-arrow-error)' : 'url(#nat-arrow)'" />
-          <text x="330" y="62">SDP 声明</text>
+          <text x="330" y="62">SDP 声明（虚线）</text>
         </g>
 
         <g v-for="node in item.nodes" :key="node.id" class="topo-node"
@@ -133,9 +161,9 @@ function activate(key) {
       </svg>
 
       <div class="topo-legend" aria-hidden="true">
-        <span><i class="solid" />实际 RTP</span>
-        <span><i class="dashed" />SDP 声明</span>
-        <span>点击节点或连线查看说明</span>
+        <span><i class="solid" />实线：实际五元组（已观测）</span>
+        <span><i class="dashed" />虚线：SDP 声明 / NAT 推断</span>
+        <span>点击或 Tab + Enter 查看说明与证据等级</span>
       </div>
 
       <p v-if="active && String(active).endsWith(String(item.session_id))" class="topo-detail" role="status">

@@ -37,8 +37,10 @@ const mismatch = {
     { id: 'media:7', kind: 'media', label: '媒体接收端', address: '10.12.0.18:9000', tone: 'error' }
   ],
   edges: [
-    { id: 'actual:7', source: 'device:7', target: 'media:7', kind: 'actual', label: 'RTP 实际', mismatch: true, detail: '抓包实际流向 10.12.0.18:9000' },
-    { id: 'declared:7', source: 'device:7', target: 'media:7', kind: 'declared', label: 'SDP 声明', mismatch: true, detail: 'SDP 声明 192.168.1.10:9000' }
+    { id: 'inferred:7', source: 'device:7', target: 'nat:7', kind: 'inferred', label: '推断 NAT 映射', mismatch: false, evidence: 'suspected', detail: 'SDP 私网地址，实际源为公网（证据等级：疑似）' },
+    { id: 'actual:7', source: 'nat:7', target: 'media:7', kind: 'actual', label: 'RTP 实际（五元组）', mismatch: true, evidence: 'confirmed', detail: '抓包实际 10.12.0.18:9000 → 10.12.0.18:9000' },
+    { id: 'declared:7', source: 'device:7', target: 'media:7', kind: 'declared', label: 'SDP 声明', mismatch: true, evidence: 'declared', detail: 'SDP 声明 192.168.1.10:9000' },
+    { id: 'control:7', source: 'platform:7', target: 'device:7', kind: 'control', label: 'SIP 控制', mismatch: false, evidence: 'declared', detail: 'SIP 信令控制路径（10.12.0.18）' }
   ]
 }
 
@@ -47,11 +49,28 @@ describe('NatTopology', () => {
     await mount([mismatch])
     expect(host.querySelector('.topo-card.error')).toBeTruthy()
     expect(host.textContent).toContain('SDP 声明')
-    expect(host.textContent).toContain('NAT 后实际')
+    expect(host.textContent).toContain('RTP 实际（五元组）')
+    expect(host.textContent).toContain('推断 NAT')
     expect(host.textContent).toContain('NAT 出口')
     expect(host.querySelectorAll('.topo-mismatches li').length).toBe(1)
     expect(host.textContent).toContain('IP 不一致')
     expect(host.querySelector('.topo-svg').getAttribute('aria-label')).toContain('拓扑')
+  })
+
+  it('gives the control line and inferred/actual segments keyboard access', async () => {
+    await mount([mismatch])
+    const control = host.querySelector('.topo-edge.control')
+    expect(control.getAttribute('role')).toBe('button')
+    expect(control.getAttribute('tabindex')).toBe('0')
+    expect(control.getAttribute('aria-hidden')).toBeNull()
+    control.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await nextTick()
+    expect(host.querySelector('.topo-detail').textContent).toContain('SIP 控制')
+
+    const inferred = host.querySelector('.topo-edge.inferred')
+    expect(inferred.getAttribute('aria-label')).toContain('推断/疑似')
+    const actual = host.querySelector('.topo-edge.actual')
+    expect(actual.getAttribute('aria-label')).toContain('已观测')
   })
 
   it('supports keyboard/click detail and a text alternative', async () => {

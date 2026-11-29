@@ -158,13 +158,18 @@ def _session_topology(session, streams, messages):
     platform_ip = (_value(session, 'initiator_ip')
                    or _value(sdp_message, 'source_ip') or '')
     if nat:
+        # NAT 推断时设备节点承载 SDP 声明地址，真实公网源放在 NAT 节点；
+        # 只有 NAT → 媒体 Receive 段对应验证过的实际五元组。
         device_ip = declared.get('ip') or _value(session, 'receiver_ip') or ''
         device_port = declared.get('port')
+        device_label = '前端设备（SDP 声明）'
     else:
         device_ip = ((actual or {}).get('src_ip')
                      or _value(session, 'receiver_ip') or '')
         device_port = ((actual or {}).get('src_port')
                        if actual else declared.get('port') if declared else None)
+        device_label = ('前端设备（观察源）' if actual and declared
+                        and declared.get('ip') != device_ip else '前端设备')
     declared_addr = _addr(declared.get('ip'), declared.get('port')) if declared else None
     actual_addr = (_addr(actual.get('src_ip'), actual.get('src_port')) + ' → '
                    + _addr(actual.get('dst_ip'), actual.get('dst_port'))
@@ -177,7 +182,7 @@ def _session_topology(session, streams, messages):
 
     nodes = [
         {'id': f'device:{session_id}', 'kind': 'device',
-         'label': '前端设备',
+         'label': device_label,
          'address': _addr(device_ip, device_port) or '地址未知',
          'tone': 'neutral'},
         {'id': f'platform:{session_id}', 'kind': 'platform',
@@ -190,38 +195,49 @@ def _session_topology(session, streams, messages):
     ]
     if nat:
         nodes.insert(1, {'id': f'nat:{session_id}', 'kind': 'nat',
-                         'label': 'NAT 出口', 'address': nat_addr,
-                         'tone': 'warning'})
+                         'label': 'NAT 出口（推断）', 'address': nat_addr,
+                         'tone': 'warning', 'evidence': 'suspected'})
 
     edges = [{
         'id': f'control:{session_id}', 'source': f'platform:{session_id}',
         'target': f'device:{session_id}', 'kind': 'control', 'label': 'SIP 控制',
-        'mismatch': False, 'detail': f'SIP 信令控制路径（{platform_ip or "平台地址未知"}）',
+        'mismatch': False, 'evidence': 'declared',
+        'detail': f'SIP 信令控制路径（{platform_ip or "平台地址未知"}）',
     }]
     if actual:
         if nat:
-            edges.append({'id': f'actual:{session_id}',
-                          'source': f'device:{session_id}',
-                          'target': f'nat:{session_id}', 'kind': 'actual',
-                          'label': 'RTP 实际', 'mismatch': bool(real_mismatch),
-                          'detail': f'抓包实际 {actual_addr}'})
-            edges.append({'id': f'nat:{session_id}',
-                          'source': f'nat:{session_id}',
-                          'target': f'media:{session_id}', 'kind': 'actual',
-                          'label': 'NAT 后实际', 'mismatch': bool(real_mismatch),
-                          'detail': nat['basis']})
+            # 推断链路：SDP 私网设备 → 公网 NAT。它不是实际五元组观察结果，
+            # 因此只能是虚线并标注“推断/疑似”。
+            edges.append({
+                'id': f'inferred:{session_id}',
+                'source': f'device:{session_id}', 'target': f'nat:{session_id}',
+                'kind': 'inferred', 'label': '推断 NAT 映射',
+                'mismatch': False, 'evidence': 'suspected',
+                'detail': f"{nat['basis']}（证据等级：疑似）"})
+            # 唯一实线：实际五元组的公网源 → 私网目的。
+            observed_src = _addr(actual.get('src_ip'), actual.get('src_port'))
+            observed_dst = _addr(actual.get('dst_ip'), actual.get('dst_port'))
+            edges.append({
+                'id': f'actual:{session_id}',
+                'source': f'nat:{session_id}', 'target': f'media:{session_id}',
+                'kind': 'actual', 'label': 'RTP 实际（五元组）',
+                'mismatch': bool(real_mismatch), 'evidence': 'confirmed',
+                'detail': f'抓包实际 {observed_src} → {observed_dst}'})
         else:
             edges.append({'id': f'actual:{session_id}',
                           'source': f'device:{session_id}',
                           'target': f'media:{session_id}', 'kind': 'actual',
                           'label': 'RTP 实际（五元组）',
                           'mismatch': bool(real_mismatch),
+                          'evidence': 'confirmed',
                           'detail': f'抓包实际 {actual_addr}'})
     if declared:
+        # SDP 声明永远虚线，即使地址恰好等于观察目的端也标明来源。
         edges.append({'id': f'declared:{session_id}',
                       'source': f'device:{session_id}',
                       'target': f'media:{session_id}', 'kind': 'declared',
                       'label': 'SDP 声明', 'mismatch': bool(real_mismatch),
+                      'evidence': 'declared',
                       'detail': f'SDP 声明 {declared_addr or "无媒体行"}'})
 
     return {
