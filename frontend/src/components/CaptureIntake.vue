@@ -1,6 +1,7 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, inject, onMounted, ref } from 'vue'
 import { api } from '../api/client'
+import { missingDependencyGuidance } from '../router/taskNavigation'
 import MetricCard from './MetricCard.vue'
 import InterfaceState from './InterfaceState.vue'
 
@@ -99,18 +100,29 @@ const metrics = computed(() => {
     }))
   ]
 })
-const points = computed(() => {
-  const tasks = (history.value || []).filter(task => task.status === 'completed' && task.packet_count != null).slice().reverse()
-  const max = Math.max(1, ...tasks.map(task => task.packet_count))
-  return tasks.map((task, i) => ({
-    task, x: tasks.length === 1 ? 250 : 16 + i * 468 / (tasks.length - 1),
-    y: 101 - task.packet_count * 88 / max
-  }))
+// 运行依赖指引（走查第 2 项）：状态来自 App.vue 下发的 /health，
+// 未下发时（独立挂载）自行补取一次；取不到不编造、不挡导入。
+// TShark 缺失是导入前必须处理的阻断项；FFmpeg 缺失只影响视频重建，
+// 这里只留一行说明，详细提示放在视频重建处（工作台 / 媒体页）。
+const providedHealth = inject('workspaceHealth', null)
+const localHealth = ref(null)
+const healthChecked = ref(false)
+async function refreshHealth() {
+  try {
+    localHealth.value = await api.health()
+  } catch {
+    localHealth.value = null
+  } finally {
+    healthChecked.value = true
+  }
+}
+const depGuidance = computed(() => {
+  const deps = providedHealth?.health?.value?.dependencies
+    ?? localHealth.value?.dependencies
+  return missingDependencyGuidance(deps)
 })
-const inspectedId = ref(null)
-const inspected = computed(() => points.value.find(p => p.task.id === inspectedId.value) || points.value.at(-1))
-const line = computed(() => points.value.map(p => p.x + ',' + p.y).join(' '))
-const area = computed(() => points.value.length ? points.value[0].x + ',108 ' + line.value + ' ' + points.value.at(-1).x + ',108' : '')
+const healthUnknown = computed(() =>
+  !providedHealth && healthChecked.value && !localHealth.value)
 async function loadHistory() {
   historyError.value = false
   total.value = null
@@ -123,7 +135,11 @@ async function loadHistory() {
     historyError.value = true
   }
 }
-onMounted(loadHistory)
+onMounted(() => {
+  loadHistory()
+  if (!providedHealth) refreshHealth()
+  else healthChecked.value = true
+})
 
 function pick(event) {
   if (event.target.files[0]) emit('file', event.target.files[0])
@@ -148,7 +164,34 @@ function drop(event) {
           <input ref="picker" type="file" accept=".pcap,.pcapng,.cap" hidden @change="pick">
           <div class="intake-secondary">
             <button class="btn" :disabled="busy" @click="emit('sample')"><AppIcon name="file"/>导入示例抓包</button>
-            <button class="btn ai-entry" @click="store.openAiPanel()"><img src="/brand/deepseek.svg" alt="" width="18">DeepSeek 专家会诊</button>
+            <button class="btn ai-entry" title="任务级会诊：覆盖当前任务全部会话" @click="store.openAiPanel()"><img src="/brand/deepseek.svg" alt="" width="18">DeepSeek 专家会诊</button>
+          </div>
+          <!-- 运行依赖指引（走查第 2 项）：放在导入按钮附近，不再只留在底部状态栏。
+               TShark 缺失会挡住信令与报文分析，导入前先处理；FFmpeg 缺失只影响
+               视频重建，这里只留一行，详细提示在视频重建处。配置完成后点
+               “重新检查”，已导入的文件可继续使用，不用重新导入。 -->
+          <div v-if="depGuidance?.blocking" class="dep-banner" role="alert">
+            <strong>缺少 TShark，导入的抓包无法完成信令与报文分析</strong>
+            <p>先在设置里配置 TShark 路径或一键安装，再导入；已经导入的文件配置完成后可直接分析，不用重新导入。</p>
+            <div class="dep-banner-acts">
+              <router-link class="btn sm primary" to="/settings">去设置 · 运行依赖 配置 TShark</router-link>
+              <button class="btn sm" type="button" @click="refreshHealth">重新检查</button>
+            </div>
+          </div>
+          <div v-else-if="depGuidance?.videoBlocked" class="dep-banner soft" role="status">
+            <strong>视频预览不可用（缺少 {{ depGuidance.ffmpeg ? 'FFmpeg' : 'FFprobe' }}）</strong>
+            <p>信令、报文与诊断分析不受影响；视频重建处会再提示一次。</p>
+            <div class="dep-banner-acts">
+              <router-link class="btn sm" to="/settings">去设置 · 运行依赖 配置</router-link>
+              <button class="btn sm" type="button" @click="refreshHealth">重新检查</button>
+            </div>
+          </div>
+          <div v-else-if="healthUnknown" class="dep-banner soft" role="status">
+            <strong>暂时读不到运行依赖状态</strong>
+            <p>导入不受影响；如分析失败，再检查服务是否正常。</p>
+            <div class="dep-banner-acts">
+              <button class="btn sm" type="button" @click="refreshHealth">重新检查</button>
+            </div>
           </div>
         </div>
       <figure class="exchange" :class="{ paused: demoPaused || selectedStep !== null }" aria-labelledby="exchange-title">
@@ -179,6 +222,15 @@ function drop(event) {
       </div>
       <small v-if="latest">近期任务中最近完成 · {{ latest.name }}</small>
     </header>
+    <section class="panel recent">
+      <header><h2><AppIcon name="history" /> 最近任务</h2><router-link to="/tasks">全部任务 →</router-link></header>
+      <InterfaceState v-if="historyError" kind="error" title="无法读取任务"><button class="btn" @click="loadHistory">重试</button></InterfaceState>
+      <InterfaceState v-else-if="!history" kind="loading" title="正在读取历史任务…"/>
+      <InterfaceState v-else-if="!history.length" title="还没有分析任务" detail="拖入 PCAP、PCAPNG 或 CAP 文件开始分析。" icon="history"/>
+      <div v-else class="table-scroll"><table class="tbl"><thead><tr><th>任务名称</th><th>报文数</th><th>会话</th><th>创建时间</th><th>状态</th></tr></thead>
+        <tbody><tr v-for="task in history" :key="task.id"><td><router-link :to="{name:'task',params:{id:task.id}}">{{ task.name }}</router-link></td><td>{{ task.packet_count?.toLocaleString() ?? '—' }}</td><td>{{ task.session_count ?? '—' }}</td><td>{{ localDate(task.created_at) }}</td><td><span class="badge" :class="status[task.status]?.[1]">{{ status[task.status]?.[0] || task.status }}</span></td></tr></tbody>
+      </table></div>
+    </section>
     <!-- 上传空状态：还没有任务时给一句不呆板的话 + 插画，两个动作一步可达 -->
     <section v-if="history && !history.length" class="panel intake-empty" aria-labelledby="intake-empty-title">
       <div class="intake-empty-art" aria-hidden="true">
@@ -202,32 +254,7 @@ function drop(event) {
         <small>也可以直接把文件拖到页面任意位置；抓包只在本机分析，不上传。</small>
       </div>
     </section>
-    <section class="panel recent">
-      <header><h2><AppIcon name="history" /> 最近任务</h2><router-link to="/tasks">全部任务 →</router-link></header>
-      <InterfaceState v-if="historyError" kind="error" title="无法读取任务"><button class="btn" @click="loadHistory">重试</button></InterfaceState>
-      <InterfaceState v-else-if="!history" kind="loading" title="正在读取历史任务…"/>
-      <InterfaceState v-else-if="!history.length" title="还没有分析任务" detail="拖入 PCAP、PCAPNG 或 CAP 文件开始分析。" icon="history"/>
-      <div v-else class="table-scroll"><table class="tbl"><thead><tr><th>任务名称</th><th>报文数</th><th>会话</th><th>创建时间</th><th>状态</th></tr></thead>
-        <tbody><tr v-for="task in history" :key="task.id"><td><router-link :to="{name:'task',params:{id:task.id}}">{{ task.name }}</router-link></td><td>{{ task.packet_count?.toLocaleString() ?? '—' }}</td><td>{{ task.session_count ?? '—' }}</td><td>{{ localDate(task.created_at) }}</td><td><span class="badge" :class="status[task.status]?.[1]">{{ status[task.status]?.[0] || task.status }}</span></td></tr></tbody>
-      </table></div>
-    </section>
     <div class="dashboard">
-      <section class="panel trend">
-        <header><h2><AppIcon name="wave" /> 报文量趋势</h2><small>最近 8 个任务中的已完成任务</small></header>
-        <div v-if="points.length" class="plot">
-          <div v-if="inspected" class="plot-readout"><strong>{{ inspected.task.packet_count.toLocaleString() }} <small>个报文</small></strong><span>{{ inspected.task.name }}</span></div>
-          <svg viewBox="0 0 500 114" preserveAspectRatio="none" role="img" aria-label="按任务创建顺序排列的报文量，详细数量见下表">
-            <defs><linearGradient id="volume-fill" x2="0%" y2="100%"><stop stop-color="var(--chart-primary)" stop-opacity=".25"/><stop offset="1" stop-color="var(--chart-primary)" stop-opacity="0"/></linearGradient></defs>
-            <path d="M0 14H500 M0 45H500 M0 76H500 M0 107H500" stroke="var(--line)" fill="none" stroke-dasharray="3 4"/>
-            <polygon :points="area" fill="url(#volume-fill)"/>
-            <polyline pathLength="1" :points="line" stroke="var(--chart-primary)" fill="none" stroke-width="2" vector-effect="non-scaling-stroke"/>
-            <line v-if="inspected" :x1="inspected.x" :x2="inspected.x" :y1="inspected.y" y2="108" stroke="var(--chart-primary)" stroke-dasharray="2 4" opacity=".55" />
-            <circle v-for="p in points" :key="p.task.id" :cx="p.x" :cy="p.y" r="3" fill="var(--chart-primary)"><title>{{ p.task.name }} · {{ p.task.packet_count }} 个报文</title></circle>
-          </svg>
-          <div class="axis" aria-label="选择任务查看报文量"><button v-for="p in points" :key="p.task.id" :aria-label="'查看 '+p.task.name+' 的报文量'" :aria-pressed="inspected?.task.id === p.task.id" @click="inspectedId = p.task.id" @focus="inspectedId = p.task.id">#{{ p.task.id }}</button></div>
-        </div>
-        <InterfaceState v-else :kind="historyError ? 'error' : history === null ? 'loading' : 'empty'" :title="historyError ? '趋势读取失败' : history === null ? '读取任务中…' : '完成抓包分析后显示趋势'" icon="wave" />
-      </section>
       <section class="panel actions">
         <h2><AppIcon name="settings" /> 快捷操作</h2>
         <router-link class="btn" to="/compare"><AppIcon name="compare"/>双包对比</router-link>
@@ -258,16 +285,20 @@ function drop(event) {
 .mast { padding:20px; border-radius:var(--radius-lg); background:var(--card); border:1px solid var(--line); }
 .mast h1 { margin:0 0 14px; }
 .metrics { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; max-width:86%; }
-small,.axis { color:var(--text-3); font-size:12px; }
 .mast small { display:block; margin-top:9px; overflow-wrap:anywhere; }
-.dashboard { display:grid; grid-template-columns:minmax(0,1fr) minmax(200px,26%); gap:14px; }
+.dashboard { display:grid; gap:14px; }
+/* 运行依赖指引（走查第 2 项）：紧贴导入按钮，阻断项用红左边轨，
+// 仅视频受影响时用弱化样式，不挡导入与示例入口。 */
+.dep-banner { margin-top:12px; padding:12px 14px; background:var(--critical-soft); border:1px solid color-mix(in srgb, var(--critical) 30%, transparent); border-left:3px solid var(--critical); border-radius:var(--radius); }
+.dep-banner.soft { background:var(--surface-2); border-color:var(--line); border-left-color:var(--warning); }
+.dep-banner strong { display:block; font-size:13px; color:var(--text); }
+.dep-banner.soft strong { color:var(--text-2); }
+.dep-banner p { margin:5px 0 0; font-size:12px; line-height:1.65; color:var(--text-2); }
+.dep-banner-acts { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }
 .panel { min-width:0; padding:16px; border:1px solid var(--line); border-radius:var(--radius); background:var(--surface); }
-.panel header,.axis { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+.panel header { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
 .panel h2 { font-size:15px; margin:0; }
 .panel header a { font-size:12px; color:var(--brand-lt); }
-.trend { display:flex; flex-direction:column; }
-.plot { margin-top:18px; flex:1; display:flex; flex-direction:column; }
-.plot svg { width:100%; min-height:115px; flex:1; }
 .actions { display:grid; align-content:start; gap:7px; }
 /* 上传空状态：插画 + 一句人话 + 两个一步可达的动作。 */
 .intake-empty {
@@ -379,10 +410,6 @@ summary { cursor:pointer; }
 .capture-home .mast h1 { color:var(--text); font-size:clamp(24px,2.1vw,32px); font-weight:700; margin-bottom:15px; }
 .mast .metrics { gap:8px; max-width:89%; }
 .mast small { color:var(--text-2); }
-.plot-readout { display:flex; flex-wrap:wrap; align-items:baseline; gap:9px; margin-bottom:8px; }
-.plot-readout strong { font-size:20px; font-variant-numeric:tabular-nums; }.plot-readout span { color:var(--text-3);font-size:12px; overflow-wrap:anywhere; }
-.axis button { background:transparent; color:var(--text-3); border:0; border-radius:5px; padding:4px 6px; font:12px var(--font-mono); cursor:pointer; }
-.axis button[aria-pressed=true] { color:var(--brand-lt); background:var(--bg-selected); }
 @media(max-width:800px){.mast .metrics{max-width:100%}}
 
 .intake-intro { display:grid; grid-template-columns:minmax(245px, .82fr) minmax(0, 1.18fr); align-items:center; gap:24px; margin-bottom:20px; }

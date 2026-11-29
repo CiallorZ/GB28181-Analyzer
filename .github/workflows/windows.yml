@@ -43,3 +43,11 @@ jobs:
         run: |
           $archive = Get-Item build/windows/gb28181-analyzer-windows-x64-v*.zip
           python scripts/smoke-windows.py $archive.FullName
+      - name: 扩展验收：示例分析链路
+        shell: pwsh
+        run: |
+          $archive = Get-Item build/windows/gb28181-analyzer-windows-x64-v*.zip
+          choco install wireshark -y --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:Path = [System.Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [System.Environment]::GetEnvironmentVariable('Path','User')
+          python scripts/smoke-windows.py $archive.FullName --browser-only --analyze-sample

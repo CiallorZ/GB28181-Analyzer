@@ -61,6 +61,33 @@ function resolveConfirm(ok) {
   confirmResolve = null
 }
 
+// 历史报文量趋势（走查第 6 项）：从首页移到历史页。只取最近 8 个任务
+// 中的已完成任务，与首页旧实现同一口径；失败时显示重试，不挡任务列表。
+const trendTasks = ref(null)
+const trendError = ref(false)
+const trendInspectedId = ref(null)
+const trendPoints = computed(() => {
+  const tasks = (trendTasks.value || []).filter(task => task.status === 'completed' && task.packet_count != null).slice().reverse()
+  const max = Math.max(1, ...tasks.map(task => task.packet_count))
+  return tasks.map((task, i) => ({
+    task, x: tasks.length === 1 ? 250 : 16 + i * 468 / (tasks.length - 1),
+    y: 101 - task.packet_count * 88 / max
+  }))
+})
+const trendInspected = computed(() => trendPoints.value.find(p => p.task.id === trendInspectedId.value) || trendPoints.value.at(-1))
+const trendLine = computed(() => trendPoints.value.map(p => p.x + ',' + p.y).join(' '))
+const trendArea = computed(() => trendPoints.value.length ? trendPoints.value[0].x + ',108 ' + trendLine.value + ' ' + trendPoints.value.at(-1).x + ',108' : '')
+async function loadTrend() {
+  trendError.value = false
+  trendTasks.value = null
+  try {
+    const page = await api.tasks({ page_size: 8 })
+    trendTasks.value = page.items
+  } catch {
+    trendError.value = true
+  }
+}
+
 async function loadStorage() {
   try {
     storage.value = await api.storageUsage()
@@ -219,7 +246,7 @@ watch(() => route.fullPath, () => {
   page.value = Number.isSafeInteger(n) && n > 0 ? n : 1
   load()
 }, { immediate: true })
-onMounted(loadStorage)
+onMounted(() => { loadStorage(); loadTrend() })
 </script>
 
 <template>
@@ -303,6 +330,28 @@ onMounted(loadStorage)
       <div v-if="purgeMsg" class="sc-msg" role="status">{{ purgeMsg }}</div>
     </div>
 
+    <!-- 报文量趋势：历史页专属（走查第 6 项），首页不再展示 -->
+    <section class="card trend-card" aria-label="历史报文量趋势">
+      <div class="card-head"><AppIcon name="wave" /> 报文量趋势<span class="spacer"></span><small>最近 8 个任务中的已完成任务</small></div>
+      <div class="card-body">
+        <div v-if="trendPoints.length" class="plot">
+          <div v-if="trendInspected" class="plot-readout"><strong>{{ trendInspected.task.packet_count.toLocaleString() }} <small>个报文</small></strong><span>{{ trendInspected.task.name }}</span></div>
+          <svg viewBox="0 0 500 114" preserveAspectRatio="none" role="img" aria-label="按任务创建顺序排列的报文量，详细数量见任务表">
+            <defs><linearGradient id="volume-fill-history" x2="0%" y2="100%"><stop stop-color="var(--chart-primary)" stop-opacity=".25"/><stop offset="1" stop-color="var(--chart-primary)" stop-opacity="0"/></linearGradient></defs>
+            <path d="M0 14H500 M0 45H500 M0 76H500 M0 107H500" stroke="var(--line)" fill="none" stroke-dasharray="3 4"/>
+            <polygon :points="trendArea" fill="url(#volume-fill-history)"/>
+            <polyline pathLength="1" :points="trendLine" stroke="var(--chart-primary)" fill="none" stroke-width="2" vector-effect="non-scaling-stroke"/>
+            <line v-if="trendInspected" :x1="trendInspected.x" :x2="trendInspected.x" :y1="trendInspected.y" y2="108" stroke="var(--chart-primary)" stroke-dasharray="2 4" opacity=".55" />
+            <circle v-for="p in trendPoints" :key="p.task.id" :cx="p.x" :cy="p.y" r="3" fill="var(--chart-primary)"><title>{{ p.task.name }} · {{ p.task.packet_count }} 个报文</title></circle>
+          </svg>
+          <div class="axis" aria-label="选择任务查看报文量"><button v-for="p in trendPoints" :key="p.task.id" :aria-label="'查看 '+p.task.name+' 的报文量'" :aria-pressed="trendInspected?.task.id === p.task.id" @click="trendInspectedId = p.task.id" @focus="trendInspectedId = p.task.id">#{{ p.task.id }}</button></div>
+        </div>
+        <InterfaceState v-else :kind="trendError ? 'error' : trendTasks === null ? 'loading' : 'empty'" :title="trendError ? '趋势读取失败' : trendTasks === null ? '读取任务中…' : '完成抓包分析后显示趋势'" icon="wave">
+          <button v-if="trendError" class="btn sm" type="button" @click="loadTrend">重试</button>
+        </InterfaceState>
+      </div>
+    </section>
+
     <div class="card task-list" :aria-busy="loading">
       <div v-if="list.length" class="table-scroll">
         <table class="tbl clickable" aria-label="分析任务">
@@ -380,6 +429,17 @@ onMounted(loadStorage)
   margin-bottom: 16px;
 }
 .task-list { border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--panel-shadow); }
+/* 历史报文量趋势（走查第 6 项）：与首页旧实现同一视觉口径。 */
+.trend-card { margin-bottom: 16px; }
+.trend-card .card-head small { color: var(--text-3); font-size: 12px; font-weight: 400; }
+.trend-card .plot { display: flex; flex-direction: column; }
+.trend-card .plot svg { width: 100%; min-height: 115px; flex: 1; }
+.trend-card .plot-readout { display: flex; flex-wrap: wrap; align-items: baseline; gap: 9px; margin-bottom: 8px; }
+.trend-card .plot-readout strong { font-size: 20px; font-variant-numeric: tabular-nums; }
+.trend-card .plot-readout span { color: var(--text-3); font-size: 12px; overflow-wrap: anywhere; }
+.trend-card .axis { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.trend-card .axis button { background: transparent; color: var(--text-3); border: 0; border-radius: 5px; padding: 4px 6px; font: 12px var(--font-mono); cursor: pointer; }
+.trend-card .axis button[aria-pressed=true] { color: var(--brand-lt); background: var(--bg-selected); }
 .purge-preview { border-radius: 12px; box-shadow: var(--panel-shadow); }
 .sc-left { display:flex; align-items:center; gap:13px; flex:1 1 230px; min-width:0; }
 .task-list .table-scroll { overflow:auto; }

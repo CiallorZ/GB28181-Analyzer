@@ -385,6 +385,285 @@ def build_payload(task, file, sessions, streams, diagnostics) -> dict:
     }
 
 
+def session_identity(session, dialogs) -> dict:
+    """会话身份：设备 / 通道 / Call-ID / Dialog，供 md 与 json 共用。"""
+    return {
+        'id': session.id,
+        'device_id': session.device_id,
+        'channel_id': session.channel_id,
+        'session_type': session.session_type,
+        'start_time': session.start_time,
+        'end_time': session.end_time,
+        'total_duration': session.total_duration,
+        'initiator_id': session.initiator_id,
+        'receiver_id': session.receiver_id,
+        'initiator_ip': session.initiator_ip,
+        'receiver_ip': session.receiver_ip,
+        'call_ids': list(session.call_ids or []),
+        'dialogs': [
+            {'id': d.id, 'call_id': d.call_id,
+             'from_tag': d.from_tag, 'to_tag': d.to_tag,
+             'method': d.method, 'final_code': d.final_code}
+            for d in (dialogs or [])],
+    }
+
+
+def session_conclusion(session, diagnostics) -> dict:
+    """会话结论：信令 / 媒体 / 结束原因 + 诊断计数与证据级别分布。"""
+    levels = {}
+    for d in (diagnostics or []):
+        key = _enum_text(d.evidence_level)
+        levels[key] = levels.get(key, 0) + 1
+    return {
+        'signal_status': _enum_text(session.signal_status),
+        'media_status': _enum_text(session.media_status),
+        'end_reason': _enum_text(session.end_reason),
+        'diagnostic_count': session.diagnostic_count,
+        'critical_count': session.critical_count,
+        'warning_count': session.warning_count,
+        'media_stream_count': session.media_stream_count,
+        'evidence_levels': levels,
+    }
+
+
+def session_frame(message) -> dict:
+    """单条 SIP 证据帧：只含结构化字段，不带原始报文头 / 正文。"""
+    return {
+        'frame': message.packet_id,
+        'timestamp': message.timestamp,
+        'is_request': message.is_request,
+        'method': message.method,
+        'status_code': message.status_code,
+        'call_id': message.call_id,
+        'from_tag': message.from_tag,
+        'to_tag': message.to_tag,
+        'dialog_id': message.dialog_id,
+        'cseq': ('%s %s' % (message.cseq_number, message.cseq_method)
+                 if message.cseq_number is not None else None),
+        'source_ip': message.source_ip,
+        'destination_ip': message.destination_ip,
+        'gb_command': message.gb_command,
+        'device_id': message.device_id,
+    }
+
+
+def _capture_scope(file, session) -> dict:
+    """抓包观察范围：文件名 / 报文数 / 抓包起止 / 时长 / 会话窗口。"""
+    return {
+        'filename': file.filename if file else None,
+        'packet_count': file.packet_count if file else None,
+        'capture_start': (file.capture_start.isoformat()
+                          if file and file.capture_start else None),
+        'capture_end': (file.capture_end.isoformat()
+                        if file and file.capture_end else None),
+        'duration': file.duration if file else None,
+        'session_start': session.start_time,
+        'session_end': session.end_time,
+    }
+
+
+def build_session_payload(task, file, session, dialogs, messages, streams,
+                          diagnostics) -> dict:
+    """会话级导出（机器可读）：身份 / 结论 / 帧证据 / 抓包观察范围。
+
+    与任务级 build_payload 同一风格：只读已入库结果，不重新计算；
+    帧证据与 /sessions/{id}/sip、/timeline 是同一 Dialog 隔离范围。
+    """
+    return {
+        'scope': 'session',
+        'task': {
+            'id': task.id,
+            'name': task.name,
+            'status': _enum_text(task.status),
+            'completed_at': (task.completed_at.isoformat()
+                             if task.completed_at else None),
+        },
+        'file': {
+            'filename': file.filename if file else None,
+            'size': file.file_size if file else None,
+            'duration': file.duration if file else None,
+            'packet_count': file.packet_count if file else None,
+        },
+        'session': {**session_identity(session, dialogs),
+                    **session_conclusion(session, diagnostics)},
+        'frames': [session_frame(m) for m in messages],
+        'streams': [stream_out(st) for st in streams],
+        'diagnostics': [diagnostic_out(d) for d in diagnostics],
+        'capture_scope': _capture_scope(file, session),
+    }
+
+
+def build_session_markdown(task, file, session, dialogs, messages, streams,
+                           diagnostics) -> str:
+    """会话级导出（Markdown）：身份、结论、证据级别、原始帧号、抓包观察范围。
+
+    只含结构化字段：帧表里是帧号 / 时间 / 方向 / 方法或状态码 / CSeq /
+    Tag，不带原始报文头与正文，Authorization 之类敏感头从不进入导出。
+    """
+    identity = session_identity(session, dialogs)
+    conclusion = session_conclusion(session, diagnostics)
+    lines = []
+    add = lines.append
+
+    add('# GB28181 会话摘要导出')
+    add('')
+    add('本导出只含单场会话（范围：session），不是整任务导出。')
+    add('')
+    add('- 任务：#%s %s，分析完成于 %s'
+        % (task.id, _clean(task.name), _time(task.completed_at)))
+    add('- 文件：%s' % _clean(file.filename if file else '—'))
+    add('')
+
+    add('## 一、会话身份')
+    add('')
+    add('| 项目 | 内容 |')
+    add('|---|---|')
+    add('| 会话 | #%s |' % session.id)
+    add('| 设备 | %s |' % _cell(session.device_id))
+    add('| 通道 | %s |' % _cell(session.channel_id))
+    add('| 类型 | %s |' % _cell(session.session_type))
+    add('| 发起方 | %s（%s） |' % (_cell(session.initiator_id),
+                                _cell(session.initiator_ip)))
+    add('| 接收方 | %s（%s） |' % (_cell(session.receiver_id),
+                                _cell(session.receiver_ip)))
+    add('| 开始 | %s |' % _sec(session.start_time))
+    add('| 结束 | %s |' % _sec(session.end_time))
+    add('| 时长 | %s |' % _sec(session.total_duration))
+    add('| Call-ID | %s |' % (_cell('、'.join(identity['call_ids']))
+                             if identity['call_ids'] else '—'))
+    if dialogs:
+        add('| Dialog | %s |' % _cell('；'.join(
+            '#%s %s（From-Tag %s / To-Tag %s）' % (
+                d.id, d.call_id, d.from_tag or '—', d.to_tag or '—')
+            for d in dialogs)))
+    add('')
+
+    add('## 二、结论')
+    add('')
+    add('| 指标 | 数值 |')
+    add('|---|---|')
+    add('| 信令 | %s |' % _label(SIGNAL_LABEL, session.signal_status))
+    add('| 媒体 | %s |' % _label(MEDIA_LABEL, session.media_status))
+    add('| 结束原因 | %s |' % _cell(conclusion['end_reason']))
+    add('| 诊断 | %s 严重 · %s 警告 · %s 提示 |'
+        % (session.critical_count, session.warning_count,
+           max(0, session.diagnostic_count
+               - session.critical_count - session.warning_count)))
+    add('| 媒体流 | %s |' % session.media_stream_count)
+    add('| INVITE 到应答 | %s |' % _sec(session.invite_latency))
+    add('| SDP 协商 | %s |' % _sec(session.sdp_negotiation_latency))
+    add('| 首媒体包 | %s |' % _sec(session.first_media_latency))
+    add('| 信令到首媒体 | %s |' % _sec(session.signal_to_first_media))
+    add('| 首关键帧（估算） | %s |' % _sec(session.first_keyframe_latency))
+    levels = conclusion['evidence_levels']
+    if levels:
+        add('| 证据级别 | %s |' % _cell('、'.join(
+            '%s %s 条' % (LEVEL_LABEL.get(k, k), v)
+            for k, v in sorted(levels.items()))))
+    add('')
+
+    add('## 三、诊断明细')
+    add('')
+    if diagnostics:
+        order = {'critical': 0, 'warning': 1, 'info': 2, 'unknown': 3}
+        for d in sorted(diagnostics, key=lambda x: order.get(x.severity, 9)):
+            add('### [%s] %s %s' % (_clean(SEV_LABEL.get(d.severity, d.severity)),
+                                    _clean(d.rule_id), _clean(d.title)))
+            add('')
+            add(_clean(d.description or ''))
+            add('')
+            add('- 证据等级：%s' % _clean(LEVEL_LABEL.get(d.evidence_level,
+                                                       d.evidence_level)))
+            if d.device_id:
+                add('- 设备：%s' % _clean(d.device_id))
+            if d.timestamp is not None:
+                add('- 时间：%s' % _sec(d.timestamp))
+            if d.related_packet_ids:
+                add('- 相关帧：%s' % ', '.join(
+                    '#%s' % p for p in d.related_packet_ids))
+            ev = _evidence_lines(d.evidence)
+            if ev:
+                add('')
+                add('**证据**')
+                add('')
+                lines.extend(ev)
+            if d.possible_causes:
+                add('')
+                add('**可能原因**')
+                add('')
+                lines.extend('- %s' % _clean(c) for c in d.possible_causes)
+            if d.recommendations:
+                add('')
+                add('**建议**')
+                add('')
+                lines.extend('- %s' % _clean(c) for c in d.recommendations)
+            add('')
+    else:
+        add('规则引擎未在该会话中检测到异常。')
+        add('')
+
+    add('## 四、SIP 帧证据')
+    add('')
+    if messages:
+        add('以下帧号即原始抓包帧号，与报文查看器一致；'
+            '只含本会话 Dialog 隔离后的证据范围，共 %d 条。' % len(messages))
+        add('')
+        add('| 帧号 | 时间 | 方向 | 方法 / 状态 | CSeq | From-Tag | To-Tag | 源 → 目的 |')
+        add('|---|---|---|---|---|---|---|---|')
+        for m in messages:
+            direction = '请求' if m.is_request else '响应'
+            label = m.method if m.is_request else str(m.status_code or '')
+            cseq = ('%s %s' % (m.cseq_number, m.cseq_method)
+                    if m.cseq_number is not None else '—')
+            add('| %s | %s | %s | %s | %s | %s | %s | %s → %s |' % (
+                m.packet_id if m.packet_id is not None else '—',
+                _sec(m.timestamp), direction, _cell(label), _cell(cseq),
+                _cell(m.from_tag), _cell(m.to_tag),
+                _cell(m.source_ip), _cell(m.destination_ip)))
+        add('')
+    else:
+        add('本会话未关联到 SIP 消息。')
+        add('')
+
+    add('## 五、媒体流')
+    add('')
+    if streams:
+        add('| SSRC | 传输 | 包数 | 码率 | 抖动 | 编码 | 分辨率 |')
+        add('|---|---|---|---|---|---|---|')
+        for st in streams:
+            ssrc = '%08x' % st.ssrc if st.ssrc else '—'
+            res = ('%d×%d' % (st.width, st.height)
+                   if st.width and st.height else '—')
+            add('| %s | %s | %d | %s kbps | %s ms | %s | %s |' % (
+                ssrc, st.transport, st.packet_count,
+                _num(st.avg_bitrate, 1), _num(st.jitter_avg, 2),
+                _cell(st.codec), res))
+        add('')
+    else:
+        add('本会话未关联到媒体流。')
+        add('')
+
+    add('## 六、抓包观察范围')
+    add('')
+    add('- 文件：%s（%s，%s 条报文，抓包时长 %s）'
+        % (_clean(file.filename if file else '—'),
+           _bytes(file.file_size if file else 0),
+           file.packet_count if file and file.packet_count is not None else '—',
+           _sec(file.duration if file else None)))
+    if file and (file.capture_start or file.capture_end):
+        add('- 抓包窗口：%s 至 %s'
+            % (_time(file.capture_start), _time(file.capture_end)))
+    add('- 会话窗口：%s 至 %s'
+        % (_sec(session.start_time), _sec(session.end_time)))
+    add('')
+    add('本导出只反映抓包点观察到的流量，不代表端到端网络状况，'
+        '也不代表客户端实际播放结果。')
+    add('')
+    add('报告中「—」表示该指标无法从抓包中计算，不是 0。')
+    add('')
+    return '\n'.join(lines)
+
+
 def build_csv(diagnostics) -> bytes:
     """诊断明细 CSV（UTF-8 BOM，Excel 直接打开不乱码）。
 

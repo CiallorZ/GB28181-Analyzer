@@ -131,6 +131,13 @@ function retryConsult() {
 }
 
 const taskName = computed(() => store.task?.file?.filename || store.task?.name || '')
+// 会诊范围（走查第 5 项）：本面板永远是任务级会诊，覆盖整个任务的全部
+// 会话，不是打开面板时所在的单场会话。范围在入口、选择页与发送确认页
+// 三处明示；单场会话摘要另有会话页的导出入口，不走这里。
+const consultScope = computed(() => {
+  const n = store.task?.summary?.session_count
+  return n != null ? `任务级 · 覆盖全部 ${n} 个会话` : '任务级 · 覆盖整个任务'
+})
 
 const close = () => emit('update:open', false)
 
@@ -473,6 +480,7 @@ onUnmounted(unlockPageScroll)
               <span class="ai-head-sub">
                 <template v-if="taskName">{{ taskName }}</template>
                 <template v-else>尚未选择任务</template>
+                <template v-if="canAnalyze"> · {{ consultScope }}</template>
                 <template v-if="cfg.model"> · <span class="mono">{{ cfg.model }}</span></template>
               </span>
             </div>
@@ -574,6 +582,10 @@ onUnmounted(unlockPageScroll)
               </InterfaceState>
 
               <template v-else>
+                <div v-if="phase === 'preview'" class="ai-scope-banner" role="status">
+                  <strong>发送范围：整个任务 #{{ store.currentTaskId }}</strong>
+                  <span>本次摘要包含{{ consultScope.replace('任务级 · ', '') }}，不是单场会话。只想看某场会话时请取消，改用会话页的「导出本会话摘要」。</span>
+                </div>
                 <AiContextPreview
                   v-if="phase === 'preview'"
                   :task-id="store.currentTaskId"
@@ -586,6 +598,10 @@ onUnmounted(unlockPageScroll)
                 />
 
                 <div v-else-if="phase === 'choose'" class="consult-grid">
+                  <p class="ai-scope-banner" role="status">
+                    <strong>本次会诊覆盖整个任务 #{{ store.currentTaskId }}</strong>
+                    <span>{{ consultScope }}；不是只看当前会话。单场会话摘要请用会话页的导出入口。</span>
+                  </p>
                   <p v-if="!cfg.has_key" class="ai-nokey-banner" role="status">
                     未配置密钥：可以先选视角、预览发送内容，发送前会提示配置，规则诊断不受影响。
                     <button type="button" class="btn-mini" @click="view = 'config'">去配置</button>
@@ -845,6 +861,18 @@ onUnmounted(unlockPageScroll)
   color: var(--text-2);
 }
 .ai-status-strip .btn-mini { min-height: 28px; }
+/* 会诊范围明示（走查第 5 项）：任务级，不是单场会话。 */
+.ai-scope-banner {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px;
+  margin: 0; padding: 10px 12px;
+  font-size: var(--fs-body, 13px); line-height: 1.6; color: var(--text-2);
+  background: var(--ds-soft);
+  border: 1px solid var(--ds-line);
+  border-left: 2px solid var(--ds);
+  border-radius: 12px;
+}
+.ai-scope-banner strong { color: var(--ds-lt); }
+.consult-grid .ai-scope-banner { grid-column: 1 / -1; }
 .ai-nokey-banner {
   grid-column: 1 / -1;
   display: flex;
