@@ -14,6 +14,7 @@ import { useTaskStore } from '../stores/task'
 import { STAGE_STATE } from '../utils/metrics'
 import RootCauseChain from '../components/RootCauseChain.vue'
 import NatTopology from '../components/NatTopology.vue'
+import ExportReportDialog from '../components/ExportReportDialog.vue'
 import { cachedLoad, cacheKey, taskRevision } from '../utils/taskCache'
 import AiConsultStatusChip from '../components/AiConsultStatusChip.vue'
 import AiFocusButton from '../components/AiFocusButton.vue'
@@ -28,6 +29,7 @@ const err = ref('')
 const expandedKeys = ref([])
 const natTopology = ref(null)
 const natError = ref('')
+const exportOpen = ref(false)
 let loadSeq = 0
 // 展开态存 localStorage（按任务），刷新不复位；未存过时默认展开首个异常阶段。
 let expandedInitFor = null
@@ -364,7 +366,10 @@ function consult() { store.openAiPanel('general') }
               </span>
             </div>
           </div>
-          <button class="btn ins-back" @click="goWorkbench"><AppIcon name="back" /> 返回工作台</button>
+          <div class="ins-head-actions">
+            <button class="btn" @click="exportOpen = true"><AppIcon name="file" /> 导出报告</button>
+            <button class="btn ins-back" @click="goWorkbench"><AppIcon name="back" /> 返回工作台</button>
+          </div>
         </header>
 
         <!-- 未完成任务 -->
@@ -566,6 +571,9 @@ function consult() { store.openAiPanel('general') }
         </template>
       </template>
     </template>
+
+    <ExportReportDialog :open="exportOpen" :task-id="taskId"
+                        @update:open="exportOpen = $event" />
   </div>
 </template>
 
@@ -680,6 +688,7 @@ function consult() { store.openAiPanel('general') }
 }
 .ins-duration::before { content: '·'; margin-right: var(--space-2); color: var(--text-4); }
 .ins-back { flex: none; }
+.ins-head-actions { display: flex; flex-wrap: wrap; gap: 8px; flex: none; }
 
 /* ---------- 主结论 ---------- */
 .ins-hero {

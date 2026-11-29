@@ -25,6 +25,7 @@ import CaptureEvidence from '../components/CaptureEvidence.vue'
 import CaptureFlow from '../components/CaptureFlow.vue'
 
 const PrecisionWorkspace = defineAsyncComponent(() => import('../components/PrecisionWorkspace.vue'))
+const ExportReportDialog = defineAsyncComponent(() => import('../components/ExportReportDialog.vue'))
 // 分析完成后完整报告默认展开；展开态存 localStorage，刷新不复位（未存过时默认展开）。
 const REPORT_EXPANDED_KEY = 'gb28181-expanded-report'
 function readStoredExpanded() {
@@ -507,6 +508,7 @@ function stopPoll() {
 }
 
 const reanalyzing = ref(false)
+const exportOpen = ref(false)
 const cancelling = ref(false)
 async function cancelAnalysis() {
   if (cancelling.value) return
@@ -945,7 +947,8 @@ watch(openSections, () => nextTick(renderCharts), { deep: true })
             <summary class="btn-mini">导出报告</summary>
             <div class="exp-menu">
               <a :href="reportUrl('md')" download>Markdown（.md）</a>
-              <a :href="reportUrl('html')" download>离线 HTML</a><a :href="reportUrl('csv')" download>诊断 CSV</a>
+              <button type="button" class="exp-item" @click="exportOpen = true">离线 HTML（脱敏选项）</button>
+              <a :href="reportUrl('csv')" download>诊断 CSV</a>
               <a :href="reportUrl('json')" download>JSON（.json）</a>
             </div>
           </details>
@@ -1546,6 +1549,8 @@ watch(openSections, () => nextTick(renderCharts), { deep: true })
     <ConfirmDialog v-if="confirmState" :title="confirmState.title" :body="confirmState.body"
       :confirm-label="confirmState.confirmLabel" :danger="confirmState.danger"
       @confirm="resolveConfirm(true)" @cancel="resolveConfirm(false)" />
+    <ExportReportDialog :open="exportOpen" :task-id="task?.id || store.currentTaskId"
+                        @update:open="exportOpen = $event" />
   </div>
 </template>
 
@@ -1698,6 +1703,8 @@ watch(openSections, () => nextTick(renderCharts), { deep: true })
 
 /* 导出：挂在导航右侧，不额外占一栏；四种格式写清后缀，避免下错文件 */
 .exp { position: relative; }
+.exp-item { display:block; width:100%; text-align:left; border:0; background:transparent; color:var(--text); font:inherit; padding:8px 12px; cursor:pointer; }
+.exp-item:hover { background:var(--surface-2); }
 .exp > summary { list-style: none; cursor: pointer; user-select: none; }
 .exp > summary::-webkit-details-marker { display: none; }
 .exp[open] > summary {

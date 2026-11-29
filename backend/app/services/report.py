@@ -13,6 +13,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import re
 from html import escape
 
 SEV_LABEL = {'critical': '严重', 'warning': '警告', 'info': '提示',
@@ -426,3 +427,358 @@ def build_html(task, file, sessions, streams, diagnostics) -> str:
                 ((v.rule_id, _enum_text(v.severity), v.title, v.description,
                   '；'.join(map(str, v.recommendations or [])))
                  for v in diagnostics)) + '</html>')
+
+
+# ============================================================
+# v1.7 单文件离线 HTML 报告
+# ============================================================
+MAX_STANDALONE_BYTES = 1_000_000
+_IPV4 = re.compile(r'(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])')
+_IPV6 = re.compile(
+    r'(?<![0-9A-Fa-f:])(?:(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}'
+    r'|(?:[0-9A-Fa-f]{1,4}:){1,7}:|:(?::[0-9A-Fa-f]{1,4}){1,7})(?![0-9A-Fa-f:])')
+_DEVICE = re.compile(r'(?<!\d)\d{20}(?!\d)')
+_CRED_LINE = re.compile(
+    r'(?im)^(authorization|proxy-authorization|www-authenticate)\s*:\s*.*$')
+_CRED_KV = re.compile(
+    r'(?i)\b(authorization|proxy-authorization|www-authenticate|password|passwd|pwd|token|secret|api[_-]?key)\b'
+    r'["\']?\s*[=:]\s*(?:"[^"]*"|\'[^\']*\'|[^\s,;]+)')
+
+
+def _redact_text(value, options) -> str:
+    """按脱敏选项处理动态文本；认证字段始终移除。"""
+    text = '' if value is None else str(value)
+    options = options or {}
+    if options.get('ip', True):
+        text = _IPV4.sub('[IP]', text)
+        text = _IPV6.sub('[IPv6]', text)
+    if options.get('device', True):
+        text = _DEVICE.sub('[设备ID]', text)
+    # 无论开关如何，凭证值都不进离线报告；关闭开关只保留一行警告。
+    text = _CRED_LINE.sub(lambda m: m.group(1) + ': [认证信息已移除]', text)
+    text = _CRED_KV.sub(lambda m: m.group(1) + '=[已移除]', text)
+    return text
+
+
+def _h(value, options) -> str:
+    return escape(_redact_text(value, options), quote=True)
+
+
+def _trunc(value, limit, options) -> str:
+    text = _redact_text(value, options)
+    return text if len(text) <= limit else text[:limit] + '…（已截断）'
+
+
+def _redact_note(options) -> str:
+    parts = []
+    if options.get('ip', True):
+        parts.append('IPv4/IPv6 已替换为占位符')
+    if options.get('device', True):
+        parts.append('20 位国标设备编码已替换为 [设备ID]')
+    parts.append('Authorization / WWW-Authenticate / 密码类字段始终移除')
+    return '；'.join(parts) + '。'
+
+
+def _status_label(value):
+    return {'blocked': '存在阻断问题', 'attention': '需关注',
+            'observation': '待观察', 'healthy': '已确认正常'}.get(value, value or '—')
+
+
+def _stage_label(value):
+    return {'ok': '正常', 'healthy': '正常', 'success': '正常', 'pass': '正常',
+            'attention': '需关注', 'warning': '需关注', 'suspected': '疑似',
+            'blocked': '阻断', 'critical': '阻断', 'failed': '阻断',
+            'observation': '待观察', 'info': '待观察',
+            'insufficient': '证据不足'}.get(value, value or '—')
+
+
+def _standalone_table(headers, rows, options) -> str:
+    head = ''.join('<th>' + _h(h, options) + '</th>' for h in headers)
+    body = ''.join(
+        '<tr>' + ''.join('<td>' + _h(_trunc(v if v is not None else '—', 500, options),
+                                    options)
+                         + '</td>' for v in row) + '</tr>'
+        for row in rows)
+    return ('<table><thead><tr>' + head + '</tr></thead><tbody>'
+            + body + '</tbody></table>')
+
+
+def _sip_ladder_svg(messages, options, limit=240) -> str:
+    """内联 SIP 梯形图：不依赖前端 JS 或外部图片。"""
+    if not messages:
+        return '<p class="muted">该任务没有可绘制的 SIP 消息。</p>'
+    rows = list(messages)[:limit]
+    endpoints = []
+    for m in rows:
+        for ip in (m.source_ip, m.destination_ip):
+            label = _redact_text(ip or '未知端点', options)
+            if label not in endpoints:
+                endpoints.append(label)
+    endpoints = endpoints[:6] or ['未知端点']
+    width, row_h, top = 900, 26, 70
+    height = top + row_h * len(rows) + 30
+    lane_x = [80 + i * ((width - 160) / max(1, len(endpoints) - 1))
+              for i in range(len(endpoints))]
+    if len(endpoints) == 1:
+        lane_x = [width / 2]
+
+    def lane(ip):
+        label = _redact_text(ip or '未知端点', options)
+        return lane_x[endpoints.index(label)] if label in endpoints else width / 2
+
+    out = [f'<svg class="ladder" viewBox="0 0 {width} {height}" role="img" '
+           f'aria-label="SIP 信令时序，共 {len(rows)} 条（最多显示 {limit} 条）" '
+           'xmlns="http://www.w3.org/2000/svg">']
+    for i, ip in enumerate(endpoints):
+        x = lane_x[i]
+        out.append(f'<line x1="{x:.1f}" y1="{top - 18}" x2="{x:.1f}" y2="{height - 16}" '
+                   'stroke="var(--line,#cbd5e1)" stroke-dasharray="4 4"/>')
+        out.append(f'<text x="{x:.1f}" y="24" text-anchor="middle" '
+                   f'class="ep">{escape(ip)}</text>')
+    for idx, m in enumerate(rows):
+        y = top + idx * row_h
+        x1, x2 = lane(m.source_ip), lane(m.destination_ip)
+        if m.is_request:
+            label = m.method or 'REQ'
+            color = '#2563eb'
+        else:
+            label = str(m.status_code or '')
+            color = '#2563eb' if label.startswith('2') else (
+                '#64748b' if label.startswith('1') else '#dc2626')
+        label = _trunc(label, 80, options)
+        ts = f'{m.timestamp:.3f}s' if m.timestamp is not None else '—'
+        if x1 == x2:
+            out.append(f'<path d="M{x1:.1f} {y} h28 v10 h-28" fill="none" '
+                       f'stroke="{color}" stroke-width="1.5" marker-end="url(#arrow)"/>')
+        else:
+            out.append(f'<line x1="{x1:.1f}" y1="{y}" x2="{x2:.1f}" y2="{y}" '
+                       f'stroke="{color}" stroke-width="1.6" marker-end="url(#arrow)"/>')
+        out.append(f'<rect x="{min(x1, x2) + 6:.1f}" y="{y - 15}" width="112" height="14" '
+                   'rx="3" fill="var(--badge,#e8effd)"/>')
+        out.append(f'<text x="{min(x1, x2) + 12:.1f}" y="{y - 4}" class="sig">'
+                   f'{escape(label)}</text>')
+        out.append(f'<text x="{width - 8}" y="{y + 4}" text-anchor="end" class="ts">'
+                   f'{escape(ts)}</text>')
+    out.append('<defs><marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" '
+               'markerWidth="5" markerHeight="5" orient="auto-start-reverse">'
+               '<path d="M0,0 L10,5 L0,10 z" fill="#64748b"/></marker></defs>')
+    out.append('</svg>')
+    if len(messages) > len(rows):
+        out.append(f'<p class="muted">梯形图仅显示前 {len(rows)} 条，共 {len(messages)} 条。</p>')
+    return ''.join(out)
+
+
+def _standalone_html(task, file, sessions, streams, diagnostics, messages,
+                     options, caps, truncated_note='') -> str:
+    summary = task.summary or {}
+    verdict = summary.get('verdict') or {}
+    root = summary.get('root_cause') or {}
+    diag = summary.get('diagnostics') or {}
+    text_limit = caps['text']
+    opts = options or {}
+
+    parts = ['<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">',
+             '<meta name="viewport" content="width=device-width,initial-scale=1">',
+             '<title>GB28181 抓包分析报告</title><style>',
+             ':root{--bg:#fff;--surface:#f8fafc;--text:#0f172a;--muted:#64748b;'
+             '--line:#d8dee9;--accent:#2563eb;--error:#dc2626}',
+             '@media (prefers-color-scheme:dark){:root{--bg:#161719;--surface:#1f2023;'
+             '--text:#f2eeee;--muted:#a69fa3;--line:#38383c;--accent:#60a5fa;--error:#f87171}}',
+             'html.dark{--bg:#161719;--surface:#1f2023;--text:#f2eeee;--muted:#a69fa3;'
+             '--line:#38383c;--accent:#60a5fa;--error:#f87171}',
+             'html.light{--bg:#fff;--surface:#f8fafc;--text:#0f172a;--muted:#64748b;'
+             '--line:#d8dee9;--accent:#2563eb;--error:#dc2626}',
+             'body{max-width:1060px;margin:0 auto;padding:32px 24px 64px;background:var(--bg);'
+             'color:var(--text);font:15px/1.7 "Microsoft YaHei",system-ui,sans-serif}',
+             'h1{font-size:26px;margin:0 0 8px}h2{font-size:18px;margin:32px 0 10px;'
+             'border-bottom:1px solid var(--line);padding-bottom:6px}',
+             '.meta{color:var(--muted);font-size:12px;margin-bottom:18px}',
+             '.verdict{border-left:4px solid var(--accent);background:var(--surface);'
+             'padding:16px 18px;border-radius:8px;margin:18px 0}',
+             '.verdict h2{border:0;margin:0 0 6px;font-size:20px;padding:0}',
+             '.tag{display:inline-block;padding:1px 8px;border-radius:999px;'
+             'background:var(--surface);border:1px solid var(--line);font-size:12px;margin-right:6px}',
+             'table{border-collapse:collapse;width:100%;font-size:13px;margin:10px 0}',
+             'th,td{padding:7px 9px;text-align:left;border-bottom:1px solid var(--line);vertical-align:top}',
+             'th{background:var(--surface);font-weight:600}',
+             '.muted{color:var(--muted);font-size:12px}',
+             '.warn{border-left:3px solid var(--error);background:var(--surface);padding:10px 12px}',
+             '.ladder{width:100%;height:auto;background:var(--surface);border:1px solid var(--line);border-radius:8px}',
+             '.ladder .ep{fill:var(--text);font-size:12px;font-weight:600}',
+             '.ladder .sig{fill:var(--accent);font-size:10px;font-family:monospace}',
+             '.ladder .ts{fill:var(--muted);font-size:10px;font-family:monospace}',
+             'details{margin:8px 0}summary{cursor:pointer;font-weight:600}',
+             'pre{white-space:pre-wrap;word-break:break-all;background:var(--surface);'
+             'border:1px solid var(--line);padding:8px;border-radius:6px;font-size:12px}',
+             '.toolbar{display:flex;gap:8px;justify-content:flex-end}',
+             'button{font:inherit;padding:4px 10px;border:1px solid var(--line);'
+             'border-radius:6px;background:var(--surface);color:var(--text);cursor:pointer}',
+             '@media print{body{padding:0;max-width:none}.toolbar{display:none}}',
+             '</style></head><body>',
+             '<div class="toolbar"><button onclick="toggleTheme()">切换明暗</button>'
+             '<button onclick="window.print()">打印 / 另存 PDF</button></div>',
+             '<h1>GB28181 抓包分析报告</h1>',
+             '<p class="meta">文件：' + _h(_trunc(file.filename if file else task.name, 300, opts), opts) +
+             ' · ' + _h(_bytes(file.file_size if file else 0), opts) +
+             ' · 报文数 ' + _h(summary.get('packet_count', 0), opts) +
+             ' · 任务 #' + _h(task.id, opts) + ' · 完成于 ' +
+             _h(_time(task.completed_at), opts) + '</p>',
+             '<p class="warn">脱敏策略：' + escape(_redact_note(opts)) +
+             ('（本次关闭了部分脱敏）' if not opts.get('ip', True)
+              or not opts.get('device', True) else '') + '</p>']
+    if truncated_note:
+        parts.append('<p class="warn">' + escape(truncated_note) + '</p>')
+
+    if verdict.get('headline'):
+        parts.append('<section class="verdict"><h2>' +
+                     _h(_trunc(verdict['headline'], 500, opts), opts) + '</h2>')
+        parts.append('<p><span class="tag">' +
+                     escape(_status_label(verdict.get('status'))) + '</span>'
+                     '<span class="tag">置信度 ' +
+                     escape(LEVEL_LABEL.get(verdict.get('confidence'), '—')) +
+                     '</span></p>')
+        if root.get('label'):
+            parts.append('<p><strong>最可能失败环节：</strong>' +
+                         _h(_trunc(root['label'], 300, opts), opts) +
+                         '（' + escape(LEVEL_LABEL.get(root.get('confidence'), '—')) + '）</p>')
+            chain = root.get('chain') or []
+            if chain:
+                parts.append('<ol>' + ''.join('<li>' + _h(_trunc(x, 500, opts), opts) + '</li>' for x in chain)
+                             + '</ol>')
+            if root.get('next_check'):
+                parts.append('<p><strong>下一步：</strong>' + _h(_trunc(root['next_check'], 500, opts), opts) + '</p>')
+        actions = [a for a in verdict.get('actions') or [] if str(a).strip()]
+        if actions:
+            parts.append('<p><strong>建议动作</strong></p><ol>' +
+                         ''.join('<li>' + _h(_trunc(a, 500, opts), opts) + '</li>' for a in actions) + '</ol>')
+        parts.append('</section>')
+
+    stages = verdict.get('stages') or []
+    if stages:
+        parts.append('<h2>分阶段结论</h2>')
+        parts.append(_standalone_table(
+            ['阶段', '状态', '结论'],
+            ((_trunc(st.get('label'), 200, opts), _stage_label(st.get('status')),
+               _trunc(st.get('summary'), 1000, opts))
+             for st in stages[:20]), opts))
+
+    parts.append('<h2>结论摘要</h2>')
+    parts.append(_standalone_table(
+        ['指标', '数值'],
+        (('点播会话', summary.get('session_count', 0)),
+         ('信令成功率', '—' if summary.get('signal_success_rate') is None
+          else f"{summary['signal_success_rate']:.1f}%"),
+         ('发现媒体的会话', '%s / %s' % (summary.get('sessions_with_media', 0),
+                                    summary.get('session_count', 0))),
+         ('RTP 流', summary.get('total_streams', 0)),
+         ('异常事件', '%s 严重 · %s 警告 · %s 提示' % (
+             diag.get('critical', 0), diag.get('warning', 0), diag.get('info', 0))),
+         ('RTP 平均抖动', _num(summary.get('avg_jitter_ms'), 2) + ' ms'),
+         ('首媒体包耗时', _sec(summary.get('avg_first_media_latency')))),
+        opts))
+
+    parts.append('<h2>信令会话</h2>')
+    parts.append(_standalone_table(
+        ['#', '设备', '通道', '开始', '时长', '信令', '媒体', '诊断'],
+        ((i, s.device_id, s.channel_id, _sec(s.start_time), _sec(s.total_duration),
+          _label(SIGNAL_LABEL, s.signal_status), _label(MEDIA_LABEL, s.media_status),
+          s.diagnostic_count)
+         for i, s in enumerate(sessions[:caps['sessions']], 1)), opts)
+        if sessions else '<p class="muted">未解析到 SIP 会话。</p>')
+
+    parts.append('<h2>SIP 信令时序</h2>')
+    parts.append(_sip_ladder_svg(messages, opts, limit=caps['messages']))
+
+    parts.append('<h2>媒体流</h2>')
+    parts.append(_standalone_table(
+        ['SSRC', '传输', '源端', '接收端', 'RTP 包数', '码率', '抖动', '丢包段', '编码', '分辨率'],
+        (('%08x' % st.ssrc if st.ssrc else '—', st.transport,
+          f'{st.source_ip}:{st.source_port}', f'{st.destination_ip}:{st.destination_port}',
+          st.packet_count, _num(st.avg_bitrate, 1) + ' kbps',
+          _num(st.jitter_avg, 2) + ' ms', st.seq_gap_count, st.codec,
+          f'{st.width}×{st.height}' if st.width and st.height else '—')
+         for st in streams[:caps['streams']]), opts)
+        if streams else '<p class="muted">未识别到 RTP 媒体流。</p>')
+
+    parts.append('<h2>诊断与处置</h2>')
+    if diagnostics:
+        order = {'critical': 0, 'warning': 1, 'info': 2, 'unknown': 3}
+        shown = sorted(diagnostics, key=lambda x: order.get(x.severity, 9))[:caps['diagnostics']]
+        for d in shown:
+            parts.append('<details><summary>[' +
+                         escape(SEV_LABEL.get(d.severity, d.severity)) + '] ' +
+                         _h(d.rule_id, opts) + ' ' + _h(d.title, opts) + '</summary>')
+            parts.append('<p>' + _h(_trunc(d.description, text_limit, opts), opts) + '</p>')
+            parts.append('<p class="muted">证据等级：' +
+                         escape(LEVEL_LABEL.get(d.evidence_level, d.evidence_level)) +
+                         ' · 设备：' + _h(d.device_id or '—', opts) +
+                         (' · 时间：%.3fs' % d.timestamp if d.timestamp is not None else '') + '</p>')
+            if d.evidence:
+                parts.append('<pre>' + escape(_trunc(
+                    json.dumps(d.evidence, ensure_ascii=False), text_limit, opts)) + '</pre>')
+            if d.possible_causes:
+                parts.append('<p><strong>可能原因</strong></p><ul>' +
+                             ''.join('<li>' + _h(_trunc(c, text_limit, opts), opts) + '</li>'
+                                     for c in d.possible_causes[:10]) + '</ul>')
+            if d.recommendations:
+                parts.append('<p><strong>建议</strong></p><ul>' +
+                             ''.join('<li>' + _h(_trunc(c, text_limit, opts), opts) + '</li>'
+                                     for c in d.recommendations[:10]) + '</ul>')
+            parts.append('</details>')
+        if len(shown) < len(diagnostics):
+            parts.append('<p class="muted">诊断仅显示前 %d / %d 条。</p>'
+                         % (len(shown), len(diagnostics)))
+    else:
+        parts.append('<p class="muted">规则引擎未在该任务中检测到异常。</p>')
+
+    parts.append('<h2>分析范围</h2><p class="muted">本报告只反映抓包点观察到的流量，'
+                 '不代表端到端网络状况，也不代表客户端实际播放结果。'
+                 '“—”表示无法从抓包计算，不是 0。</p>')
+    # 内联 JS 只做主题/折叠，不注入任何任务文本。
+    parts.append('<script>(function(){var k="gb28181-report-theme";'
+                 'var v=null;try{v=localStorage.getItem(k)}catch(e){}'
+                 'if(v==="dark"||v==="light")document.documentElement.className=v;'
+                 'window.toggleTheme=function(){var d=document.documentElement;'
+                 'var n=d.className==="dark"?"light":"dark";d.className=n;'
+                 'try{localStorage.setItem(k,n)}catch(e){}}})();</script>')
+    parts.append('</body></html>')
+    return ''.join(parts)
+
+
+def build_standalone_html(task, file, sessions, streams, diagnostics,
+                          messages=None, options=None) -> str:
+    """生成单文件、自包含、脱敏的离线 HTML 报告。
+
+    先按常规上限生成；若 UTF-8 字节数超过 1 MB，逐步裁剪 SIP/诊断明细
+    并在报告内注明，保证文件本身仍然完整可打开。
+    """
+    options = {
+        'ip': True if options is None else bool(options.get('ip', True)),
+        'device': True if options is None else bool(options.get('device', True)),
+    }
+    messages = list(messages or [])
+    attempts = [
+        ({'messages': 240, 'diagnostics': 200, 'sessions': 200,
+          'streams': 200, 'text': 1000}, ''),
+        ({'messages': 100, 'diagnostics': 100, 'sessions': 120,
+          'streams': 120, 'text': 600},
+         '报告超过 1 MB 上限，已自动截断 SIP/诊断明细；完整数据请使用 JSON 导出。'),
+        ({'messages': 40, 'diagnostics': 40, 'sessions': 80,
+          'streams': 80, 'text': 320},
+         '报告超过 1 MB 上限，已进一步截断 SIP/诊断明细；完整数据请使用 JSON 导出。'),
+        ({'messages': 0, 'diagnostics': 20, 'sessions': 40,
+          'streams': 40, 'text': 160},
+         '报告超过 1 MB 上限，仅保留结论与少量明细；完整数据请使用 JSON 导出。'),
+    ]
+    html = ''
+    for caps, note in attempts:
+        html = _standalone_html(task, file, sessions, streams, diagnostics,
+                                messages, options, caps, note)
+        if len(html.encode('utf-8')) <= MAX_STANDALONE_BYTES:
+            return html
+    # 最后兜底：移除所有可截断明细，只保留结论/摘要/范围。
+    html = _standalone_html(task, file, [], [], [], [], options,
+                            {'messages': 0, 'diagnostics': 0, 'sessions': 0,
+                             'streams': 0, 'text': 80},
+                            '报告超过 1 MB 上限，已移除全部明细；完整数据请使用 JSON 导出。')
+    return html

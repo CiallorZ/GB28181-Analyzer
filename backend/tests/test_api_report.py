@@ -159,3 +159,30 @@ def test_markdown_report_sanitizes_dynamic_text(client, db, make_task):
     assert "失败|标题'x' ## 伪标题" in body  # 反引号已替换，换行已折叠
     assert '`' not in body
     assert 'line1 ## 注入标题' in body
+
+
+def test_standalone_html_report_redacts_by_default(client, db, make_task):
+    task = make_task()
+    _seed(db, task)
+    stream = db.query(MediaStream).filter_by(task_id=task.id).one()
+    stream.source_ip, stream.destination_ip = '192.168.1.10', '10.12.0.18'
+    from app.models.entities import SipMessage
+    db.add(SipMessage(task_id=task.id, timestamp=0.5, is_request=True,
+                      method='INVITE', call_id='call-1',
+                      source_ip='10.12.0.18', destination_ip='192.168.1.10'))
+    db.commit()
+    response = client.get('/api/v1/tasks/%d/report?format=html' % task.id)
+    assert response.status_code == 200
+    assert response.headers['content-type'].startswith('text/html')
+    assert 'attachment' in response.headers['content-disposition']
+    body = response.text
+    assert '192.168.1.10' not in body
+    assert '[IP]' in body
+    assert '34020000001310000001' not in body
+    assert '报告' in body and '<svg' in body
+    assert 'src="http' not in body and 'href="http' not in body
+
+    open_body = client.get('/api/v1/tasks/%d/report?format=html&redact_ip=false&redact_device=false' % task.id).text
+    assert '192.168.1.10' in open_body
+    assert '34020000001310000001' in open_body
+    assert '本次关闭了部分脱敏' in open_body
