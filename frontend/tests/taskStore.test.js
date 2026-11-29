@@ -78,3 +78,22 @@ describe('active task refresh', () => {
     expect(store.activeCount).toBe(2)
   })
 })
+
+describe('AI consult status (read-only mirror for the verdict hero)', () => {
+  it('defaults to idle', () => {
+    expect(useTaskStore().aiConsultStatus).toBe('idle')
+  })
+
+  it.each(['running', 'done', 'failed', 'no-key'])('accepts status %s', (status) => {
+    const store = useTaskStore()
+    store.setAiConsultStatus(status)
+    expect(store.aiConsultStatus).toBe(status)
+  })
+
+  it('ignores unknown statuses', () => {
+    const store = useTaskStore()
+    store.setAiConsultStatus('done')
+    store.setAiConsultStatus('bogus')
+    expect(store.aiConsultStatus).toBe('done')
+  })
+})

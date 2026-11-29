@@ -5,7 +5,8 @@ import {
   pageForIndex,
   pageWindow,
   nextFocusIndex,
-  navFocusIndex
+  navFocusIndex,
+  isFailureMessage
 } from '../src/components/SipLadder.vue'
 
 describe('分页数学', () => {
@@ -74,5 +75,24 @@ describe('方向键索引导航', () => {
   it('单元素页里上下键停留在该元素', () => {
     expect(nextFocusIndex(0, 1, 1)).toBe(0)
     expect(nextFocusIndex(0, -1, 1)).toBe(0)
+  })
+})
+
+describe('失败响应判定', () => {
+  it('非请求的 4xx / 5xx 算失败，请求与 1xx / 2xx 不算', () => {
+    expect(isFailureMessage({ is_request: false, status_code: 404 })).toBe(true)
+    expect(isFailureMessage({ is_request: false, status_code: 500 })).toBe(true)
+    expect(isFailureMessage({ is_request: false, status_code: '486' })).toBe(true)
+    expect(isFailureMessage({ is_request: false, status_code: 200 })).toBe(false)
+    expect(isFailureMessage({ is_request: false, status_code: 180 })).toBe(false)
+    expect(isFailureMessage({ is_request: true, method: 'INVITE' })).toBe(false)
+  })
+
+  it('缺状态码、空消息、越界码都不算失败', () => {
+    expect(isFailureMessage({ is_request: false })).toBe(false)
+    expect(isFailureMessage({ is_request: false, status_code: 399 })).toBe(false)
+    expect(isFailureMessage({ is_request: false, status_code: 700 })).toBe(false)
+    expect(isFailureMessage(null)).toBe(false)
+    expect(isFailureMessage(undefined)).toBe(false)
   })
 })
