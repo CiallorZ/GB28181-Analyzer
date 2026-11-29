@@ -246,6 +246,9 @@ def _run(db: Session, task: AnalysisTask):
             'source_port': p['src_port'], 'destination_port': p['dst_port'],
             'transport': transport, 'protocol': proto,
             'length': p['length'], 'summary': _packet_summary(p, proto),
+            # 帧偏移与长度：报文查看据此直接定位，不必重扫整个抓包。
+            'file_offset': p.get('file_offset') or 0,
+            'raw_length': p.get('raw_length') or 0,
         })
         if len(batch) >= 2000:
             analysis_control.checkpoint()

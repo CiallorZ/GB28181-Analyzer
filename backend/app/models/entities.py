@@ -187,6 +187,10 @@ class PacketIndex(Base):
 
     __table_args__ = (
         Index('ix_packet_task_number', 'task_id', 'packet_number'),
+        # 报文↔媒体流回填按五元组 + 时间窗过滤，缺这个复合索引时
+        # 每条流都要全表扫描一次报文表（O(流数 × 报文数)）。
+        Index('ix_packet_flow', 'task_id', 'source_ip', 'source_port',
+              'destination_ip', 'destination_port'),
     )
 
 

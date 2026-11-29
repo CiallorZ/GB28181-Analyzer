@@ -255,36 +255,12 @@ def task_report(task_id: int, format: str = 'md',
                      'attachment; filename="gb28181-report-%d.json"' % task_id})
 
     if format == 'csv':
-        import csv
-        import io
-        out = io.StringIO(newline='')
-        writer = csv.writer(out)
-        writer.writerow(['规则', '严重度', '诊断', '建议'])
-        for item in diagnostics:
-            cells = [item.rule_id, item.severity.value, item.title, '；'.join(map(str, item.recommendations or []))]
-            writer.writerow([("'" + str(v)) if str(v).lstrip().startswith(('=', '+', '-', '@')) else v for v in cells])
-        return Response(out.getvalue().encode('utf-8-sig'), media_type='text/csv',
+        return Response(report.build_csv(diagnostics), media_type='text/csv',
                         headers={'Content-Disposition': f'attachment; filename="diagnostics-{task_id}.csv"'})
     if format == 'html':
-        from html import escape
-        def table(headers, rows):
-            head = ''.join('<th>' + escape(h) + '</th>' for h in headers)
-            body = ''.join('<tr>' + ''.join('<td>' + escape(str(v if v is not None else '—')) +
-                           '</td>' for v in row) + '</tr>' for row in rows)
-            return '<table><thead><tr>' + head + '</tr></thead><tbody>' + body + '</tbody></table>'
-        html = ('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>抓包分析报告</title>'
-                '<style>body{max-width:1000px;margin:3em auto;padding:1em;font:16px system-ui;color:#203044}'
-                'h1{border-bottom:3px solid #d70c1a}table{border-collapse:collapse;width:100%}'
-                'td,th{padding:8px;text-align:left;border-bottom:1px solid #ddd}</style>'
-                '<h1>GB28181 抓包分析报告</h1><p>' + escape(file.filename if file else task.name) +
-                '</p><h2>会话</h2>' + table(['会话', '设备', '类型', '信令', '媒体'],
-                    ((v.id, v.device_id, v.session_type, v.signal_status.value, v.media_status.value) for v in sessions)) +
-                '<h2>媒体流</h2>' + table(['SSRC', '传输', '源端', '接收端', 'RTP 包数', '编码'],
-                    ((v.ssrc, v.transport, v.source_ip, v.destination_ip, v.packet_count, v.codec) for v in streams)) +
-                '<h2>诊断与处置</h2>' + table(['规则', '严重度', '结论', '依据', '建议'],
-                    ((v.rule_id, v.severity.value, v.title, v.description, '；'.join(map(str, v.recommendations or [])))
-                     for v in diagnostics)) + '</html>')
-        return Response(html, media_type='text/html',
+        return Response(report.build_html(task, file, sessions, streams,
+                                          diagnostics),
+                        media_type='text/html',
                         headers={'Content-Disposition': f'attachment; filename="report-{task_id}.html"'})
     if format != 'md':
         raise HTTPException(400, '不支持的格式，可选 md / json')
@@ -318,6 +294,11 @@ def start_analyze(task_id: int, bg: BackgroundTasks,
         # 此时再点一次会起第二个线程，两个线程同时删同一批结果。
         if task_id in _running:
             raise HTTPException(409, '任务正在分析中')
+
+        # 保留策略正在搬移/删除这个任务的抓包文件时不能启动分析：
+        # worker 会去读一个正在被移走的文件，结果必然是「文件不存在」。
+        if task_id in analysis_control.purging_tasks:
+            raise HTTPException(409, '任务正在清理中，请稍后重试')
 
         missing = [cf.filename for cf in task.files
                    if not cf.stored_path or not os.path.isfile(cf.stored_path)]
@@ -445,10 +426,22 @@ def delete_task(task_id: int, db: Session = Depends(get_db)):
     with _run_lock:
         if task_id in _running:
             raise HTTPException(409, '任务正在分析中，请先取消再删除')
+        # 原子登记「清理中」：和 analyze 的准入检查在同一把锁内完成，
+        # analyze 要么先拿到锁（这里看到它在跑就拒绝删除），
+        # 要么在准入时看到 purging_tasks 而拒绝启动。
+        analysis_control.purging_tasks.add(task_id)
+    try:
         # 统一走保留策略的彻底删除：上传的抓包、rebuilt/<id> 预览与
         # 数据库记录一起清理。只删数据库会让预览视频永久留在磁盘上。
+        #
+        # 文件搬运是慢操作，必须放在 _run_lock 之外（由 retention 的
+        # retention_lock 串行化），否则一次删除会把任务准入堵住。
+        # _run_lock 不可重入：这段代码绝不能再取它。
         if not retention.delete_task_completely(db, task_id):
             raise HTTPException(404, '任务不存在')
+    finally:
+        with _run_lock:
+            analysis_control.purging_tasks.discard(task_id)
     return None
 
 

@@ -1,6 +1,7 @@
 """Cleanup and failed upload must preserve active analysis inputs."""
 import asyncio
 import errno
+import threading
 from datetime import timedelta
 
 import pytest
@@ -82,3 +83,110 @@ def test_upload_failure_removes_partial_file(db, tmp_path, monkeypatch, failure,
         assert caught.value.status_code == status
     assert list(tmp_path.iterdir()) == []
     assert db.scalar(select(func.count()).select_from(AnalysisTask)) == 0
+
+
+def test_retention_lock_does_not_block_task_admission(db, make_task):
+    """清理持有 retention_lock 时，任务准入必须照样能走。
+
+    以前清理和准入共用一把 task_lock，一次 purge 就能把 analyze/cancel/delete
+    全堵住；现在两把锁分开，准入只碰 task_lock。
+    """
+    task = make_task()
+    started = threading.Event()
+    release = threading.Event()
+
+    def _hold_retention_lock():
+        with analysis_control.retention_lock:
+            started.set()
+            release.wait(5)
+
+    holder = threading.Thread(target=_hold_retention_lock, daemon=True)
+    holder.start()
+    try:
+        assert started.wait(5), '清理线程没有拿到 retention_lock'
+        # 模拟 analyze 的准入：只取 task_lock。
+        # 如果准入也要等 retention_lock，这里就会一直卡住。
+        acquired = threading.Event()
+
+        def _admit():
+            with analysis_control.task_lock:
+                analysis_control.active_tasks[task.id] = analysis_control.Control()
+                acquired.set()
+
+        admitter = threading.Thread(target=_admit, daemon=True)
+        admitter.start()
+        assert acquired.wait(5), '清理期间任务准入被挡住了'
+        admitter.join(5)
+    finally:
+        release.set()
+        holder.join(5)
+        with analysis_control.task_lock:
+            analysis_control.active_tasks.pop(task.id, None)
+
+
+def test_purge_does_not_hold_task_lock_during_slow_work(db, make_task,
+                                                        monkeypatch):
+    """清理的慢操作（搬文件）期间不得占着 task_lock。"""
+    task = make_task(status=TaskStatus.COMPLETED)
+    blocked = threading.Event()
+    release = threading.Event()
+
+    def _fake_locked(*_args, **_kwargs):
+        blocked.set()
+        release.wait(5)
+        return {'removed': 0, 'freed_mb': 0}
+
+    monkeypatch.setattr(retention, '_purge_task_media_locked', _fake_locked)
+    errors = []
+
+    def _purge():
+        from app.core.db import SessionLocal
+        session = SessionLocal()
+        try:
+            retention.purge_task_media(session, task.id)
+        except Exception as exc:      # pragma: no cover - 出错时给出可读信息
+            errors.append(exc)
+        finally:
+            session.close()
+
+    worker = threading.Thread(target=_purge, daemon=True)
+    worker.start()
+    try:
+        assert blocked.wait(5), '清理没有进入慢操作阶段'
+        acquired = threading.Event()
+
+        def _take_task_lock():
+            with analysis_control.task_lock:
+                acquired.set()
+
+        holder = threading.Thread(target=_take_task_lock, daemon=True)
+        holder.start()
+        assert acquired.wait(5), '清理的慢操作占住了 task_lock'
+        holder.join(5)
+    finally:
+        release.set()
+        worker.join(5)
+    assert not errors, errors
+
+
+def test_delete_task_does_not_deadlock_with_retention(db, make_task):
+    """删除任务（持有 task_lock 之外的清理）不会自死锁。"""
+    task = make_task(status=TaskStatus.COMPLETED)
+    done = threading.Event()
+    errors = []
+
+    def _delete():
+        from app.core.db import SessionLocal
+        session = SessionLocal()
+        try:
+            tasks.delete_task(task.id, session)
+        except Exception as exc:      # pragma: no cover
+            errors.append(exc)
+        finally:
+            session.close()
+            done.set()
+
+    worker = threading.Thread(target=_delete, daemon=True)
+    worker.start()
+    assert done.wait(10), '删除任务卡住了（疑似锁顺序问题）'
+    assert not errors, errors

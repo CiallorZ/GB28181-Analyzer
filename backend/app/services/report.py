@@ -1,14 +1,19 @@
 # -*- coding: utf-8 -*-
-"""分析报告导出（Markdown / JSON）
+"""分析报告导出（Markdown / JSON / CSV / HTML）
 
 只读现有分析结果，不重新计算：报告里出现的每个数字都必须能在页面上找到，
 否则用户会拿两份不一致的结论去对账。
+
+分层约定：本模块属于服务层，不得反向依赖 HTTP 契约层（app.schemas），
+也不直接拼 HTTP 响应。报告内容的组装（build_*）全部在这里完成，
+接口层只负责把结果包成 Response。
 """
 from __future__ import annotations
 
+import csv
+import io
 import json
-
-from ..schemas import task as S
+from html import escape
 
 SEV_LABEL = {'critical': '严重', 'warning': '警告', 'info': '提示',
              'unknown': '未知'}
@@ -263,6 +268,100 @@ def build_markdown(task, file, sessions, streams, diagnostics) -> str:
     return '\n'.join(lines)
 
 
+def _enum_text(value):
+    """ORM 里的枚举列导出成纯字符串。
+
+    ORM 用的是 (str, Enum)，直接 f-string 会得到 SignalStatus.SUCCESS；
+    JSON 导出必须拿到 'success' 这样的真实值。
+    """
+    return getattr(value, 'value', value)
+
+
+def session_brief(session) -> dict:
+    """会话摘要字段。
+
+    字段与 /api/v1/sessions 的 SessionBrief 保持一致，但这里直接拼字典：
+    服务层不依赖 HTTP 契约层（app.schemas），否则 schemas 一改报告就跟着坏。
+    """
+    return {
+        'id': session.id,
+        'device_id': session.device_id,
+        'channel_id': session.channel_id,
+        'session_type': session.session_type,
+        'start_time': session.start_time,
+        'end_time': session.end_time,
+        'total_duration': session.total_duration,
+        'signal_status': _enum_text(session.signal_status),
+        'media_status': _enum_text(session.media_status),
+        'end_reason': _enum_text(session.end_reason),
+        'diagnostic_count': session.diagnostic_count,
+        'critical_count': session.critical_count,
+        'warning_count': session.warning_count,
+        'media_stream_count': session.media_stream_count,
+    }
+
+
+def stream_out(stream) -> dict:
+    """媒体流字段（与 StreamOut 契约一致）。"""
+    return {
+        'id': stream.id,
+        'session_id': stream.session_id,
+        'ssrc': stream.ssrc,
+        'payload_type': stream.payload_type,
+        'transport': stream.transport,
+        'source_ip': stream.source_ip,
+        'source_port': stream.source_port,
+        'destination_ip': stream.destination_ip,
+        'destination_port': stream.destination_port,
+        'start_time': stream.start_time,
+        'end_time': stream.end_time,
+        'packet_count': stream.packet_count,
+        'byte_count': stream.byte_count,
+        'duration': stream.duration,
+        'avg_bitrate': stream.avg_bitrate,
+        'peak_bitrate': stream.peak_bitrate,
+        'seq_gap_count': stream.seq_gap_count,
+        'seq_gap_packets': stream.seq_gap_packets,
+        'out_of_order_count': stream.out_of_order_count,
+        'duplicate_count': stream.duplicate_count,
+        'jitter_avg': stream.jitter_avg,
+        'jitter_max': stream.jitter_max,
+        'max_gap': stream.max_gap,
+        'interruption_count': stream.interruption_count,
+        'has_video': stream.has_video,
+        'has_audio': stream.has_audio,
+        'codec': stream.codec,
+        'width': stream.width,
+        'height': stream.height,
+        'fps': stream.fps,
+        'frame_count': stream.frame_count,
+        'keyframe_count': stream.keyframe_count,
+        'rebuilt_path': stream.rebuilt_path,
+        'rebuild_error': stream.rebuild_error,
+        'extra': stream.extra or {},
+    }
+
+
+def diagnostic_out(diagnostic) -> dict:
+    """诊断字段（与 DiagnosticOut 契约一致）。"""
+    return {
+        'id': diagnostic.id,
+        'session_id': diagnostic.session_id,
+        'stream_id': diagnostic.stream_id,
+        'rule_id': diagnostic.rule_id,
+        'severity': _enum_text(diagnostic.severity),
+        'evidence_level': _enum_text(diagnostic.evidence_level),
+        'timestamp': diagnostic.timestamp,
+        'title': diagnostic.title,
+        'description': diagnostic.description,
+        'evidence': diagnostic.evidence or {},
+        'possible_causes': diagnostic.possible_causes or [],
+        'recommendations': diagnostic.recommendations or [],
+        'related_packet_ids': diagnostic.related_packet_ids or [],
+        'device_id': diagnostic.device_id,
+    }
+
+
 def build_payload(task, file, sessions, streams, diagnostics) -> dict:
     """机器可读版本：字段与接口返回保持一致，方便二次处理"""
     return {
@@ -280,10 +379,50 @@ def build_payload(task, file, sessions, streams, diagnostics) -> dict:
             'packet_count': file.packet_count if file else None,
         },
         'summary': task.summary or {},
-        'sessions': [S.SessionBrief.model_validate(s).model_dump()
-                     for s in sessions],
-        'streams': [S.StreamOut.model_validate(st).model_dump()
-                    for st in streams],
-        'diagnostics': [S.DiagnosticOut.model_validate(d).model_dump()
-                        for d in diagnostics],
+        'sessions': [session_brief(s) for s in sessions],
+        'streams': [stream_out(st) for st in streams],
+        'diagnostics': [diagnostic_out(d) for d in diagnostics],
     }
+
+
+def build_csv(diagnostics) -> bytes:
+    """诊断明细 CSV（UTF-8 BOM，Excel 直接打开不乱码）。
+
+    列与接口里的 csv 分支保持一致：规则 / 严重度 / 诊断 / 建议。
+    以 = + - @ 开头的单元格加前缀，避免 Excel 当成公式执行。
+    """
+    out = io.StringIO(newline='')
+    writer = csv.writer(out)
+    writer.writerow(['规则', '严重度', '诊断', '建议'])
+    for item in diagnostics:
+        cells = [item.rule_id, _enum_text(item.severity), item.title,
+                 '；'.join(map(str, item.recommendations or []))]
+        writer.writerow([("'" + str(v)) if str(v).lstrip().startswith(('=', '+', '-', '@')) else v for v in cells])
+    return out.getvalue().encode('utf-8-sig')
+
+
+def _html_table(headers, rows) -> str:
+    head = ''.join('<th>' + escape(h) + '</th>' for h in headers)
+    body = ''.join('<tr>' + ''.join('<td>' + escape(str(v if v is not None else '—')) +
+                   '</td>' for v in row) + '</tr>' for row in rows)
+    return ('<table><thead><tr>' + head + '</tr></thead><tbody>'
+            + body + '</tbody></table>')
+
+
+def build_html(task, file, sessions, streams, diagnostics) -> str:
+    """单页 HTML 报告（会话 / 媒体流 / 诊断与处置）。"""
+    return ('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>抓包分析报告</title>'
+            '<style>body{max-width:1000px;margin:3em auto;padding:1em;font:16px system-ui;color:#203044}'
+            'h1{border-bottom:3px solid #d70c1a}table{border-collapse:collapse;width:100%}'
+            'td,th{padding:8px;text-align:left;border-bottom:1px solid #ddd}</style>'
+            '<h1>GB28181 抓包分析报告</h1><p>' + escape(file.filename if file else task.name) +
+            '</p><h2>会话</h2>' + _html_table(['会话', '设备', '类型', '信令', '媒体'],
+                ((v.id, v.device_id, v.session_type,
+                  _enum_text(v.signal_status), _enum_text(v.media_status))
+                 for v in sessions)) +
+            '<h2>媒体流</h2>' + _html_table(['SSRC', '传输', '源端', '接收端', 'RTP 包数', '编码'],
+                ((v.ssrc, v.transport, v.source_ip, v.destination_ip, v.packet_count, v.codec) for v in streams)) +
+            '<h2>诊断与处置</h2>' + _html_table(['规则', '严重度', '结论', '依据', '建议'],
+                ((v.rule_id, _enum_text(v.severity), v.title, v.description,
+                  '；'.join(map(str, v.recommendations or [])))
+                 for v in diagnostics)) + '</html>')

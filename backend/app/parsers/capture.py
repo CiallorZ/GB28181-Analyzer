@@ -19,6 +19,7 @@ import hashlib
 import os
 import queue
 import re
+import struct
 import subprocess
 import tempfile
 import threading
@@ -224,6 +225,11 @@ PACKET_FIELDS = [
     'frame.protocols',
 ]
 
+# 帧在文件中的偏移与捕获长度：落库后查看单条报文可以直接 seek，
+# 不必为了一个报文重扫整个抓包。放在 SIP 字段之后追加，避免打乱
+# _load_sip 依赖的字段下标。
+OFFSET_FIELDS = ['frame.file_offset', 'frame.cap_len']
+
 # 地址和端口直接复用报文索引字段。部分 TShark 版本收到重复的 -e
 # 时只填最后一列，会把前面索引列的 IP 和端口留空。
 SIP_FIELDS = [
@@ -322,7 +328,7 @@ def iter_packets(path: str, display_filter: str | None = None,
     if not TSHARK:
         raise CaptureError('未找到 tshark')
 
-    fields = PACKET_FIELDS + (SIP_FIELDS if include_sip else [])
+    fields = PACKET_FIELDS + (SIP_FIELDS if include_sip else []) + OFFSET_FIELDS
     cmd = [TSHARK, '-r', path, '-T', 'fields',
            '-E', 'separator=\x1f', '-E', 'occurrence=f']
     if display_filter:
@@ -369,6 +375,10 @@ def iter_packets(path: str, display_filter: str | None = None,
                 if any(sip):
                     item['sip'] = (num, ts, ip_src, u_sport, t_sport,
                                    ip_dst, u_dport, t_dport, *sip)
+            # 偏移字段在最末尾，缺失时留 0 表示"未知"，由调用方回退到全量扫描。
+            offset_idx = len(fields) - 2
+            item['file_offset'] = _int(parts[offset_idx]) or 0
+            item['raw_length'] = _int(parts[offset_idx + 1]) or 0
             yield item
             count += 1
             if limit and count >= limit:
@@ -552,6 +562,44 @@ def extract_udp_rtp_and_rtcp(path: str) -> tuple[list, list]:
 def extract_udp_rtp(path: str) -> list:
     """抽取 UDP 承载的 RTP（兼容旧调用，RTCP 由新接口单独返回）"""
     return extract_udp_rtp_and_rtcp(path)[0]
+
+
+def _read_pcap_frame(path: str, offset: int, length: int) -> bytes | None:
+    """按文件偏移直接读取一帧原始字节（经典 pcap 格式）。
+
+    经典 pcap 的结构固定：16 字节全局头，之后每帧是 16 字节包头 + 载荷。
+    因此给定 frame.file_offset 可以直接 seek 取回整帧，无需重扫整个文件。
+    pcapng 的块结构不固定，这里不解析，由调用方回退到全量扫描。
+    """
+    if offset <= 0 or length <= 0:
+        return None
+    try:
+        with open(path, 'rb') as fh:
+            magic = fh.read(4)
+            if magic not in (b'\xd4\xc3\xb2\xa1', b'\xa1\xb2\xc3\xd4',
+                             b'\x4d\x3c\xb2\xa1', b'\xa1\xb2\x3c\x4d'):
+                return None  # pcapng 或未知格式
+            fh.seek(offset)
+            header = fh.read(16)
+            if len(header) < 16:
+                return None
+            incl_len = struct.unpack('<I' if magic in (b'\xd4\xc3\xb2\xa1', b'\x4d\x3c\xb2\xa1')
+                                     else '>I', header[8:12])[0]
+            if incl_len <= 0 or incl_len > length + 4096:
+                return None
+            return fh.read(incl_len)
+    except OSError:
+        return None
+
+
+def extract_raw_packet_at(path: str, number: int, file_offset: int = 0,
+                          raw_length: int = 0) -> bytes | None:
+    """优先按已知偏移直接读取单帧原始字节；不可用时回退到全量扫描。"""
+    if file_offset and raw_length:
+        data = _read_pcap_frame(path, file_offset, raw_length)
+        if data:
+            return data
+    return extract_raw_packet(path, number)
 
 
 def extract_raw_packet(path: str, number: int) -> bytes | None:
