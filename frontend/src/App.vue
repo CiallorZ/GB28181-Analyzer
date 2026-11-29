@@ -242,7 +242,13 @@ onUnmounted(() => {
 
     <main class="main">
       <router-view v-slot="{ Component }">
-        <transition name="route-slide" mode="out-in">
+        <!--
+          路由切换动画：不用 mode="out-in"。
+          out-in 会串行等待离场动画的 transitionend，而标签页在后台时
+          合成器被节流、transitionend 可能迟迟不触发，页面就停在离场态
+          变成空白。默认的同时切换让新页面立即挂载，动画只作叠加效果。
+        -->
+        <transition name="route-slide">
           <div class="route-surface" :key="JSON.stringify([route.path, route.query.task])"><component :is="Component" /></div>
         </transition>
       </router-view>
