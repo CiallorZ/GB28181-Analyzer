@@ -187,7 +187,7 @@ node scripts/capture-uiux.mjs --skip-build --python backend/.venv/Scripts/python
 ### 一键导出脱敏离线 HTML 报告
 
 - `/api/v1/tasks/{id}/report?format=html` 改为调用 `report.build_standalone_html()`：单文件内联 CSS/JS/SIP 梯形图 SVG，包含一眼结论、根因链、阶段表、会话、媒体流、诊断与证据、纯文本范围声明；无外部 CDN、字体或图片引用。
-- 脱敏默认开启：IPv4/IPv6 → `[IP]`/`[IPv6]`，20 位国标设备编码 → `[设备ID]`；`Authorization` / `Proxy-Authorization` / `WWW-Authenticate` / 密码类字段**无论开关如何都移除**。界面提供 IP/设备两个开关、认证字段常开只读与风险提示。
+- 脱敏默认开启：IPv4/IPv6 使用稳定端点标签 `EP-A`/`EP-B`（见下文走查整改 P0-1，早期 `[IP]` 占位符已不再使用），20 位国标设备编码 → `[设备ID]`；`Authorization` / `Proxy-Authorization` / `WWW-Authenticate` / 密码类字段**无论开关如何都移除**。界面提供 IP/设备两个开关、认证字段常开只读与风险提示。
 - 安全：所有任务/SIP/诊断文本经 `html.escape`；恶意 `<script>`、`<img onerror>` 样本断言不会原样出现。自包含断言禁止 `src/href=http`、`@import`、`url(http)`。
 - 体积：代表性演示报告 **13,982 字节**；硬上限 **1,000,000 字节**，超出时按 240→100→40→0 条 SIP、200→100→40→20 条诊断等阶梯裁剪，并在报告内注明“已自动截断”，最终仍以 `</html>` 收尾。
 - 前端新增 `ExportReportDialog.vue`：洞察页与工作台结果页入口，支持脱敏开关、生成进度、错误与实际体积提示；确认后直接下载 HTML。
@@ -211,6 +211,57 @@ node scripts/capture-uiux.mjs --skip-build --python backend/.venv/Scripts/python
 2. SIP 信令 5,000 条：页脚显示“长会话窗口化”，每页 120 条；缩放、拖拽、选中、跳原始报文正常；消息明细表只渲染前 500 行并提示过滤。
 3. 洞察/结果页 → 导出报告：默认全脱敏，输入项显示风险提示；生成后离线打开 HTML，确认无网络请求、SIP 梯形图与结论/根因链存在；含恶意文本的抓包不会执行脚本。
 4. 100 MB 基准与管理端工作流按上文命令/手动 workflow 运行。
+
+## v1.7 走查整改（产品走查 P0/P1）
+
+针对产品走查驳回的 `cb786f4`，逐项修复并补齐回归测试；本节中的数字均为本地实跑结果。
+
+### P0-1 报告默认脱敏与端点标签
+
+- 两个导出入口（工作台结果页、洞察页）拼接的 `format=html` 链接默认带 `redact_ip=true&redact_device=true`；API 在未传参数时同样默认脱敏。
+- 同一报告内 IP 不再并成 `[IP]`：按首次出现分配稳定的 `EP-A`/`EP-B`… 标签，SIP 梯形图仍能画出双向箭头，媒体源/目的、会话两端可区分。
+- IPv6 用 `ipaddress` 严格校验，压缩形式与 `[addr]:port` 都覆盖，`10:00:00` 这类时间文本不会再被误判；20 位设备编码保持替换。
+- `Authorization` / `Proxy-Authorization` / `WWW-Authenticate` / 密码类 KV 在任何开关组合下都移除；测试覆盖文件名、诊断正文与嵌套 evidence 中的凭证。
+- 回归：`backend/tests/test_standalone_report.py` 7 项、`test_api_report.py` 9 项。
+
+### P1-1 媒体曲线双向定位
+
+- 曲线线本身与标记点都开启点击（`triggerLineEvent`），并叠加透明散点命中层，Edge 下点击线可定位；流按系列名解析，不再依赖单一下标。
+- 统一时间基准：曲线 x 轴是抓包绝对秒，帧索引 `capture_ts` 相对流起点，`streamOrigin()`/`chartTsForFrame()`/`seekForChartTime()` 双向换算；`/media-quality` 下发 `start_time`。
+- 无索引、无视频、索引截断（6000 帧）分别给出明确文案与曲线/流内时间。
+- 回归：`frontend/tests/frameIndex.test.js` 5 项；UI 基准点击曲线得到 `曲线 20.400s（流内 19.800s）`。
+
+### P1-2 拓扑证据与无障碍
+
+- 实线只在 RTP 五元组完整时出现；缺任一端时摘要明确“声明地址未经实际流量验证”。
+- SDP 私网 + 实际源公网才推断 NAT；私网对私网只报“地址不同”，不画 NAT 节点。
+- 声明（SDP）与观察（五元组）分别标注；仅当声明地址既不匹配源也不匹配目的时才记 mismatch。实际 RTP 源与 SIP 设备不一致时不从 SIP 设备拉实线。
+- 所有节点与控制线可 Tab 聚焦，Enter/Space 与鼠标给出同一说明；证据不足用中性/警告色，不用警示红。
+- 回归：后端 `test_nat_topology.py` 9 项、前端 `natTopology.test.js` 4 项（含 `role="button"` 全部 `tabindex=0`）。
+
+### P1-3 候选必须人工确认
+
+- ±3 秒窗口改为先按抓包绝对起点对齐；任一侧缺起点时返回空候选并说明“无法对齐”，不生成配对。
+- 只有精确 Call-ID / 设备通道允许自动对齐；启发式候选保持 `auto_bound=false`，工程师确认后才以 `method=confirmed` 进入快照。
+- 回归：`test_cross_capture_pairing.py` 11 项（含错位起点、缺起点、未确认不自动对齐）、`test_comparisons.py` 相关用例。
+
+### P1-4 键盘与虚拟列表落点
+
+- Ctrl+1~5 在 input/select/contenteditable 及 IME 组合输入中不切页、不抢焦点，离开编辑区后快捷键恢复。
+- 深链 `/?task=1&number=49900` 先算索引与 `scrollTop` 再聚焦，目标行进入视口并高亮、显示同帧详情；J/K、方向键从该行继续，升序/降序/过滤列表一致。
+- 回归：`shortcuts.test.js` 11 项；UI 基准落点 `packetId 49821, scrollTop 1793459, visible true`。
+
+### P1-6 性能门禁必须阻断
+
+- `bench-100mb.py --require-extract`（提取失败退出 2）与 `--max-seconds 60`（超基线退出 3）；CI e2e job 安装 TShark/FFmpeg 后真实执行，失败即红。
+- 虚拟窗口行数（≤30 行 / 实测 17 行 327 节点）与长 SIP 120 条/窗口均为自动断言；首屏 JS 门禁保持 110 KB。
+- 回归：`virtualList.test.js`、`sipLadder.test.js`；本地无 TShark 时验证退出码为 2，未静默跳过。
+
+### 本轮全量结果
+
+- 后端 pytest **524 passed, 8 skipped**；ruff 全绿。
+- 前端 lint、**203 passed**、build、budget 通过；首屏同步 JS **108.4 KB**（预算 110 KB）。
+- 未在本轮重跑真实 TShark/FFmpeg 端到端与双主题截图刷新（无本地 TShark 视频样本）；CI 的 8 项检查结果以 PR 为准。
 
 ## 待补验收
 - AI 联网提交、流式报告与停止生成需要已配置的服务及明确的发送确认。本次只验证了本地界面和现有自动化测试。
