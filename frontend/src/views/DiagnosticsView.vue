@@ -83,7 +83,8 @@ const groups = computed(() => {
 })
 
 const highlighted = computed(() => sorted.value[0])
-const selectedFinding = computed(() => items.value.find(item => item.id === selectedId.value) || highlighted.value)
+// 未点选时右侧面板不预填排序首项，只显示“点击左侧事件查看依据”。
+const selectedFinding = computed(() => items.value.find(item => item.id === selectedId.value) || null)
 const firstRule = computed(() => groups.value.keys().next().value ?? null)
 
 function topSeverity(events) {
@@ -115,7 +116,7 @@ function toggle(id) {
   expanded.value[id] = !expanded.value[id]
   selectedId.value = expanded.value[id] ? id : null
 }
-function goSession(sid) { if (sid) router.push(`/sessions/${sid}`) }
+function goSession(sid) { if (sid) router.push({ name: 'session-detail', params: { id: sid }, query: { task: store.currentTaskId } }) }
 function goPacket(taskId, num) {
   router.push({ name: 'packets', query: { task: taskId, number: num } })
 }
@@ -269,6 +270,10 @@ watch([() => store.currentTaskId, sevFilter, ruleFilter], () => load(), { immedi
           <h3>可能原因</h3><ul v-if="selectedFinding.possible_causes?.length"><li v-for="cause in selectedFinding.possible_causes" :key="cause">{{ cause }}</li></ul><p v-else>该规则未提供原因说明。</p>
           <h3>处置建议</h3><ul v-if="selectedFinding.recommendations?.length"><li v-for="action in selectedFinding.recommendations" :key="action">{{ action }}</li></ul><p v-else>请结合关联报文核实。</p>
         </div>
+      </aside>
+      <aside v-else class="reason-panel card">
+        <div class="card-head">所选事件 · 排查依据</div>
+        <div class="card-body"><p class="empty">点击左侧事件查看依据</p></div>
       </aside>
       </div>
       <div v-if="loading" class="empty" role="status">正在读取诊断…</div>

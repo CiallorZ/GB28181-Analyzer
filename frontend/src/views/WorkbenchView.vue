@@ -18,12 +18,33 @@ import { cachedLoad, cacheKey, clearTask, taskRevision } from '../utils/taskCach
 import VideoPlayer from '../components/VideoPlayer.vue'
 import AiSummarySection from '../components/AiSummarySection.vue'
 import CaptureIntake from '../components/CaptureIntake.vue'
+import ConfirmDialog from '../components/ConfirmDialog.vue'
 import { feedback } from '../stores/interface'
 import CaptureEvidence from '../components/CaptureEvidence.vue'
 import CaptureFlow from '../components/CaptureFlow.vue'
 
 const PrecisionWorkspace = defineAsyncComponent(() => import('../components/PrecisionWorkspace.vue'))
-const expandedReport = ref(false)
+// 分析完成后完整报告默认展开；展开态存 localStorage，刷新不复位（未存过时默认展开）。
+const REPORT_EXPANDED_KEY = 'gb28181-expanded-report'
+function readStoredExpanded() {
+  try { return localStorage.getItem(REPORT_EXPANDED_KEY) !== 'false' } catch { return true }
+}
+const expandedReport = ref(readStoredExpanded())
+
+/* ---- 自定义确认框（promise 式，替代原生 confirm()） ---- */
+const confirmState = ref(null)
+let confirmResolve = null
+function askConfirm({ title, body = '', confirmLabel = '确定', danger = false }) {
+  return new Promise((resolve) => {
+    confirmResolve = resolve
+    confirmState.value = { title, body, confirmLabel, danger }
+  })
+}
+function resolveConfirm(ok) {
+  confirmState.value = null
+  confirmResolve?.(ok)
+  confirmResolve = null
+}
 const router = useRouter()
 const route = useRoute()
 const store = useTaskStore()
@@ -43,6 +64,9 @@ const packetTotal = ref(0)
 
 const uploading = ref(false)
 const uploadPct = ref(0)
+// 哈希阶段独立进度：client.js 的 upload 若支持 onHashProgress 回调（第三个参数）
+// 才会赋值；不支持时保持 null，不显示哈希条（不阻塞上传）。
+const hashPct = ref(null)
 const err = ref('')
 const loadingResults = ref(false)
 const startFailure = ref(null)
@@ -65,6 +89,7 @@ function themeColors() {
 // 报告由浏览器直接下载，不经 axios，文件名交给后端 Content-Disposition
 async function toggleReport() {
   expandedReport.value = !expandedReport.value
+  try { localStorage.setItem(REPORT_EXPANDED_KEY, String(expandedReport.value)) } catch { /* 忽略存储失败 */ }
   await nextTick()
   if (expandedReport.value) {
     setupScrollSpy()
@@ -362,9 +387,24 @@ async function handleFile(f) {
   err.value = ''
   uploading.value = true
   uploadPct.value = 0
+  hashPct.value = null
+  // 上传前先用后端下发的上限校验（client.js 的 getMaxUploadMb 由另一位同事补）；
+  // 缺失或取失败时用 client.js 现有的 16 GiB 兜底逻辑，不阻塞上传。
+  try {
+    const getMax = api.getMaxUploadMb
+    if (typeof getMax === 'function') {
+      const maxMb = await getMax()
+      if (typeof maxMb === 'number' && maxMb > 0 && f.size > maxMb * 1024 * 1024) {
+        err.value = `抓包超过 ${maxMb} MB 上限，请截取更小的抓包后重试。`
+        uploading.value = false
+        return
+      }
+    }
+  } catch { /* 上限取不到时继续走现有上传逻辑 */ }
   const uploadRoute = router.currentRoute.value
   try {
-    const res = await api.upload(f, p => { uploadPct.value = p })
+    const res = await api.upload(f, p => { uploadPct.value = p; hashPct.value = null },
+      { onHashProgress: p => { hashPct.value = p } })
     startFailure.value = null
     try {
       await api.analyze(res.task_id)
@@ -379,6 +419,7 @@ async function handleFile(f) {
     err.value = e.message
   } finally {
     uploading.value = false
+    hashPct.value = null
   }
 }
 
@@ -443,6 +484,12 @@ const reanalyzing = ref(false)
 const cancelling = ref(false)
 async function cancelAnalysis() {
   if (cancelling.value) return
+  const ok = await askConfirm({
+    title: '取消分析',
+    body: '取消后本次分析将停止，已完成的阶段结果不保留，需要重新分析才能再次查看。确定取消吗？',
+    confirmLabel: '取消分析', danger: true
+  })
+  if (!ok) return
   const tid = task.value.id
   cancelling.value = true
   err.value = ''
@@ -485,7 +532,7 @@ async function reanalyze() {
 function clearResults() {
   stopPoll()
   metricsPending.value = false
-  expandedReport.value = false
+  expandedReport.value = readStoredExpanded()
   loadSeq++
   task.value = null
   overview.value = null
@@ -622,6 +669,7 @@ const spyList = computed(() => {
 const EV = { confirmed: '已确认', suspected: '疑似', insufficient: '证据不足' }
 const EV_CLS = { confirmed: 'ok', suspected: 'warning', insufficient: 'unknown' }
 const SEV_CLS = { critical: 'critical', warning: 'warning', info: 'info', unknown: 'unknown' }
+const SEV_LABEL = { critical: '严重', warning: '警告', info: '提示', unknown: '未知' }
 // 后端 summary.verdict 为附加字段；旧任务缺失时整个结论条不渲染，优先排查列表保持原样。
 const verdict = computed(() => {
   const v = summary.value.verdict
@@ -658,9 +706,9 @@ const flowStages = computed(() => {
 const fmt = (v, d = 2) => v == null ? null : Number(v).toFixed(d)
 
 function toggle(k) { openSections.value[k] = !openSections.value[k] }
-function goSession(id) { router.push(`/sessions/${id}`) }
+function goSession(id) { router.push({ name: 'session-detail', params: { id }, query: { task: store.currentTaskId } }) }
 function goPacket(num) {
-  router.push({ name: 'packets', query: { number: num } })
+  router.push({ name: 'packets', query: { task: store.currentTaskId, number: num } })
 }
 
 /* ---------------- 滚动叙事：高亮当前节 ---------------- */
@@ -745,7 +793,7 @@ watch(openSections, () => nextTick(renderCharts), { deep: true })
       <p class="err-box" role="alert">{{ err || '无法读取任务' }}</p>
       <button class="btn" @click="loadTaskAndPoll">重试</button>
     </div>
-    <CaptureIntake v-else-if="!task" :busy="uploading || loadingSample" :progress="uploadPct" :error="err"
+    <CaptureIntake v-else-if="!task" :busy="uploading || loadingSample" :progress="uploadPct" :hash-progress="hashPct" :error="err"
                    @recorded="id => router.push({name: 'task', params:{id}})" @file="handleFile" @sample="loadSample" />
 
     <div v-else-if="task.status === 'pending' && task.stage !== '排队中'" class="fail-wrap">
@@ -862,7 +910,7 @@ watch(openSections, () => nextTick(renderCharts), { deep: true })
         <div class="sec-head">
           <h2 id="findings-title" class="sec-title">优先排查</h2>
           <span class="spacer"></span>
-          <router-link to="/diagnostics" class="btn-mini">全部诊断 <AppIcon name="forward" /></router-link>
+          <router-link :to="{ name: 'diagnostics', query: { task: store.currentTaskId } }" class="btn-mini">全部诊断 <AppIcon name="forward" /></router-link>
         </div>
         <div v-if="verdict" class="vd-strip" :class="'vd-' + verdictStatusKey">
           <span class="vd-status" :class="'vd-' + verdictStatusKey" role="status"
@@ -870,7 +918,7 @@ watch(openSections, () => nextTick(renderCharts), { deep: true })
             <AppIcon :name="verdictStatus.icon" />{{ verdictStatus.label }}
           </span>
           <strong class="vd-headline">{{ verdict.headline }}</strong>
-          <router-link v-if="verdictAction" to="/diagnostics" class="vd-action">
+          <router-link v-if="verdictAction" :to="{ name: 'diagnostics', query: { task: store.currentTaskId } }" class="vd-action">
             下一步 · {{ verdictAction }} <AppIcon name="forward" />
           </router-link>
         </div>
@@ -881,7 +929,7 @@ watch(openSections, () => nextTick(renderCharts), { deep: true })
         </p>
         <ul v-if="priorityFindings.length">
           <li v-for="d in priorityFindings" :key="d.id">
-            <span class="badge" :class="SEV_CLS[d.severity]">{{ d.severity === 'critical' ? '严重' : '警告' }}</span>
+            <span class="badge" :class="SEV_CLS[d.severity]">{{ SEV_LABEL[d.severity] || d.severity }}</span>
             <div>
               <strong>{{ d.title }}</strong>
               <p>{{ d.description }}</p>
@@ -889,9 +937,9 @@ watch(openSections, () => nextTick(renderCharts), { deep: true })
             <span class="badge" :class="EV_CLS[d.evidence_level]">{{ EV[d.evidence_level] }}</span>
             <div v-if="d.related_packet_ids?.length" class="evidence-links">
               <router-link v-for="packet in d.related_packet_ids.slice(0, 2)" :key="packet"
-                           :to="{ name: 'packets', query: { number: packet } }">报文 #{{ packet }} <AppIcon name="forward" /></router-link>
+                           :to="{ name: 'packets', query: { task: store.currentTaskId, number: packet } }">报文 #{{ packet }} <AppIcon name="forward" /></router-link>
             </div>
-            <router-link v-else-if="d.session_id" :to="`/sessions/${d.session_id}`">查看会话 <AppIcon name="forward" /></router-link>
+            <router-link v-else-if="d.session_id" :to="{ name: 'session-detail', params: { id: d.session_id }, query: { task: store.currentTaskId } }">查看会话 <AppIcon name="forward" /></router-link>
           </li>
         </ul>
         <p v-else class="findings-empty">
@@ -902,7 +950,7 @@ watch(openSections, () => nextTick(renderCharts), { deep: true })
         <div class="sec-head">
           <h2 id="findings-empty-title" class="sec-title">优先排查</h2>
           <span class="spacer"></span>
-          <router-link to="/diagnostics" class="btn-mini">全部诊断 <AppIcon name="forward" /></router-link>
+          <router-link :to="{ name: 'diagnostics', query: { task: store.currentTaskId } }" class="btn-mini">全部诊断 <AppIcon name="forward" /></router-link>
         </div>
         <p class="findings-empty">当前规则未发现严重或警告事件。结论仅覆盖已实现的规则和本次抓包范围，不能据此确认端到端正常。</p>
       </section>
@@ -1084,7 +1132,7 @@ watch(openSections, () => nextTick(renderCharts), { deep: true })
           <span class="sec-title">SIP 信令分析</span>
           <span class="sec-sub">{{ summary.session_count ?? sessions.length }} 个会话</span>
           <span class="spacer"></span>
-          <router-link to="/sip" class="btn-mini" @click.stop>信令时序图 <AppIcon name="forward" /></router-link>
+          <router-link :to="{ name: 'sip', query: { task: store.currentTaskId } }" class="btn-mini" @click.stop>信令时序图 <AppIcon name="forward" /></router-link>
           <span class="chev" :class="{ open: openSections.signal }"><AppIcon name="next" /></span>
         </div>
         <Transition name="panel-slide">
@@ -1097,7 +1145,7 @@ watch(openSections, () => nextTick(renderCharts), { deep: true })
               </tr>
             </thead>
             <tbody>
-              <tr v-for="s in sessions" :key="s.id" tabindex="0" @click="goSession(s.id)" @keydown.enter="goSession(s.id)">
+              <tr v-for="s in sessions" :key="s.id" tabindex="0" @click="goSession(s.id)" @keydown.enter="goSession(s.id)" @keydown.space.prevent="goSession(s.id)">
                 <td class="mono">#{{ s.id }}</td>
                 <td class="mono truncate" style="max-width:220px">{{ s.device_id || '—' }}</td>
                 <td class="mono-sm">{{ s.start_time?.toFixed(2) }}s</td>
@@ -1143,7 +1191,7 @@ watch(openSections, () => nextTick(renderCharts), { deep: true })
           <span class="sec-sub">{{ streams.length }} 条流</span>
           <span class="spacer"></span>
           <span v-if="!streams.length" class="badge critical">未捕获媒体</span>
-          <router-link to="/media" class="btn-mini" @click.stop>详细分析 <AppIcon name="forward" /></router-link>
+          <router-link :to="{ name: 'media', query: { task: store.currentTaskId } }" class="btn-mini" @click.stop>详细分析 <AppIcon name="forward" /></router-link>
           <span class="chev" :class="{ open: openSections.media }"><AppIcon name="next" /></span>
         </div>
         <Transition name="panel-slide">
@@ -1365,7 +1413,7 @@ watch(openSections, () => nextTick(renderCharts), { deep: true })
           <span v-if="summary.diagnostics?.critical" class="badge critical">
             {{ summary.diagnostics.critical }} 严重
           </span>
-          <router-link to="/diagnostics" class="btn-mini" @click.stop>全部 <AppIcon name="forward" /></router-link>
+          <router-link :to="{ name: 'diagnostics', query: { task: store.currentTaskId } }" class="btn-mini" @click.stop>全部 <AppIcon name="forward" /></router-link>
           <span class="chev" :class="{ open: openSections.diag }"><AppIcon name="next" /></span>
         </div>
         <Transition name="panel-slide">
@@ -1374,7 +1422,7 @@ watch(openSections, () => nextTick(renderCharts), { deep: true })
             <div v-for="d in diagnostics.slice(0, 8)" :key="d.id"
                  class="diag-item" :class="d.severity">
               <div class="di-head">
-                <span class="badge" :class="SEV_CLS[d.severity]">{{ d.severity }}</span>
+                <span class="badge" :class="SEV_CLS[d.severity]">{{ SEV_LABEL[d.severity] || d.severity }}</span>
                 <span class="di-rule mono">{{ d.rule_id }}</span>
                 <span class="di-title">{{ d.title }}</span>
                 <span class="spacer"></span>
@@ -1407,7 +1455,7 @@ watch(openSections, () => nextTick(renderCharts), { deep: true })
           <span class="sec-title">原始报文</span>
           <span class="sec-sub">{{ packetTotal.toLocaleString() }} 条</span>
           <span class="spacer"></span>
-          <router-link to="/packets" class="btn-mini" @click.stop>查看全部 <AppIcon name="forward" /></router-link>
+          <router-link :to="{ name: 'packets', query: { task: store.currentTaskId } }" class="btn-mini" @click.stop>查看全部 <AppIcon name="forward" /></router-link>
           <span class="chev" :class="{ open: openSections.packet }"><AppIcon name="next" /></span>
         </div>
         <Transition name="panel-slide">
@@ -1417,7 +1465,7 @@ watch(openSections, () => nextTick(renderCharts), { deep: true })
               <tr><th>#</th><th>时间</th><th>协议</th><th>源 → 目的</th><th>长度</th></tr>
             </thead>
             <tbody>
-              <tr v-for="p in packets" :key="p.id" tabindex="0" @click="goPacket(p.packet_number)" @keydown.enter="goPacket(p.packet_number)">
+              <tr v-for="p in packets" :key="p.id" tabindex="0" @click="goPacket(p.packet_number)" @keydown.enter="goPacket(p.packet_number)" @keydown.space.prevent="goPacket(p.packet_number)">
                 <td class="mono">{{ p.packet_number }}</td>
                 <td class="mono-sm">{{ p.timestamp?.toFixed(3) }}</td>
                 <td><span class="proto">{{ p.protocol }}</span></td>
@@ -1448,6 +1496,10 @@ watch(openSections, () => nextTick(renderCharts), { deep: true })
       </div>
       </template>
     </template>
+
+    <ConfirmDialog v-if="confirmState" :title="confirmState.title" :body="confirmState.body"
+      :confirm-label="confirmState.confirmLabel" :danger="confirmState.danger"
+      @confirm="resolveConfirm(true)" @cancel="resolveConfirm(false)" />
   </div>
 </template>
 
@@ -1578,7 +1630,7 @@ watch(openSections, () => nextTick(renderCharts), { deep: true })
   .spy-file { display: none; }
 }
 
-/* 导出：挂在导航右侧，不额外占一栏；两种格式写清后缀，避免下错文件 */
+/* 导出：挂在导航右侧，不额外占一栏；四种格式写清后缀，避免下错文件 */
 .exp { position: relative; }
 .exp > summary { list-style: none; cursor: pointer; user-select: none; }
 .exp > summary::-webkit-details-marker { display: none; }

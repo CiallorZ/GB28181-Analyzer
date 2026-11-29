@@ -22,6 +22,24 @@ const loading = ref(false)
 const err = ref('')
 const expandedKeys = ref([])
 let loadSeq = 0
+// 展开态存 localStorage（按任务），刷新不复位；未存过时默认展开首个异常阶段。
+let expandedInitFor = null
+function expandedStorageKey(tid) { return `gb28181-insight-expanded:${tid}` }
+function readStoredExpanded(tid) {
+  try {
+    const raw = localStorage.getItem(expandedStorageKey(tid))
+    const arr = raw ? JSON.parse(raw) : null
+    return Array.isArray(arr) ? arr : null
+  } catch { return null }
+}
+function saveExpanded(tid) {
+  try { localStorage.setItem(expandedStorageKey(tid), JSON.stringify(expandedKeys.value)) } catch { /* 忽略存储失败 */ }
+}
+function defaultExpanded() {
+  const abnormal = stages.value.find(s => s.tone === 'critical' || s.tone === 'warning')
+  const first = abnormal || stages.value[0]
+  return first ? [first.key] : []
+}
 
 const taskId = computed(() => store.currentTaskId)
 const summary = computed(() => overview.value?.summary || store.task?.summary || {})
@@ -59,6 +77,7 @@ watch(taskId, () => {
   task.value = null
   overview.value = null
   expandedKeys.value = []
+  expandedInitFor = null
   err.value = ''
   loadAll()
 }, { immediate: true })
@@ -201,11 +220,23 @@ const stages = computed(() => {
 })
 const stagesFromVerdict = computed(() => stages.value.some(s => !s.derived))
 
+// 阶段就绪后初始化展开态：有保存的展开态用保存的，否则默认展开首个异常阶段。
+watch(stages, () => {
+  const tid = store.currentTaskId
+  if (!tid || !stages.value.length || expandedInitFor === tid) return
+  expandedInitFor = tid
+  const stored = readStoredExpanded(tid)
+  expandedKeys.value = stored !== null
+    ? stored.filter(k => stages.value.some(s => s.key === k))
+    : defaultExpanded()
+})
+
 function isOpen(key) { return expandedKeys.value.includes(key) }
 function toggleStage(key) {
   expandedKeys.value = isOpen(key)
     ? expandedKeys.value.filter(k => k !== key)
     : [...expandedKeys.value, key]
+  if (store.currentTaskId) saveExpanded(store.currentTaskId)
 }
 function evidenceTarget(stage) {
   return { name: STAGE_ROUTE[stage.key] || 'diagnostics', query: { task: store.currentTaskId } }
