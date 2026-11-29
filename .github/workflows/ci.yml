@@ -91,6 +91,18 @@ jobs:
           tshark --version | head -1
           ffmpeg -version | head -1
 
+      - name: tshark 字段兼容性检查
+        working-directory: backend
+        run: |
+          # 不同 tshark 构建提供的字段集不同（例如部分 Linux 构建没有
+          # frame.file_offset）。这里显式打印探测结果，让字段差异在 CI
+          # 阶段就可见，而不是等到分析任务失败才发现。
+          python -c "
+          from app.parsers import capture
+          supported = capture._supported_offset_fields()
+          print('frame offset support:', supported or 'unavailable (degraded mode)')
+          "
+
       - name: 全量测试 + 覆盖率门槛
         working-directory: backend
         run: |
