@@ -13,6 +13,7 @@ import { api } from '../api/client'
 import { useTaskStore } from '../stores/task'
 import { STAGE_STATE } from '../utils/metrics'
 import RootCauseChain from '../components/RootCauseChain.vue'
+import NatTopology from '../components/NatTopology.vue'
 import { cachedLoad, cacheKey, taskRevision } from '../utils/taskCache'
 import AiConsultStatusChip from '../components/AiConsultStatusChip.vue'
 import AiFocusButton from '../components/AiFocusButton.vue'
@@ -25,6 +26,8 @@ const overview = ref(null)
 const loading = ref(false)
 const err = ref('')
 const expandedKeys = ref([])
+const natTopology = ref(null)
+const natError = ref('')
 let loadSeq = 0
 // 展开态存 localStorage（按任务），刷新不复位；未存过时默认展开首个异常阶段。
 let expandedInitFor = null
@@ -67,9 +70,15 @@ async function loadAll() {
     if (current.status !== 'completed') return
     // 与工作台共用「任务 ID + 完成时间」版本缓存，切换页面不重复取 overview。
     const rev = taskRevision(current)
-    const ov = await cachedLoad(cacheKey(tid, rev, 'overview'), () => api.overview(tid))
+    const [ov, topo] = await Promise.all([
+      cachedLoad(cacheKey(tid, rev, 'overview'), () => api.overview(tid)),
+      cachedLoad(cacheKey(tid, rev, 'nat-topology'),
+        () => api.natTopology(tid)).catch(() => null)
+    ])
     if (stale(seq, tid)) return
     overview.value = ov
+    natTopology.value = topo
+    natError.value = topo ? '' : '拓扑摘要读取失败，不影响其他结论'
   } catch (error) {
     if (!stale(seq, tid)) err.value = error.message || '读取分析结果失败'
   } finally {
@@ -80,6 +89,8 @@ async function loadAll() {
 watch(taskId, () => {
   task.value = null
   overview.value = null
+  natTopology.value = null
+  natError.value = ''
   expandedKeys.value = []
   expandedInitFor = null
   err.value = ''
@@ -448,6 +459,20 @@ function consult() { store.openAiPanel('general') }
             </button>
           </div>
           </div>
+
+          <!-- NAT / SDP 声明地址与实际 RTP 流向 -->
+          <section v-if="natTopology?.sessions?.length" class="ins-section nat-section"
+                   aria-labelledby="ins-nat-title">
+            <div class="ins-section-head">
+              <div class="ins-section-heading">
+                <h2 id="ins-nat-title" class="ins-section-title">地址拓扑</h2>
+                <p class="ins-section-sub">SDP 声明（虚线） vs 抓包实际（实线） · 只使用已解析证据</p>
+              </div>
+              <span class="ins-section-count">{{ natTopology.sessions.length }} 个会话</span>
+            </div>
+            <NatTopology :sessions="natTopology.sessions" />
+          </section>
+          <p v-else-if="natError" class="ins-nat-error">{{ natError }}</p>
 
           <!-- 分阶段结论 -->
           <section class="ins-section" aria-labelledby="ins-timeline-title">

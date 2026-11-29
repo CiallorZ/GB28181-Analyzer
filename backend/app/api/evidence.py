@@ -11,8 +11,9 @@ from sqlalchemy.orm import Session
 from starlette.background import BackgroundTask
 
 from ..core.db import get_db
-from ..models.entities import AnalysisTask, Device, MediaStream, SipMessage
+from ..models.entities import AnalysisTask, BusinessSession, Device, MediaStream, SipMessage
 from ..parsers import capture
+from ..services import topology as topology_service
 
 router = APIRouter()
 
@@ -52,6 +53,26 @@ def topology(task_id: int, db: Session = Depends(get_db)):
     edges.extend(dict(source=d.parent_id, target=d.device_id, label='目录', count=None)
                  for d in devices if d.parent_id)
     return edges
+
+
+@router.get('/tasks/{task_id}/nat-topology')
+def nat_topology(task_id: int, db: Session = Depends(get_db)):
+    """SDP 声明地址 vs RTP 实际流向的任务级拓扑摘要（只读）。"""
+    if not db.get(AnalysisTask, task_id):
+        raise HTTPException(404, '任务不存在')
+    sessions = db.execute(
+        select(BusinessSession).where(BusinessSession.task_id == task_id)
+        .order_by(BusinessSession.start_time, BusinessSession.id)
+    ).scalars().all()
+    streams = db.execute(
+        select(MediaStream).where(MediaStream.task_id == task_id)
+        .order_by(MediaStream.id)
+    ).scalars().all()
+    messages = db.execute(
+        select(SipMessage).where(SipMessage.task_id == task_id)
+        .order_by(SipMessage.timestamp, SipMessage.id)
+    ).scalars().all()
+    return topology_service.summarize(sessions, streams, messages)
 
 
 @router.get('/tasks/{task_id}/rtcp')
