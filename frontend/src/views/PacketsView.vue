@@ -234,8 +234,18 @@ async function locatePacket(value) {
     if (!hit) linkedPacket.value = packet
     await openPacket(packet)
     await nextTick()
-    scrollTop.value = 0
-    if (listViewport.value) listViewport.value.scrollTop = 0
+    const index = visiblePackets.value.findIndex(row => row.id === packet.id)
+    const nextTop = scrollTopForIndex(
+      index < 0 ? 0 : index, scrollTop.value, viewportHeight.value, ROW_HEIGHT)
+    scrollTop.value = nextTop
+    if (listViewport.value) listViewport.value.scrollTop = nextTop
+    if (index >= 0) {
+      await nextTick()
+      const row = listViewport.value?.querySelector(
+        `[data-packet-id="${packet.id}"]`)
+      row?.focus()
+      row?.scrollIntoView({ block: 'nearest' })
+    }
   } catch (e) {
     if (seq === packetLookup) err.value = e.message
   }

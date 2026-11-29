@@ -140,6 +140,23 @@ describe('useShortcuts wiring', () => {
     app.unmount()
   })
 
+  it('does not route Ctrl+1-5 from inputs, selects or IME composition', async () => {
+    const push = vi.fn(() => Promise.resolve())
+    const app = mountComposable({ router: { push }, store: { currentTaskId: 7 } })
+    const input = document.createElement('input')
+    const select = document.createElement('select')
+    document.body.append(input, select)
+    input.focus()
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: '1', ctrlKey: true, bubbles: true }))
+    select.dispatchEvent(new KeyboardEvent('keydown', { key: '2', ctrlKey: true, bubbles: true }))
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '3', ctrlKey: true, isComposing: true, bubbles: true }))
+    expect(push).not.toHaveBeenCalled()
+    input.remove(); select.remove()
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '2', ctrlKey: true, bubbles: true }))
+    expect(push).toHaveBeenCalledWith({ name: 'sip', query: { task: 7 } })
+    app.unmount()
+  })
+
   it('toggles the sidebar outside inputs and routes Ctrl+2 to SIP', async () => {
     const push = vi.fn(() => Promise.resolve())
     const toggleSidebar = vi.fn()

@@ -122,7 +122,10 @@ export function useShortcuts({
       if (closeTopModal()) { event.preventDefault(); event.stopPropagation() }
       return
     }
+    // IME composition must never trigger navigation — including Ctrl combos.
+    if (event.isComposing || event.key === 'Process' || event.keyCode === 229) return
     if (event.ctrlKey || event.metaKey) {
+      if (isEditableTarget(event.target)) return
       if (!isModalOpen() && !confirmDialogStack.length && !event.altKey && !event.shiftKey && /^[1-5]$/.test(event.key)) {
         event.preventDefault()
         navigateTab(Number(event.key) - 1)
