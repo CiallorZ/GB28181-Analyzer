@@ -36,14 +36,20 @@ const argValue = (name, fallback) => {
   const i = args.indexOf(name)
   return i >= 0 && args[i + 1] && !args[i + 1].startsWith('--') ? args[i + 1] : fallback
 }
-const packets = Number(argValue('--packets', 50000))
+const packets = Number(argValue('--packets', 50200))
 const sip = Number(argValue('--sip', 5000))
+// 仅用于演示“超限即失败”：默认按视口自动计算，CI 不传该参数。
+const rowsCap = Math.max(0, Number(argValue('--rows-cap', 0)) || 0)
 const PYTHON = resolve(ROOT, argValue('--python',
   existsSync(join(ROOT, 'backend', '.venv', 'Scripts', 'python.exe'))
     ? 'backend/.venv/Scripts/python.exe' : 'python'))
+// Windows 开发机用 Edge；GitHub Actions 的 ubuntu 镜像自带 Chrome。
 const EDGE = [process.env.EDGE_PATH,
   'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
-  'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe']
+  'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+  '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable',
+  '/opt/google/chrome/google-chrome', '/usr/bin/chromium',
+  '/usr/bin/chromium-browser']
   .filter(Boolean).find(existsSync)
 const children = []
 const sleep = (ms) => new Promise(r => setTimeout(r, ms))
@@ -164,7 +170,7 @@ async function measureFps(cdp, selector, duration = 2000) {
 }
 
 async function main() {
-  if (!EDGE) throw new Error('Microsoft Edge not found; set EDGE_PATH')
+  if (!EDGE) throw new Error('Edge/Chrome not found; set EDGE_PATH')
   await mkdir(join(ROOT, 'build'), { recursive: true })
   await rm(DATA_DIR, { recursive: true, force: true })
   const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm'
@@ -201,7 +207,8 @@ async function main() {
   const profile = await mkdtemp(join(tmpdir(), 'gba-bench-'))
   run(EDGE, { args: ['--headless=new', `--remote-debugging-port=${CDP_PORT}`,
     '--remote-allow-origins=*', `--user-data-dir=${profile}`, '--no-first-run',
-    '--disable-gpu', '--hide-scrollbars', '--force-device-scale-factor=1', 'about:blank'] })
+    '--no-sandbox', '--disable-gpu', '--hide-scrollbars',
+    '--force-device-scale-factor=1', 'about:blank'] })
   await waitFor(`http://127.0.0.1:${CDP_PORT}/json/version`, 'edge')
   const version = await (await fetch(`http://127.0.0.1:${CDP_PORT}/json/version`)).json()
   const browser = new WebSocket(version.webSocketDebuggerUrl)
@@ -218,34 +225,103 @@ async function main() {
   await evaluate(cdp, "localStorage.setItem('currentTaskId','1'); true")
 
   const report = { env: { packets, sip, viewport: '1440x900', edge: version.Browser }, packet: {}, sip: {} }
+  const failures = []
+  const fail = (message) => { failures.push(message); console.error('DOM LIMIT FAILED:', message) }
 
-  console.log('Measuring packet list…')
+  const packetWindowStats = () => evaluate(cdp, `(() => {
+    const pane = document.querySelector('.pane-list .pane-body');
+    const rows = document.querySelectorAll('.pkt-tbl tbody tr[data-packet-id]').length;
+    const viewport = pane?.clientHeight || 300;
+    return {
+      rows, viewport, scrollTop: Math.round(pane?.scrollTop || 0),
+      // 可视行数向上取整后再加 1（上下可能各露出部分行），加两侧 overscan 10。
+      maxRows: ${rowsCap || 'Math.ceil(viewport / 36) + 21'},
+      allNodes: document.querySelectorAll('*').length
+    };
+  })()`)
+
+  console.log('Measuring packet list at top / middle / bottom…')
   await navigate(cdp, origin + '/packets?task=1')
   await waitForSelector(cdp, '.pkt-tbl tbody tr[data-packet-id]', 120000)
   await sleep(500)
-  report.packet.dom = await evaluate(cdp, `({
-    rows: document.querySelectorAll('.pkt-tbl tbody tr[data-packet-id]').length,
-    allNodes: document.querySelectorAll('*').length,
-    tableNodes: document.querySelectorAll('.pkt-tbl *').length,
-    ariaRowCount: document.querySelector('.pkt-tbl')?.getAttribute('aria-rowcount')
-  })`)
+  await evaluate(cdp, "document.querySelector('.pane-list .pane-body').scrollTop = 0; true")
+  await sleep(350)
+  report.packet.domTop = await packetWindowStats()
+  await evaluate(cdp, `(() => { const p = document.querySelector('.pane-list .pane-body');
+    p.scrollTop = (p.scrollHeight - p.clientHeight) / 2; return p.scrollTop })()`)
+  await sleep(350)
+  report.packet.domMiddle = await packetWindowStats()
+  await evaluate(cdp, `(() => { const p = document.querySelector('.pane-list .pane-body');
+    p.scrollTop = p.scrollHeight; return p.scrollTop })()`)
+  await sleep(350)
+  report.packet.domBottom = await packetWindowStats()
+  report.packet.dom = report.packet.domTop
+  for (const [label, stats] of Object.entries({
+    top: report.packet.domTop, middle: report.packet.domMiddle,
+    bottom: report.packet.domBottom
+  })) {
+    if (stats.rows > stats.maxRows) {
+      fail(`packet table ${label} rendered ${stats.rows} rows > ${stats.maxRows} ` +
+        `(viewport ${stats.viewport}px + overscan)`)
+    }
+  }
   report.packet.fps = await measureFps(cdp, '.pane-list .pane-body', 2000)
-  await navigate(cdp, origin + '/packets?task=1&number=49900')
+  await navigate(cdp, origin + '/packets?task=1&number=50100')
   await waitForSelector(cdp, '.pkt-tbl tbody tr.active', 120000)
-  await sleep(400)
+  await sleep(600)
+  const deepTarget = await evaluate(cdp, `(() => {
+    const row = document.querySelector('.pkt-tbl tbody tr.active');
+    return row?.cells?.[0]?.textContent.trim() || null;
+  })()`)
   report.packet.deepLink = await evaluate(cdp, `(() => {
     const row = document.querySelector('.pkt-tbl tbody tr.active');
     const pane = document.querySelector('.pane-list .pane-body');
     const rect = row?.getBoundingClientRect();
     const view = pane?.getBoundingClientRect();
     return {
+      packetNumber: row?.cells?.[0]?.textContent.trim() || null,
       packetId: row?.getAttribute('data-packet-id') || null,
       linked: document.querySelector('.pane-head .badge')?.textContent.trim() || null,
       scrollTop: Math.round(pane?.scrollTop || 0),
+      rows: document.querySelectorAll('.pkt-tbl tbody tr[data-packet-id]').length,
       visible: Boolean(rect && view && rect.top >= view.top && rect.bottom <= view.bottom)
     };
   })()`)
-  console.log('  deep link', report.packet.deepLink)
+  report.packet.crossPageStep = await evaluate(cdp, `(async () => {
+    const read = () => {
+      const row = document.querySelector('.pkt-tbl tbody tr.active');
+      const pane = document.querySelector('.pane-list .pane-body');
+      const rect = row?.getBoundingClientRect();
+      const view = pane?.getBoundingClientRect();
+      return {
+        packetNumber: row?.cells?.[0]?.textContent.trim() || null,
+        visible: Boolean(rect && view && rect.top >= view.top && rect.bottom <= view.bottom)
+      };
+    };
+    const initial = read();
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true }));
+    await new Promise(r => setTimeout(r, 500));
+    const next = read();
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', bubbles: true }));
+    await new Promise(r => setTimeout(r, 500));
+    const back = read();
+    return { initial, next, back };
+  })()`)
+  if (report.packet.deepLink.packetNumber !== '50100') {
+    fail(`deep link opened #${report.packet.deepLink.packetNumber}, expected #50100`)
+  }
+  if (!report.packet.deepLink.visible) fail('deep link target is not inside the viewport')
+  if (report.packet.deepLink.linked) {
+    fail('cross-page deep link still prepends a linked row instead of loading its page')
+  }
+  if (report.packet.crossPageStep.next.packetNumber !== '50101') {
+    fail(`J after cross-page link selected #${report.packet.crossPageStep.next.packetNumber}, expected #50101`)
+  }
+  if (!report.packet.crossPageStep.next.visible) fail('J target is not inside the viewport')
+  if (report.packet.crossPageStep.back.packetNumber !== '50100') {
+    fail(`K after cross-page link selected #${report.packet.crossPageStep.back.packetNumber}, expected #50100`)
+  }
+  console.log('  deep link', report.packet.deepLink, 'step', report.packet.crossPageStep)
 
   await navigate(cdp, origin + '/packets?task=1')
   await waitForSelector(cdp, '.pkt-tbl tbody tr[data-packet-id]', 120000)
@@ -281,6 +357,12 @@ async function main() {
     return { elapsed: Math.round(performance.now() - t0),
              hits: document.querySelectorAll('.ladder-svg .hit').length };
   })()`)
+  if (report.sip.dom.hits > 120) {
+    fail(`SIP ladder rendered ${report.sip.dom.hits} hit nodes > 120`)
+  }
+  if (report.sip.pageSwitch && report.sip.pageSwitch.hits > 120) {
+    fail(`SIP ladder page 2 rendered ${report.sip.pageSwitch.hits} hit nodes > 120`)
+  }
   console.log('  hits', report.sip.dom.hits, 'svgNodes', report.sip.dom.svgNodes,
     'fps', report.sip.fps?.fps)
 
@@ -288,11 +370,12 @@ async function main() {
   await navigate(cdp, origin + '/media?task=1')
   await waitForSelector(cdp, '#c-bitrate canvas', 120000)
   await sleep(600)
-  const point = await evaluate(cdp, `(() => {
-    const el = document.getElementById('c-bitrate');
+
+  const probeCurve = (canvasId, ratio, offsetPx = 0) => evaluate(cdp, `(() => {
+    const el = document.getElementById(${JSON.stringify(canvasId)});
     if (!el) return null;
     const rect = el.getBoundingClientRect();
-    const xCss = rect.left + 52 + (rect.width - 90) * 0.5;
+    const xCss = rect.left + 52 + (rect.width - 90) * ${ratio} + ${offsetPx};
     for (const canvas of el.querySelectorAll('canvas')) {
       const ctx = canvas.getContext('2d');
       if (!ctx) continue;
@@ -313,19 +396,51 @@ async function main() {
     }
     return null;
   })()`)
-  report.mediaClick = { point, status: null }
-  if (point) {
+  const clickPoint = async (point) => {
+    if (!point) return ''
     await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y })
     await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: point.x, y: point.y, button: 'left', clickCount: 1 })
     await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: point.x, y: point.y, button: 'left', clickCount: 1 })
     await sleep(500)
-    report.mediaClick.status = await evaluate(cdp,
-      "document.querySelector('.link-hint')?.textContent.trim() || ''")
+    return evaluate(cdp, "document.querySelector('.link-hint')?.textContent.trim() || ''")
+  }
+  const selectMetric = async (label) => {
+    await evaluate(cdp, `(() => {
+      const tab = [...document.querySelectorAll('.trend-panel button')]
+        .find(b => b.textContent.trim() === ${JSON.stringify(label)});
+      tab?.click(); return Boolean(tab);
+    })()`)
+    await sleep(500)
+  }
+
+  report.mediaClick = {}
+  for (const [metric, label] of [['bitrate', '码率'], ['jitter', '抖动']]) {
+    if (metric === 'jitter') await selectMetric(label)
+    await waitForSelector(cdp, `#c-${metric} canvas`, 120000)
+    await sleep(400)
+    const point = await probeCurve(`c-${metric}`, 0.5)
+    const status = await clickPoint(point)
+    // 再点在相邻采样之间（同一折线向右偏移几像素），验证折线事件也能吸附。
+    const between = await probeCurve(`c-${metric}`, 0.5, 5)
+    const betweenStatus = await clickPoint(between)
+    report.mediaClick[metric] = { point, status, between, betweenStatus }
+    if (!status.includes('曲线')) {
+      fail(`${label}曲线采样点点击没有联动反馈（status=${status || '空'}）`)
+    }
+    if (!betweenStatus.includes('曲线')) {
+      fail(`${label}曲线两采样点之间点击没有联动反馈（status=${betweenStatus || '空'}）`)
+    }
   }
   console.log('  media click', report.mediaClick)
 
+  report.failures = failures
   await writeFile(OUT, JSON.stringify(report, null, 2))
   console.log('Benchmark written to', OUT.replace(ROOT + '\\', ''))
+  if (failures.length) {
+    console.error(`DOM budget failed (${failures.length}):`)
+    for (const message of failures) console.error(' -', message)
+    process.exitCode = 1
+  }
 }
 
 main().catch(error => { console.error(error.message); process.exitCode = 1 })

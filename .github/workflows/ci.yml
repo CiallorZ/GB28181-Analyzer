@@ -153,6 +153,18 @@ jobs:
         run: npm run build
         working-directory: frontend
 
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+
+      - name: 安装后端运行依赖（供 UI 基准启动隔离服务）
+        run: pip install -r backend/requirements.txt
+
+      - name: 大报文表 / 长 SIP DOM 上限与跨页步进（超限即失败）
+        run: node scripts/bench-ui.mjs --skip-build --packets 50200 --sip 5000 --python python
+
       - name: 首屏 JS 预算
         run: npm run budget
         working-directory: frontend
