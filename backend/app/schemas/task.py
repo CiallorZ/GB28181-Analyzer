@@ -52,6 +52,10 @@ class TaskBrief(ORMBase):
     session_count: int | None = None
     diagnostic_count: int | None = None
     error_message: str | None = None
+    # 机器可读的错误分类，前端据此给出针对性处置建议（装工具 / 换抓包 / 反馈）
+    error_code: str | None = None
+    error_hint: str | None = None
+    error_retryable: bool | None = None
 
 
 class TaskDetail(TaskBrief):
