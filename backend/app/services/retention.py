@@ -111,16 +111,35 @@ def purge_task_media(db: Session, task_id: int, drop_task: bool = False) -> dict
     """清掉一个任务的媒体文件（保留数据库记录）
 
     drop_task=True 时连任务记录一起删（彻底删除）
+
+    锁分工（见 core.analysis_control 的说明）：
+      - 准入判断（任务是否正在分析）用 task_lock，只持有毫秒级；
+      - 真正的文件搬运/删除用 retention_lock，允许慢，但与任务准入无关。
+    因此一次清理不会再把 analyze/cancel/delete 卡在门外。
     """
     if drop_task:
-        return _purge_task_media(db, task_id, True)
+        # 彻底删除：调用方（api/tasks.delete_task）已经不持有 task_lock，
+        # 这里也绝不能再取 task_lock（不可重入，会自死锁）。
+        with analysis_control.purge_guard(task_id):
+            return _purge_task_media(db, task_id, True)
+
+    # 「登记清理中」与准入检查放在同一个 task_lock 临界区里：
+    #   - 分析先拿到锁 → 这里会看到它在跑，放弃清理；
+    #   - 清理先拿到锁 → analyze 准入时看到 purging_tasks，拒绝启动。
     with analysis_control.task_lock:
         task = db.get(AnalysisTask, task_id, populate_existing=True)
         if not task or task.status == TaskStatus.ANALYZING or (
             task_id in analysis_control.active_tasks and task.status != TaskStatus.COMPLETED
         ):
             return {'removed': 0, 'freed_mb': 0}
+        analysis_control.purging_tasks.add(task_id)
+    try:
+        # 慢操作在 task_lock 之外，由 retention_lock 串行化：
+        # 清理期间 analyze/cancel/delete 照常进行。
         return _purge_task_media(db, task_id, False)
+    finally:
+        with analysis_control.task_lock:
+            analysis_control.purging_tasks.discard(task_id)
 
 
 def quarantine_dir(task_id: int):
@@ -221,27 +240,29 @@ def reconcile_quarantine(db: Session | None = None) -> dict:
         from ..core.db import SessionLocal
         db = SessionLocal()
     try:
-        for entry in list(root.iterdir()):
-            if not entry.is_dir() or not entry.name.isdigit():
-                continue
-            task_id = int(entry.name)
-            task = db.get(AnalysisTask, task_id)
-            manifest = _read_manifest(entry)
-            cfg = (task.configuration or {}) if task else {}
-            purged = bool(cfg.get('media_purged') or cfg.get('index_purged')
-                          or (cfg.get('upload_purged') and
-                              not any(cf.stored_path and os.path.isfile(cf.stored_path)
-                                      for cf in task.files)))
-            if task is None or purged or manifest.get('drop_task'):
-                shutil.rmtree(entry, ignore_errors=True)
-                result['deleted'] += 1
-                continue
-            if manifest and _restore_quarantine(entry):
-                result['restored'] += 1
-                shutil.rmtree(entry, ignore_errors=True)
-            else:
-                # 无法恢复（例如数据库状态不明）：保留文件等待人工介入
-                result['kept'] += 1
+        # 隔离区与清理流程共用 retention_lock，避免与正在进行的清理互相踩踏。
+        with analysis_control.retention_lock:
+            for entry in list(root.iterdir()):
+                if not entry.is_dir() or not entry.name.isdigit():
+                    continue
+                task_id = int(entry.name)
+                task = db.get(AnalysisTask, task_id)
+                manifest = _read_manifest(entry)
+                cfg = (task.configuration or {}) if task else {}
+                purged = bool(cfg.get('media_purged') or cfg.get('index_purged')
+                              or (cfg.get('upload_purged') and
+                                  not any(cf.stored_path and os.path.isfile(cf.stored_path)
+                                          for cf in task.files)))
+                if task is None or purged or manifest.get('drop_task'):
+                    shutil.rmtree(entry, ignore_errors=True)
+                    result['deleted'] += 1
+                    continue
+                if manifest and _restore_quarantine(entry):
+                    result['restored'] += 1
+                    shutil.rmtree(entry, ignore_errors=True)
+                else:
+                    # 无法恢复（例如数据库状态不明）：保留文件等待人工介入
+                    result['kept'] += 1
         return result
     finally:
         if own_session:
@@ -250,6 +271,17 @@ def reconcile_quarantine(db: Session | None = None) -> dict:
 
 def _purge_task_media(db: Session, task_id: int, drop_task: bool,
                       upload_only: bool = False) -> dict:
+    """执行真正的清理。
+
+    文件搬运/删除是慢操作，统一在 retention_lock 下串行：
+    这样一次清理不会把 analyze/cancel/delete 卡在 task_lock 门外。
+    """
+    with analysis_control.retention_lock:
+        return _purge_task_media_locked(db, task_id, drop_task, upload_only)
+
+
+def _purge_task_media_locked(db: Session, task_id: int, drop_task: bool,
+                             upload_only: bool = False) -> dict:
     task = db.get(AnalysisTask, task_id)
     if not task:
         return {'removed': 0, 'freed_mb': 0}

@@ -11,11 +11,15 @@
 """
 from __future__ import annotations
 
+import ast
 from collections import defaultdict
 from dataclasses import dataclass, field
 from enum import Enum
 from ipaddress import ip_address
+from pathlib import Path
 from statistics import median
+
+from . import rule_meta
 
 # 严重级别
 CRITICAL = 'critical'
@@ -51,33 +55,72 @@ class Diagnostic:
 # ---------------------------------------------------------------
 # 规则定义（便于后续配置化）
 # ---------------------------------------------------------------
-RULES = {
-    'SIP-001': 'INVITE 超时无响应',
-    'SIP-002': 'REGISTER 超时无响应',
-    'SIP-003': 'SIP 失败响应',
-    'SIP-004': 'SIP 异常重传',
-    'SIP-005': '请求与响应无法关联',
-    'SIP-006': 'SIP 消息结构异常',
-    'SIP-007': '会话非正常结束',
-    'SIP-008': 'BYE 结束异常',
-    'SDP-001': 'SDP 媒体地址异常',
-    'SDP-002': 'SDP 协商与实际媒体不匹配',
-    'SDP-003': 'SSRC 不一致',
-    'SDP-004': 'SDP 结构异常',
-    'MED-001': '信令成功但未发现 RTP',
-    'MED-002': 'RTP 序号缺口',
-    'MED-003': 'RTP 抖动异常',
-    'MED-004': '媒体长时间静默',
-    'MED-005': 'RTP 时间戳异常',
-    'MED-006': '媒体码率异常下降',
-    'MED-007': 'BYE 后仍有媒体传输',
-    'MED-008': '抓到 RTP 但无法解码',
-    'MED-009': 'RTCP 报告对端丢包偏高',
-    'MED-010': '关键帧间隔异常',
-    'CAP-001': '抓包不完整',
-}
+# 规则清单与元数据统一由 rule_meta 提供（单一事实来源）
+# ---------------------------------------------------------------
+RULES = dict(rule_meta.RULE_NAMES)
 
-RULE_IMPLEMENTED = frozenset(RULES)
+# 「已实现」只能包含检测代码真的能产出的规则。
+#
+# 之前的写法是 frozenset(RULES)：把「规则名清单」直接当成「实现清单」。
+# 于是新增一条规则名、还没写检测逻辑时，/api/rules 依然报 implemented=true，
+# 用户会把「没报错」误读成「没问题」—— 这个字段存在的唯一意义就没了。
+#
+# 现在的推导方式：扫描本模块源码，取出所有 Diagnostic(rule_id='XXX')
+# 构造调用里的规则 ID —— 那正是检测代码能产出的全部规则。
+# 规则 ID 出现在别处（例如 _VERDICT_FOCUS 的展示映射）不算数。
+#
+# 源码读不到时（PyInstaller 打包后 __file__ 指向的路径不存在）
+# 退回下面的显式清单；它与扫描结果的一致性由 tests/test_rule_catalog.py
+# 断言，两边不会各说各话。
+_RULE_IMPLEMENTED_FALLBACK = frozenset({
+    'SIP-001', 'SIP-002', 'SIP-003', 'SIP-004', 'SIP-005', 'SIP-006',
+    'SIP-007', 'SIP-008',
+    'SDP-001', 'SDP-002', 'SDP-003', 'SDP-004', 'SDP-005',
+    'MED-001', 'MED-002', 'MED-003', 'MED-004', 'MED-005', 'MED-006',
+    'MED-007', 'MED-008', 'MED-009', 'MED-010', 'MED-011', 'MED-012',
+    'MED-013',
+    'CAP-001',
+})
+
+
+def _emitted_rule_ids() -> frozenset:
+    """扫描本模块源码，找出检测代码真正能产出的规则 ID。
+
+    只认 Diagnostic(rule_id='XXX') 这类构造调用：规则 ID 出现在别的
+    位置（展示映射、注释里的举例）并不代表存在检测逻辑。
+    """
+    try:
+        source = Path(__file__).read_text(encoding='utf-8')
+    except OSError:
+        return frozenset()
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return frozenset()
+    ids = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if not (isinstance(func, ast.Name) and func.id == 'Diagnostic'):
+            continue
+        for kw in node.keywords:
+            if kw.arg != 'rule_id':
+                continue
+            value = kw.value
+            if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                ids.add(value.value)
+    return frozenset(ids)
+
+
+# 检测代码能产出的规则 = 源码里 Diagnostic(rule_id=...) 的集合
+RULE_IMPLEMENTED = _emitted_rule_ids() or _RULE_IMPLEMENTED_FALLBACK
+
+# 明确登记「有名字、暂时没有检测逻辑」的占位规则。
+# 目前为空：rule_meta.RULE_NAMES 里的每条规则都有对应的检测代码。
+# 以后只加规则名不写检测逻辑的规则会自动落到 implemented=false，
+# 并需要在这里登记一笔，避免「静默未实现」。
+RULE_PLACEHOLDERS = frozenset()
 
 
 def rule_catalog() -> list[dict]:
@@ -131,10 +174,11 @@ def diagnose(task_data: dict) -> list[Diagnostic]:
             stream_by_session.setdefault(sid, []).append(s)
 
     # ---- 信令层规则 ----
-    out += _check_signal(sessions, messages)
+    out += _check_signal(sessions, messages, task_data.get('capture_end'))
 
     # ---- SDP 层规则 ----
     out += _check_sdp(sessions)
+    out += _check_ssrc_on_wire(sessions, streams)
 
     # ---- 媒体层规则 ----
     out += _check_media(sessions, streams, stream_by_session)
@@ -181,8 +225,9 @@ _VERDICT_GENERIC_ACTION = {
 }
 
 # 分阶段结论：规则 ID -> 分析阶段（顺序固定，便于展示与引用）
-_MEDIA_STAGE_RULES = frozenset('MED-%03d' % n for n in (1, 2, 3, 4, 5, 6, 7, 9))
-_CODEC_STAGE_RULES = frozenset(('MED-008', 'MED-010'))
+# 阶段的唯一来源是 rule_meta：这里只保留展示用的顺序与文案。
+_MEDIA_STAGE_RULES = frozenset(rule_meta.rules_in_stage('media'))
+_CODEC_STAGE_RULES = frozenset(rule_meta.rules_in_stage('codec'))
 # 未映射到已知阶段的规则 ID 统一归入"其他"，避免 verdict blocked 但阶段全 ok。
 _STAGE_KNOWN_RULES = (
     lambda rid: rid.startswith('SIP-'),
@@ -236,6 +281,16 @@ def _verdict_rank(d):
     )
 
 
+def _is_observation(d) -> bool:
+    """纯观测项（如同一 SIP 事务的正常重传）。
+
+    这类诊断出现在明细里是对的，但它不是问题：
+    不能主导"一眼结论"，也不能把某个阶段说成需要关注。
+    """
+    evidence = _verdict_field(d, 'evidence')
+    return isinstance(evidence, dict) and bool(evidence.get('observation_only'))
+
+
 def build_stage_conclusions(diagnostics, sessions, streams, stats, limits) -> list[dict]:
     """把诊断按分析阶段折叠成一眼可读的阶段结论。
 
@@ -271,7 +326,8 @@ def build_stage_conclusions(diagnostics, sessions, streams, stats, limits) -> li
         if key == 'other' and not has_unmapped:
             continue
         group = [d for d in items
-                 if matches(str(_verdict_field(d, 'rule_id') or ''))]
+                 if matches(str(_verdict_field(d, 'rule_id') or ''))
+                 and not _is_observation(d)]
         if key == 'capture' and capture_limited and not group:
             group = [{'severity': WARNING if not empty_capture else UNKNOWN,
                       'evidence_level': INSUFFICIENT,
@@ -365,7 +421,10 @@ def build_verdict(diagnostics, sessions, streams, stats, limits) -> dict:
         status = 'healthy'
 
     # 排序：严重级别 -> 证据强度 -> rule_id/title（确定性）。
-    leads = sorted(items, key=_verdict_rank)[:3]
+    # 纯观测项不参与主规则排序：正常重传之类的现象不是问题，
+    # 不能因为"只有它一条"就把它顶到一眼结论的主规则位置。
+    leads = sorted((d for d in items if not _is_observation(d)),
+                   key=_verdict_rank)[:3]
     best = min((_EVIDENCE_RANK.get(
         str(_verdict_field(d, 'evidence_level') or ''), 3) for d in leads),
         default=3)
@@ -451,7 +510,8 @@ def _packets_of(messages: list, call_ids: list, predicate, limit: int = 5
     return ids
 
 
-def _check_signal(sessions: list, messages: list) -> list[Diagnostic]:
+def _check_signal(sessions: list, messages: list,
+                  capture_end: float | None = None) -> list[Diagnostic]:
     out = []
     for s in sessions:
         sid = s.get('id')
@@ -459,8 +519,39 @@ def _check_signal(sessions: list, messages: list) -> list[Diagnostic]:
         signal_status = s.get('signal_status')
         call_ids = s.get('call_ids') or []
 
-        # SIP-001 INVITE 无最终响应
-        if signal_status == 'incomplete':
+        # SIP-001 INVITE 无最终响应。
+        # 观察窗口太短时不能断言"没有响应"——抓包可能只是没覆盖到。
+        # SIP-002（REGISTER）已有同类保护，这里补齐 INVITE。
+        window = None
+        if capture_end is not None and s.get('start_time') is not None:
+            window = capture_end - s['start_time']
+        too_short = window is not None and window < 32
+
+        if signal_status == 'incomplete' and too_short:
+            out.append(Diagnostic(
+                rule_id='SIP-001',
+                severity=INFO,
+                evidence_level=INSUFFICIENT,
+                title='观察窗口内未见 INVITE 最终响应',
+                description=('设备 %s 的 INVITE 没有观察到最终响应，'
+                             '但本次抓包在该请求之后只覆盖了 %.1f 秒，'
+                             '不足以判断是设备未响应还是抓包未覆盖。'
+                             % (dev or '未知', window)),
+                session_id=sid, device_id=dev,
+                timestamp=s.get('start_time'),
+                evidence={'signal_status': signal_status,
+                          'call_ids': call_ids[:3],
+                          'window_seconds': round(window, 3)},
+                related_packet_ids=_packets_of(
+                    messages, call_ids,
+                    lambda m: m.get('is_request') and m.get('method') == 'INVITE',
+                    limit=3),
+                possible_causes=['抓包时长不足以覆盖响应',
+                                 '对端确实未响应'],
+                recommendations=['延长抓包时长后重新分析',
+                                 '在对端侧同时抓包确认'],
+            ))
+        elif signal_status == 'incomplete':
             out.append(Diagnostic(
                 rule_id='SIP-001',
                 severity=CRITICAL,
@@ -473,7 +564,9 @@ def _check_signal(sessions: list, messages: list) -> list[Diagnostic]:
                 session_id=sid, device_id=dev,
                 timestamp=s.get('start_time'),
                 evidence={'signal_status': signal_status,
-                          'call_ids': call_ids[:3]},
+                          'call_ids': call_ids[:3],
+                          'window_seconds': (round(window, 3)
+                                             if window is not None else None)},
                 related_packet_ids=_packets_of(
                     messages, call_ids,
                     lambda m: m.get('is_request') and m.get('method') == 'INVITE',
@@ -538,23 +631,44 @@ def _check_signal(sessions: list, messages: list) -> list[Diagnostic]:
                 limit=3)
             if failure and failure.get('packet_number'):
                 packets.append(failure['packet_number'])
-            out.append(Diagnostic(
-                rule_id='SIP-008',
-                severity=WARNING,
-                evidence_level=CONFIRMED,
-                title='BYE 返回 SIP %d' % code if code else '未观察到 BYE 最终响应',
-                description=('抓包中观察到匹配的 BYE 失败响应 SIP %d。' % code
-                             if code else '抓包中未观察到匹配的 BYE 最终响应，'
-                             '请核对抓包时间范围和响应方向。'),
-                session_id=sid, device_id=dev,
-                timestamp=s.get('end_time'),
-                evidence={'bye_time': s.get('end_time'), 'bye_response_code': code},
-                related_packet_ids=packets,
-                possible_causes=['对端 SIP 栈事务处理不完整',
-                                 'BYE 的响应方向未被抓包'],
-                recommendations=['要求对端修复 BYE 事务响应',
-                                 '检查是否只是抓包未覆盖响应方向'],
-            ))
+            # 同一个事实（会话结束异常）只报一条：
+            # 看到了 BYE 失败响应码 -> SIP-008（证据具体，可作已确认）；
+            # 只看到 BYE 请求、没看到任何最终响应 -> SIP-007
+            # （可能是抓包没覆盖响应方向，只作疑似）。
+            if failure is not None:
+                out.append(Diagnostic(
+                    rule_id='SIP-008',
+                    severity=WARNING,
+                    evidence_level=CONFIRMED,
+                    title='BYE 返回 SIP %d' % code,
+                    description='抓包中观察到匹配的 BYE 失败响应 SIP %d，会话结束事务未正常完成。' % code,
+                    session_id=sid, device_id=dev,
+                    timestamp=s.get('end_time'),
+                    evidence={'bye_time': s.get('end_time'), 'bye_response_code': code},
+                    related_packet_ids=packets,
+                    possible_causes=['对端 SIP 栈事务处理不完整',
+                                     'BYE 的响应方向未被抓包'],
+                    recommendations=['要求对端修复 BYE 事务响应',
+                                     '检查是否只是抓包未覆盖响应方向'],
+                ))
+            else:
+                out.append(Diagnostic(
+                    rule_id='SIP-007',
+                    severity=WARNING,
+                    evidence_level=SUSPECTED,
+                    title='会话结束事务未正常完成',
+                    description=('本次抓包观察到 BYE 请求，但未观察到与该 BYE 匹配的最终响应，'
+                                 '会话结束事务未正常完成；也可能是抓包未覆盖响应方向。'),
+                    session_id=sid, device_id=dev,
+                    timestamp=s.get('end_time'),
+                    evidence={'bye_time': s.get('end_time'), 'bye_response_code': None,
+                              'end_reason': 'abnormal', 'call_ids': call_ids},
+                    related_packet_ids=packets,
+                    possible_causes=['对端未处理 BYE 事务',
+                                     'BYE 的响应方向未被抓包'],
+                    recommendations=['核对抓包时间范围与响应方向',
+                                     '确认对端是否收到了 BYE 并回复'],
+                ))
     return out
 
 
@@ -717,6 +831,76 @@ def _check_sdp(sessions: list) -> list[Diagnostic]:
                     '在媒体路径上补抓包',
                 ],
             ))
+    return out
+
+
+def _comparable_streams(session: dict, streams: list) -> list:
+    """只保留能与该会话比对的媒体流。
+
+    比对必须建立在"这条流确实属于这次点播"之上：协商端口匹配，
+    或时间窗重叠。否则会把邻近设备的流算到本会话头上。
+    """
+    port = session.get('negotiated_port')
+    s_start = session.get('start_time')
+    s_end = session.get('end_time')
+    out = []
+    for st in streams:
+        if not st.get('ssrc'):
+            continue
+        if port:
+            if port in (st.get('source_port'), st.get('destination_port')):
+                out.append(st)
+                continue
+        if s_start is not None and s_end is not None:
+            t0 = st.get('start_time')
+            t1 = st.get('end_time')
+            if t0 is not None and t1 is not None and t0 <= s_end and t1 >= s_start:
+                out.append(st)
+    return out
+
+
+def _check_ssrc_on_wire(sessions: list, streams: list) -> list[Diagnostic]:
+    """SDP-005：协商的 SSRC 与抓包中实际出现的 SSRC 不一致。
+
+    SDP-003 只比对 Subject 与 SDP 两处"声明"，从不与线上实际 SSRC 比对。
+    于是"抓包里其实有 RTP，只是 SSRC 不同"的情况会被误判成
+    「信令成功但未发现 RTP」——那是一条与事实相反的结论。
+    """
+    out = []
+    for s in sessions:
+        sid = s.get('id')
+        dev = s.get('device_id') or ''
+        declared = [(v, label) for v, label in (
+            ((s.get('subject_ssrc') or '').strip(), 'Subject'),
+            ((s.get('sdp_ssrc') or '').strip(), 'SDP y=')) if v]
+        if not declared:
+            continue
+        for st in _comparable_streams(s, streams):
+            actual = str(st.get('ssrc'))
+            if any(_ssrc_pair_equal(v, actual) for v, _label in declared):
+                continue
+            src, src_label = declared[0]
+            out.append(Diagnostic(
+                rule_id='SDP-005',
+                severity=CRITICAL,
+                evidence_level=CONFIRMED,
+                title='协商 SSRC 与实际媒体 SSRC 不一致',
+                description=('设备 %s 协商的 SSRC 为 %s（%s），但抓包中对应时段的'
+                             'RTP 流 SSRC 为 %s。接收端按协商值定位码流时，'
+                             '这条流不会被识别，表现为信令成功却没有画面。'
+                             % (dev or '未知', src, src_label, actual)),
+                session_id=sid, device_id=dev,
+                timestamp=s.get('start_time'),
+                evidence={'declared_ssrc': src, 'declared_from': src_label,
+                          'actual_ssrc': actual, 'stream_id': st.get('id'),
+                          'source_port': st.get('source_port'),
+                          'destination_port': st.get('destination_port')},
+                possible_causes=['设备实际发送的 SSRC 与协商值不一致',
+                                '平台侧按协商 SSRC 过滤媒体，丢弃了实际流'],
+                recommendations=['核对设备发送的 SSRC 与协商值是否同源',
+                                 '确认平台侧媒体过滤是否按 SSRC 匹配'],
+            ))
+            break   # 一个会话只报一条，避免多流时刷屏
     return out
 
 
@@ -954,30 +1138,112 @@ def _check_media(sessions: list, streams: list, by_session: dict) -> list[Diagno
                                      '关键帧时间只覆盖取样窗口，长流需结合完整抓包确认'],
                 ))
 
-        # 仅在实际重建失败且确实观察到视频时报告。
-        # 纯音频/RTCP/非视频载荷没有视频可重建，失败不是"视频无法解码"。
-        if st.get('rebuild_error') and st.get('has_video', True):
+        # MED-011 视频有帧却始终没有关键帧。
+        # 取样窗口没覆盖整条流时只能算"疑似"：GOP 超过取样窗口或抓包
+        # 从 GOP 中间开始，都会合法地出现零关键帧。
+        video = (st.get('ps') or {}).get('video') or {}
+        if (video.get('frame_count') or 0) >= 30 \
+                and not video.get('keyframe_count') and not video.get('has_idr'):
+            sampled = bool(st.get('ps_sampled'))
+            out.append(Diagnostic(
+                rule_id='MED-011',
+                severity=CRITICAL,
+                evidence_level=SUSPECTED if sampled else CONFIRMED,
+                title='视频码流中始终没有关键帧',
+                description=('流 SSRC=%08x 解出 %d 个视频帧，但没有出现任何 IDR 关键帧'
+                             '，接收端无法从此流起播。%s'
+                             % (st.get('ssrc') or 0, video.get('frame_count') or 0,
+                                '取样窗口只覆盖了流的前段，长 GOP 或抓包起点在 GOP 中间'
+                                '都可能如此，需完整抓包确认。' if sampled
+                                else '取样窗口已覆盖整条流。')),
+                session_id=sid, stream_id=st_id, device_id=dev,
+                timestamp=st.get('start_time'),
+                evidence={'frame_count': video.get('frame_count'),
+                          'keyframe_count': video.get('keyframe_count'),
+                          'has_sps': video.get('has_sps'),
+                          'has_pps': video.get('has_pps'),
+                          'sampled': sampled},
+                possible_causes=['设备编码器未产生 IDR 帧',
+                                 '抓包起点位于两个关键帧之间且流很短',
+                                 'GOP 长于取样窗口'],
+                recommendations=['用完整抓包确认是否存在关键帧',
+                                 '核对设备编码器 I 帧间隔配置'],
+            ))
+
+        # 缺少参数集：与"没有关键帧"是两件事，前者指向设备未下发 SPS/PPS。
+        if (video.get('frame_count') or 0) >= 30 \
+                and not video.get('has_sps') and not video.get('has_pps'):
+            out.append(Diagnostic(
+                rule_id='MED-012',
+                severity=CRITICAL,
+                evidence_level=SUSPECTED if bool(st.get('ps_sampled')) else CONFIRMED,
+                title='视频码流缺少参数集（SPS/PPS）',
+                description=('流 SSRC=%08x 解出 %d 个视频帧，但取样范围内没有 SPS/PPS。'
+                             '没有参数集的解码器无法解析图像，表现为收到 RTP 却没有画面。'
+                             % (st.get('ssrc') or 0, video.get('frame_count') or 0)),
+                session_id=sid, stream_id=st_id, device_id=dev,
+                timestamp=st.get('start_time'),
+                evidence={'frame_count': video.get('frame_count'),
+                          'has_sps': video.get('has_sps'),
+                          'has_pps': video.get('has_pps'),
+                          'sampled': bool(st.get('ps_sampled'))},
+                possible_causes=['设备未在流内下发 SPS/PPS',
+                                 '抓包起点在参数集之后'],
+                recommendations=['确认设备是否周期性下发参数集',
+                                 '用包含参数集的抓包复核'],
+            ))
+
+        # 重建失败的分支：区分"只有音频"与"有视频但重建失败"。
+        # 旧实现要求 has_video 为真，而 has_video 恰好在重建失败且 PS 也
+        # 没解出帧时为假 —— 于是最重要的那类黑屏被整条规则吞掉。
+        ps_info = st.get('ps') or {}
+        audio = ps_info.get('audio') or {}
+        video_frames = video.get('frame_count') or 0
+        audio_pes = audio.get('pes_count') or 0
+        if st.get('rebuild_error') and not video_frames and audio_pes > 0:
+            out.append(Diagnostic(
+                rule_id='MED-013',
+                severity=CRITICAL,
+                evidence_level=CONFIRMED,
+                title='只收到音频码流，没有视频码流',
+                description=('流 SSRC=%08x 解出 %d 个音频 PES，但没有解出任何视频帧'
+                             '（重建报错：%s）。点播收到的是纯音频，画面为空。'
+                             % (st.get('ssrc') or 0, audio_pes,
+                                str(st.get('rebuild_error'))[:80])),
+                session_id=sid, stream_id=st_id, device_id=dev,
+                timestamp=st.get('start_time'),
+                evidence={'audio_pes_count': audio_pes,
+                          'video_frame_count': video_frames,
+                          'rebuild_error': str(st.get('rebuild_error'))[:160],
+                          'ps_warnings': ps_info.get('warnings') or []},
+                possible_causes=['设备只启动了音频编码',
+                                 '视频编码器未运行或未发送码流'],
+                recommendations=['确认设备点播是否同时协商了视频编码',
+                                 '核对设备侧视频编码器状态与码流输出'],
+            ))
+        elif st.get('rebuild_error') and st.get('has_video') is not False:
+            # 有视频却重建失败：FFmpeg/工具环境也是可能原因，只作需关注。
+            # 明确标记 has_video=False 的纯音频/RTCP 流不报这条 ——
+            # 没有视频可重建时，失败不是"视频无法解码"。
             out.append(Diagnostic(
                 rule_id='MED-008',
                 severity=WARNING,
                 evidence_level=SUSPECTED,
-                title='抓到 RTP 但视频重建失败',
-                description=('流 SSRC=%08x 共 %d 个包，视频重建未成功；'
-                             '请结合错误证据区分工具环境、超时与码流问题。'
-                             % (st.get('ssrc') or 0,
-                                st.get('packet_count') or 0)),
+                title='视频重建失败',
+                description=('流 SSRC=%08x 解出 %d 个视频帧，但离线重建失败：%s'
+                             % (st.get('ssrc') or 0, video_frames,
+                                str(st.get('rebuild_error'))[:100])),
                 session_id=sid, stream_id=st_id, device_id=dev,
                 timestamp=st.get('start_time'),
-                evidence={'packet_count': st.get('packet_count'),
-                          'rebuild_error': st.get('rebuild_error')},
-                possible_causes=['FFmpeg 不可用或重建超时',
-                                 '抓包起点在 GOP 中间，缺少 SPS/PPS',
-                                 'PS 封装不规范',
-                                 '使用了不支持的编码格式'],
-                recommendations=['先检查重建错误和 FFmpeg 状态',
-                                 '从关键帧位置重新抓包',
-                                 '检查 PS 封装的参数集是否完整'],
+                evidence={'video_frame_count': video_frames,
+                          'rebuild_error': str(st.get('rebuild_error'))[:160],
+                          'ps_warnings': ps_info.get('warnings') or []},
+                possible_causes=['抓包起点不在关键帧上，参数集不完整',
+                                 'FFmpeg 或运行环境异常'],
+                recommendations=['检查 FFmpeg 可用性与重建错误信息',
+                                 '用包含 SPS/PPS 与 IDR 的抓包复核'],
             ))
+
     return out
 
 
@@ -1001,21 +1267,183 @@ def _check_capture_limits(task_data: dict) -> list[Diagnostic]:
     return out
 
 
+# ---------------------------------------------------------------
+# SIP-006：解析错误的分类与聚合
+# ---------------------------------------------------------------
+# 解析器记录的错误有两种性质，结论强度完全不同：
+#   解析器局限 —— 报文可能被截断，或采用了本解析器不认识的格式。
+#                 不能据此断定对端发送了非法报文，只能作观察。
+#   结构异常   —— 报文自身确实不符合 SIP 语法，但仍需人工核对原文，
+#                 只能作疑似，不能作已确认。
+# 未识别的错误一律按解析器局限处理：宁可漏报，不可把工具局限说成协议故障。
+_PARSE_STRUCTURE_PREFIXES = ('状态行格式异常',)
+
+
+def _parse_error_kind(error) -> str:
+    """错误种类标识：去掉具体内容，只保留可聚合的部分。"""
+    text = str(error or '').strip()
+    return text.split('：', 1)[0].strip() if text else text
+
+
+def _parse_error_bucket(kind: str) -> str:
+    """'limitation'（解析器局限）或 'structure'（结构异常）。"""
+    for prefix in _PARSE_STRUCTURE_PREFIXES:
+        if kind.startswith(prefix):
+            return 'structure'
+    return 'limitation'
+
+
+def _collect_parse_errors(groups: dict, msg: dict, errors, session_id) -> None:
+    """把同一会话、同一错误组合的解析错误聚合成一条诊断。
+
+    同一种解析错误命中几十条报文时，只报一条（带条数与前几个报文号），
+    避免一条抓包问题刷出几十条一模一样的诊断。
+    """
+    buckets = {'limitation': [], 'structure': []}
+    for error in errors:
+        kind = _parse_error_kind(error)
+        buckets[_parse_error_bucket(kind)].append((kind, error))
+    for bucket, items in buckets.items():
+        if not items:
+            continue
+        kinds = tuple(sorted({kind for kind, _ in items}))
+        entry = groups.get((bucket, session_id, kinds))
+        if entry is None:
+            entry = {'count': 0, 'packets': [], 'samples': [],
+                     'timestamp': msg.get('timestamp')}
+            groups[(bucket, session_id, kinds)] = entry
+        entry['count'] += 1
+        packet = msg.get('packet_number')
+        if packet is not None and len(entry['packets']) < 5:
+            entry['packets'].append(packet)
+        for _, error in items:
+            text = str(error)
+            if text not in entry['samples'] and len(entry['samples']) < 3:
+                entry['samples'].append(text)
+        if entry['timestamp'] is None:
+            entry['timestamp'] = msg.get('timestamp')
+
+
+def _parse_diagnostics(groups: dict) -> list:
+    """把聚合后的解析错误转成诊断。"""
+    out = []
+    for key in sorted(groups, key=lambda k: (k[0], str(k[1]), k[2])):
+        bucket, session_id, kinds = key
+        entry = groups[key]
+        count = entry['count']
+        kind_text = '、'.join(kinds)
+        if bucket == 'limitation':
+            out.append(Diagnostic(
+                rule_id='SIP-006', severity=INFO, evidence_level=INSUFFICIENT,
+                title='SIP 报文未被解析器完整识别',
+                description=('解析器未能识别 %d 条 SIP 报文的起始行或关键头域（%s），'
+                             '可能为抓包截断或格式差异，'
+                             '不能据此判定对端发送了非法报文。'
+                             % (count, kind_text)),
+                session_id=session_id, timestamp=entry['timestamp'],
+                related_packet_ids=list(entry['packets']),
+                evidence={'errors': list(entry['samples']),
+                          'error_kinds': list(kinds), 'count': count,
+                          'packets': list(entry['packets']),
+                          'parse_limitation': True},
+                possible_causes=['抓包截断或只抓到报文片段',
+                                 '报文格式与本解析器支持的 SIP 变体不同'],
+                recommendations=['打开关联报文核对原文是否为完整 SIP 报文',
+                                 '补抓完整会话后重新分析'],
+            ))
+        else:
+            out.append(Diagnostic(
+                rule_id='SIP-006', severity=WARNING, evidence_level=SUSPECTED,
+                title='SIP 报文结构异常',
+                description=('解析器在 %d 条报文上记录了结构异常（%s），'
+                             '需打开关联报文核对原文；'
+                             '尚不能确认对端发送了非法报文。'
+                             % (count, kind_text)),
+                session_id=session_id, timestamp=entry['timestamp'],
+                related_packet_ids=list(entry['packets']),
+                evidence={'errors': list(entry['samples']),
+                          'error_kinds': list(kinds), 'count': count,
+                          'packets': list(entry['packets'])},
+                possible_causes=['对端发送了不符合 SIP 语法的报文',
+                                 '抓包内容不完整导致字段缺失'],
+                recommendations=['打开关联报文核对原文',
+                                 '核对对端 SIP 栈的报文生成逻辑'],
+            ))
+    return out
+
+
+# SDP-002 的证据字段：精确关联与弱关联共用同一套字段，
+# 这样根因推理（root_cause）读证据的方式保持不变。
+_SDP002_EVIDENCE_KEYS = ('transport', 'ports', 'addresses',
+                         'negotiated_address', 'negotiated_transport',
+                         'negotiated_port')
+
+
+def _negotiation_comparison(session: dict, stream: dict) -> dict:
+    """比较 SDP 协商值与实际捕获到的媒体端点。
+
+    comparable 表示两侧信息齐全、可以做比较：协商地址缺失或为 0.0.0.0
+    （未指定）时不算 —— 那属于协商缺失，由其它规则负责。
+    """
+    expected = session.get('negotiated_transport')
+    port = session.get('negotiated_port')
+    ports = [stream.get('source_port'), stream.get('destination_port')]
+    address = session.get('negotiated_ip')
+    endpoints = [stream.get('source_ip'), stream.get('destination_ip')]
+    try:
+        ip = ip_address(address)
+        address_differs = (not ip.is_unspecified and all(endpoints)
+                           and ip not in [ip_address(v) for v in endpoints])
+    except ValueError:
+        ip = None
+        address_differs = False
+    return {
+        'transport': stream.get('transport'),
+        'ports': ports,
+        'addresses': endpoints,
+        'negotiated_address': address,
+        'negotiated_transport': expected,
+        'negotiated_port': port,
+        'mismatch': bool(expected and stream.get('transport')
+                         and expected != stream['transport']),
+        'address_differs': address_differs,
+        'port_mismatch': bool(port and not (port == 9 and expected == 'TCP')
+                              and all(p is not None for p in ports)
+                              and port not in ports),
+        'comparable': bool(ip is not None and not ip.is_unspecified
+                           and all(endpoints)),
+    }
+
+
+def _packet_ids(messages, limit: int = 5) -> list:
+    """取前若干个报文号，去重并保序。"""
+    out = []
+    for msg in messages:
+        packet = msg.get('packet_number')
+        if packet is None or packet in out:
+            continue
+        out.append(packet)
+        if len(out) >= limit:
+            break
+    return out
+
+
 def _observations(sessions, streams, messages, capture_end):
     owners = defaultdict(set)
     for session in sessions:
         for call in session.get('call_ids') or []:
             owners[call].add(session.get('id'))
     requests, responses = defaultdict(list), defaultdict(list)
+    dup_groups = defaultdict(list)
+    parse_groups = {}
     for msg in messages:
         call = msg.get('call_id')
         matches = owners.get(call, set())
         common = dict(session_id=next(iter(matches)) if len(matches) == 1 else None,
                       timestamp=msg.get('timestamp'), related_packet_ids=[msg['packet_number']] if msg.get('packet_number') else [])
         if msg.get('parse_errors'):
-            yield Diagnostic(rule_id='SIP-006', severity='warning', evidence_level='confirmed',
-                             title='SIP 报文解析异常',
-                             description='解析器记录了 SIP 首行或头字段错误，可打开关联报文核查原文。', evidence={'errors':msg['parse_errors']}, **common)
+            _collect_parse_errors(parse_groups, msg, msg['parse_errors'],
+                                  common['session_id'])
         if msg.get('sdp_errors'):
             yield Diagnostic(rule_id='SDP-004', severity='warning', evidence_level='confirmed',
                              title='SDP 描述无法完整解析',
@@ -1032,6 +1460,49 @@ def _observations(sessions, streams, messages, capture_end):
         key = (call, msg.get('cseq_number'), method, msg.get('via_branch'))
         if all(v is not None and v != '' for v in key):
             (requests if msg.get('is_request') else responses)[key].append(msg)
+        # 重复请求分组：同一方向 + 同一方法 + 同一会话/Call-ID。
+        # 事务标识（Via 分支 / Call-ID）相同的副本属于重传，
+        # 标识不同的副本说明请求被重新发起过。
+        if msg.get('is_request') and method and method.upper() != 'ACK':
+            endpoints = (msg.get('source_ip'), msg.get('source_port'),
+                         msg.get('destination_ip'), msg.get('destination_port'))
+            if None not in endpoints and all((endpoints[0], endpoints[2])):
+                dup_groups[(method.upper(), endpoints,
+                            common['session_id'])].append(msg)
+
+    for diagnostic in _parse_diagnostics(parse_groups):
+        yield diagnostic
+
+    for dkey in sorted(dup_groups, key=lambda k: (k[0], str(k[1]), str(k[2]))):
+        method, endpoints, session_id = dkey
+        copies = dup_groups[dkey]
+        # 同一 Call-ID 内出现不同 Via 分支，或同一会话内出现不同 Call-ID：
+        # 都不是同一事务的重传，而是请求被重新发起。
+        by_call = defaultdict(set)
+        for msg in copies:
+            by_call[msg.get('call_id')].add(msg.get('via_branch'))
+        same_call_new_branch = any(len(branches) > 1 for branches in by_call.values())
+        same_session_new_call = (session_id is not None
+                                  and len(by_call) > 1)
+        if len(copies) < 2 or not (same_call_new_branch or same_session_new_call):
+            continue
+        yield Diagnostic(
+            rule_id='SIP-004', severity=WARNING, evidence_level=SUSPECTED,
+            title='同一通道出现重复 SIP 请求（事务标识不同）',
+            description=('同一方向、同一 %s 请求出现 %d 份副本，但 Via 分支或 Call-ID 不同：'
+                         '这不是同一事务的重传，而是请求被重新发起，'
+                         '可能造成对端重复建立会话。'
+                         '若为同一会话内的合法再邀请，CSeq 会不同，可据此排除。'
+                         % (method, len(copies))),
+            session_id=session_id, timestamp=copies[0].get('timestamp'),
+            related_packet_ids=_packet_ids(copies),
+            evidence={'kind': 'duplicate', 'method': method,
+                      'observations': len(copies), 'endpoints': list(endpoints),
+                      'via_branches': sorted({b for b in by_call.values() for b in b if b}),
+                      'call_ids': sorted({c for c in by_call if c}),
+                      'cseq_numbers': sorted({m.get('cseq_number') for m in copies
+                                              if m.get('cseq_number') is not None})},
+        )
 
     for key in dict.fromkeys((*requests, *responses)):
         req, resp = requests.get(key, []), responses.get(key, [])
@@ -1060,44 +1531,60 @@ def _observations(sessions, streams, messages, capture_end):
                     directions[endpoints].append(msg)
             for endpoints, copies in directions.items():
                 if len(copies) >= 4:
+                    # 同一事务键（Call-ID/CSeq/方法/Via 分支完全相同）出现多份副本
+                    # = 同一事务的重传。Via 分支相同正是重传的特征
+                    # （0.5s/1s/2s/4s 重传定时器），属正常协议行为，不是协议故障，
+                    # 因此只作观察（INFO），不能进入结论层当问题报。
+                    stamps = [m.get('timestamp') for m in copies
+                              if m.get('timestamp') is not None]
+                    intervals = [round(b - a, 3) for a, b in zip(stamps, stamps[1:])]
                     yield Diagnostic(
-                        rule_id='SIP-004', severity=WARNING, evidence_level=SUSPECTED,
-                        title='同一 SIP 事务请求出现至少四次',
-                        description='同一方向重复观察到事务键相同的请求，可对照帧号核查重传或重复采集。',
+                        rule_id='SIP-004', severity=INFO, evidence_level=SUSPECTED,
+                        title='同一 SIP 事务出现 %d 次重传（正常重传机制）' % len(copies),
+                        description=('同一方向观察到 %d 份事务键完全相同的请求副本'
+                                     '（Call-ID/CSeq/方法/Via 分支均一致）。'
+                                     'Via 分支相同说明这是同一事务的重传'
+                                     '（0.5s/1s/2s/4s 重传定时器），'
+                                     '属正常协议行为，不作为异常；'
+                                     '如怀疑重复发起请对照重传间隔与报文原文。'
+                                     % len(copies)),
                         session_id=common['session_id'], timestamp=copies[0].get('timestamp'),
-                        related_packet_ids=[m['packet_number'] for m in copies[:5] if m.get('packet_number')],
-                        evidence={**evidence, 'observations': len(copies), 'endpoints': list(endpoints)},
+                        related_packet_ids=_packet_ids(copies),
+                        evidence={**evidence, 'kind': 'retransmission',
+                                  'observations': len(copies), 'endpoints': list(endpoints),
+                                  'intervals_s': intervals,
+                                  'observation_only': True},
                     )
 
     by_id = {s.get('id'): s for s in sessions}
-    for session in sessions:
-        if session.get('end_reason') == 'abnormal':
-            yield Diagnostic(rule_id='SIP-007', severity='warning', evidence_level='suspected',
-                             title='会话结束事务未正常完成',
-                             description='本次抓包观察到 BYE，未观察到对应的成功结束响应。', session_id=session.get('id'),
-                             timestamp=session.get('end_time'), evidence={'end_reason':'abnormal', 'call_ids':session.get('call_ids')})
     for st in streams:
         common = dict(session_id=st.get('session_id'), stream_id=st.get('id'))
         session = by_id.get(st.get('session_id')) or {}
+        comparison = _negotiation_comparison(session, st)
+        differs = (comparison['mismatch'] or comparison['address_differs']
+                   or comparison['port_mismatch'])
         if st.get('link_mode') == 'exact':
-            expected = session.get('negotiated_transport')
-            port = session.get('negotiated_port')
-            ports = [st.get('source_port'), st.get('destination_port')]
-            mismatch = expected and st.get('transport') and expected != st['transport']
-            address = session.get('negotiated_ip')
-            endpoints = [st.get('source_ip'), st.get('destination_ip')]
-            try:
-                ip = ip_address(address)
-                address_differs = not ip.is_unspecified and all(endpoints) and ip not in [ip_address(v) for v in endpoints]
-            except ValueError:
-                address_differs = False
-            if mismatch or address_differs or (port and not (port == 9 and expected == 'TCP') and all(p is not None for p in ports) and port not in ports):
+            if differs:
                 yield Diagnostic(rule_id='SDP-002', severity='warning', evidence_level='suspected',
                                  title='已关联媒体流的端点或传输方式与协商值不同',
                              description='SSRC 已精确关联。可对照协商值与捕获的源、目的端点核查差异。',
-                                 evidence={'transport':st.get('transport'), 'ports':ports, 'addresses':endpoints,
-                                           'negotiated_address':address,
-                                           'negotiated_transport':expected, 'negotiated_port':port}, **common)
+                             evidence={k: comparison[k] for k in _SDP002_EVIDENCE_KEYS}, **common)
+        elif comparison['comparable'] and differs:
+            # 协商值与实际端点对不上，往往正是"关联不上"的原因本身：
+            # 只在精确关联分支里比较，就永远看不到这类场景。
+            # 弱关联只是"附近恰好有这条流"，证据强度有限：只作疑似，
+            # 且必须在描述里说明关联方式是弱的。
+            # 协商地址未指定（0.0.0.0）或缺失、实际端点缺失时不报 ——
+            # 那属于协商缺失/抓包范围，由其它规则负责。
+            yield Diagnostic(rule_id='SDP-002', severity='warning', evidence_level='suspected',
+                             title='弱关联媒体流的端点与协商值不一致',
+                             description=('该媒体流仅与本会话弱关联（link_mode=%s），'
+                                          '其端点与 SDP 协商值不同。'
+                                          '关联关系本身不牢靠，差异可能来自关联错误，'
+                                          '也可能就是真实的协商不一致，需人工核对。'
+                                          % (st.get('link_mode') or 'weak')),
+                             evidence={**{k: comparison[k] for k in _SDP002_EVIDENCE_KEYS},
+                                       'link_mode': st.get('link_mode')}, **common)
         # Ignore partial edge buckets. Require a sustained change across complete adjacent buckets.
         samples = (st.get('bitrate_samples') or [])[1:-1]
         for index in range(3, len(samples)-2):

@@ -13,13 +13,26 @@ from __future__ import annotations
 
 from enum import Enum
 
+from . import rule_meta
+
 CONFIRMED = 'confirmed'
 SUSPECTED = 'suspected'
 INSUFFICIENT = 'insufficient'
 
-_NEGOTIATION_RULES = frozenset({'SDP-002', 'SDP-003'})
-_QUALITY_RULES = frozenset({'MED-002', 'MED-003', 'MED-009'})
-_CODEC_RULES = frozenset({'MED-008'})
+# 规则与失败环节的对应关系来自 rule_meta（单一事实来源）。
+# 这里按「根因环节」取该环节涉及的全部规则族，而不是手工维护族清单：
+# 手工清单会漏掉新规则的族，导致已确认的结论进不了根因链
+# （曾经就出现 MED-004/005/006/007 永远无法定位到媒体质量环节）。
+def _families_for_root(root_stage: str) -> frozenset:
+    families = set()
+    for rule_id in rule_meta.rules_for_root(root_stage):
+        families.add(rule_meta.family_of(rule_id))
+    return frozenset(families)
+
+
+_NEGOTIATION_RULES = frozenset(rule_meta.rules_for_root('negotiation'))
+_QUALITY_FAMILIES = _families_for_root('media_quality')
+_CODEC_FAMILIES = _families_for_root('codec')
 
 _LABELS = {
     'signaling': '信令事务未完成',
@@ -67,6 +80,17 @@ def _confirmed(d) -> bool:
 
 def _is_problem(d) -> bool:
     return _text(_field(d, 'severity')) in ('critical', 'warning')
+
+
+def _is_parser_limitation(d) -> bool:
+    """解析器局限（抓包截断/格式差异）不能作为已确认根因。
+
+    SIP-006 的解析错误里，"解析器没能识别"只说明工具没看懂这段报文，
+    不等于对端发了非法报文。诊断里用 parse_limitation 标记这一类，
+    根因推理时一律排除。
+    """
+    ev = _evidence(d)
+    return bool(ev.get('parse_limitation'))
 
 
 def _sorted(diagnostics) -> list:
@@ -217,11 +241,15 @@ def build_root_cause(diagnostics, sessions, streams, stats, limits) -> dict:
             '核对抓包点、过滤条件和时间窗，在信令与媒体路径上补抓')
 
     # 2. 信令：需要失败会话 + 已确认的 SIP 失败诊断。
+    #    只认真正指向"信令事务失败"的诊断：解析器局限（工具没看懂报文）
+    #    以及 info/insufficient 的观察项都不能当信令根因。
     for session in session_list:
         if _text(_field(session, 'signal_status')) == 'success':
             continue
         for d in diags:
-            if not _rule(d).startswith('SIP-') or not _confirmed(d) or not _matches(d, session):
+            if (not _rule(d).startswith('SIP-') or not _confirmed(d)
+                    or not _matches(d, session) or _is_parser_limitation(d)
+                    or not _is_problem(d)):
                 continue
             steps = [_signal_step(session), _sdp_step(session),
                      _title(d, 'SIP 失败响应')]
@@ -241,8 +269,13 @@ def build_root_cause(diagnostics, sessions, streams, stats, limits) -> dict:
                                      for d in diags)]
     if no_media_sessions:
         for session in no_media_sessions:
-            mismatches = [d for d in diags if _rule(d) in _NEGOTIATION_RULES
-                          and _confirmed(d) and _matches(d, session)]
+            # 只认真正指向「协商」环节的规则：族名会跨阶段重名
+            # （SIP-006 与 SDP-004 同属 malformed），按族名挑会把信令解析
+            # 问题误当成协商不一致。解析器局限一律排除。
+            mismatches = [d for d in diags
+                          if _rule(d) in _NEGOTIATION_RULES
+                          and _confirmed(d) and _matches(d, session)
+                          and not _is_parser_limitation(d)]
             if not mismatches:
                 continue
             steps = [_signal_step(session), _sdp_step(session)]
@@ -253,6 +286,24 @@ def build_root_cause(diagnostics, sessions, streams, stats, limits) -> dict:
                 [_rule(d) for d in mismatches],
                 '核对协商地址/SSRC 与实际媒体端点，确认播放器匹配字段')
 
+    # SDP-005 已确认时，即使媒体状态是"已收到"也指向协商环节：
+    # 典型场景是 RTP 确实收到了，但 SSRC 与协商值不同，接收端按协商值
+    # 过滤时仍然认不出这条流。只针对这条规则，不放宽其他协商类判断。
+    ssrc_mismatch = [d for d in diags
+                     if _rule(d) == 'SDP-005' and _confirmed(d)]
+    if ssrc_mismatch:
+        session = session_list[0] if session_list else None
+        steps = []
+        if session is not None:
+            steps.extend([_signal_step(session), _sdp_step(session)])
+        for d in ssrc_mismatch[:2]:
+            steps.extend(_mismatch_steps(d))
+        return _result(
+            'negotiation', CONFIRMED, steps,
+            [_rule(d) for d in ssrc_mismatch],
+            '核对协商地址/SSRC 与实际媒体端点，确认播放器匹配字段')
+
+    if no_media_sessions:
         session = no_media_sessions[0]
         steps = [_signal_step(session), _sdp_step(session),
                  '抓包点未捕获匹配 RTP']
@@ -265,7 +316,8 @@ def build_root_cause(diagnostics, sessions, streams, stats, limits) -> dict:
     # 4. 媒体质量：只采用已确认的丢包/抖动诊断。
     if stream_list:
         quality = [d for d in diags
-                   if _rule(d) in _QUALITY_RULES and _confirmed(d)]
+                   if rule_meta.family_of(_rule(d)) in _QUALITY_FAMILIES
+                   and _confirmed(d)]
         if quality:
             by_id = {_text(_field(s, 'id')): s for s in stream_list}
             primary = by_id.get(_text(_field(quality[0], 'stream_id')))
@@ -279,7 +331,8 @@ def build_root_cause(diagnostics, sessions, streams, stats, limits) -> dict:
                 '按诊断证据定位丢包/抖动位置，必要时在接收端补抓包')
 
         # 5. 编码：重建失败只说明"抓到的码流不可用"，工具环境也可能有影响。
-        codec_diags = [d for d in diags if _rule(d) in _CODEC_RULES]
+        codec_diags = [d for d in diags
+                        if rule_meta.family_of(_rule(d)) in _CODEC_FAMILIES]
         bad_streams = [s for s in stream_list if _rebuild_failed(s)]
         if codec_diags or bad_streams:
             stream = bad_streams[0] if bad_streams else stream_list[0]
