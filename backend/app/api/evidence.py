@@ -32,7 +32,8 @@ def tshark(args):
     except capture.CaptureError as e:
         raise HTTPException(503, str(e)) from e
     if result.returncode:
-        raise HTTPException(422, 'TShark 未能读取抓包')
+        # P1-8：业务错误用 400，422 只留给参数校验。
+        raise HTTPException(400, 'TShark 未能读取抓包')
     return result.stdout
 
 
@@ -60,14 +61,24 @@ def rtcp(task_id: int, db: Session = Depends(get_db)):
     output = tshark(['-n', '-2', '-r', source(db, task_id), '-Y', 'rtcp.ssrc.fraction',
                      '-T', 'fields', *(x for f in fields for x in ('-e', f))])
     reports = []
+    skipped = 0
     for line in output.splitlines():
-        frame, identifiers, fractions, losses, jitters, delay = line.split('\t')
-        for identifier, fraction, lost, jitter in zip(identifiers.split(','),
-                                                      fractions.split(','),
-                                                      losses.split(','), jitters.split(',')):
-            reports.append(dict(frame=int(frame), ssrc=identifier, loss=round(int(fraction)*100/256, 2),
-                                lost=lost, jitter=jitter, delay=delay or None))
-    return reports
+        # P1-5：tshark 异常行（如字段缺失）逐行兜底，跳过并计数，
+        # 不让个别脏数据把整个 RTCP 面板打成 500。
+        try:
+            frame, identifiers, fractions, losses, jitters, delay = line.split('\t')
+        except ValueError:
+            skipped += 1
+            continue
+        try:
+            for identifier, fraction, lost, jitter in zip(identifiers.split(','),
+                                                          fractions.split(','),
+                                                          losses.split(','), jitters.split(',')):
+                reports.append(dict(frame=int(frame), ssrc=identifier, loss=round(int(fraction)*100/256, 2),
+                                    lost=lost, jitter=jitter, delay=delay or None))
+        except (ValueError, ZeroDivisionError):
+            skipped += 1
+    return {'reports': reports, 'skipped': skipped}
 
 
 @router.get('/streams/{stream_id}/capture')

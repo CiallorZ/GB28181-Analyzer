@@ -22,8 +22,10 @@ const router = useRouter()
 const items = computed(() => {
   if (props.crumbs.length) {
     const taskId = router.currentRoute.value.query.task
-    if (taskId && props.crumbs.length === 2) {
-      return [props.crumbs[0], { label: '任务 #' + taskId, to: '/tasks/' + taskId }, props.crumbs[1]]
+    // 只要链接带 ?task 就注入“任务 #id”，不限面包屑段数；非法 id 由路由
+    // 守卫先行拦截，这里再防一次，避免渲染出“任务 #abc”。
+    if (taskId && /^\d+$/.test(String(taskId)) && props.crumbs.length >= 2) {
+      return [props.crumbs[0], { label: '任务 #' + taskId, to: '/tasks/' + taskId }, ...props.crumbs.slice(1)]
     }
     return props.crumbs
   }
@@ -61,15 +63,15 @@ const items = computed(() => {
 
 <style scoped>
 .pnav {
-  display: flex; align-items: center; gap: 14px;
-  padding: 8px 0 18px;
-  margin-bottom: 14px;
+  display: flex; align-items: center; gap: var(--space-4);
+  padding: var(--space-2) 0 var(--space-5);
+  margin-bottom: var(--space-4);
   border-bottom: 1px solid var(--line);
   flex-wrap: wrap;
 }
 .crumbs {
   display: flex; align-items: center; gap: 6px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 .crumb {
   color: var(--text-3);
@@ -80,21 +82,18 @@ a.crumb:hover { color: var(--text); text-decoration: none; }
 .sep { color: var(--text-4); font-size: 10px; }
 
 .heading { min-width: 0; flex: 1 1 250px; }
-.pnav-title { margin-top: 5px; }
+.pnav-title { margin-top: var(--space-2); padding-inline-start: var(--space-3); border-inline-start: 3px solid var(--brand); }
 .pnav-title .t {
-  font-family:var(--font-heading);
-  font-size:clamp(20px,2.05vw,27px); font-weight:720;
-  letter-spacing:-.025em; line-height:1.2;
+  font-family: var(--font-heading);
+  font-size: var(--fs-display); font-weight: 700;
+  letter-spacing: -.025em; line-height: 1.2;
 }
 .pnav-title .s {
-  font-size: 12px; color: var(--text-3);
-  margin-top: 3px;
+  font-size: var(--fs-sm); color: var(--text-3);
+  margin-top: 5px;
 }
 .acts:empty { display: none; }
 .acts { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 @media (max-width: 720px) { .acts { flex-basis: 100%; } .pnav { align-items: flex-start; } }
-.crumbs :deep(.back-button) { width:23px; height:23px; min-height:23px; background:transparent; border:0; color:var(--text-3); }
-.pnav-title { margin-top:8px; padding-inline-start:12px; border-inline-start:3px solid var(--brand); }
-.pnav .pnav-title .t { font-size:clamp(22px,2vw,29px); line-height:1.18; font-weight:700; }
-.pnav-title .s { margin-top:5px; }
+.crumbs :deep(.back-button) { width: 28px; height: 28px; min-height: 28px; background: transparent; border: 0; color: var(--text-3); }
 </style>

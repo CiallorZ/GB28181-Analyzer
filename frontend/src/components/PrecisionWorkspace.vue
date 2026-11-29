@@ -59,14 +59,12 @@ const names = {
 }
 const sum = computed(() => p.overview.summary || {})
 // 后端新增的 summary.verdict 是附加字段；旧任务没有时全部回退到原有结论逻辑。
+// F1 收敛：这里只留一行结论条（状态 + 标题 + 置信度 + 跳洞察页），
+// 完整 verdict 卡片只在洞察页渲染，不再重复铺开。
 const verdict = computed(() => {
   const v = sum.value.verdict
   if (!v || typeof v !== 'object' || !v.status || !v.headline) return null
-  return {
-    ...v,
-    actions: Array.isArray(v.actions) ? v.actions.filter(Boolean).slice(0, 3) : [],
-    lead_rule_ids: Array.isArray(v.lead_rule_ids) ? v.lead_rule_ids : []
-  }
+  return v
 })
 const VD_STATUS = {
   blocked: { label: '存在阻断问题', icon: 'warning' },
@@ -78,7 +76,6 @@ const VD_CONFIDENCE = { confirmed: '已确认', suspected: '疑似', insufficien
 const verdictStatusKey = computed(() => verdict.value && VD_STATUS[verdict.value.status] ? verdict.value.status : 'observation')
 const verdictStatus = computed(() => VD_STATUS[verdictStatusKey.value])
 const verdictConfidence = computed(() => VD_CONFIDENCE[verdict.value?.confidence] || '')
-const verdictActions = computed(() => (verdict.value?.actions || []).slice(0, 3))
 const counts = computed(() => sum.value.diagnostics)
 const diagnosticTotal = computed(() =>
   Object.values(counts.value || {}).reduce((total, count) => total + (count || 0), 0))
@@ -236,20 +233,6 @@ async function closeEvidence() {
   await nextTick()
   if (evidenceTrigger?.isConnected) evidenceTrigger.focus()
 }
-// 从结论卡片跳到依据：优先展开首个主规则的事件证据，否则滚动到诊断事件面板。
-async function showVerdictEvidence() {
-  const leadId = verdict.value?.lead_rule_ids?.[0]
-  const lead = leadId && p.events.find(d => d.rule_id === leadId)
-  if (lead) {
-    await evidenceOf(lead, document.activeElement)
-    return
-  }
-  const target = document.getElementById('station-events')
-  target?.scrollIntoView({
-    block: 'start',
-    behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'
-  })
-}
 watch(filtered, (items) => {
   if (event.value && !items.some((d) => d.id === event.value.id)) event.value = null
 })
@@ -274,25 +257,17 @@ watch(filtered, (items) => {
             <h2>分析总览</h2>
             <button @click="$emit('expand')">{{ expanded ? '收起完整明细' : '完整分析明细' }}</button>
           </header>
-          <!-- 后端给出结构化结论时，一眼看到状态 / 结论 / 下一步；旧任务沿用原结论块 -->
-          <section v-if="verdict" class="vd-card" :class="'vd-' + verdictStatusKey" aria-labelledby="verdict-title">
-            <div class="vd-card-main">
-              <span class="vd-status" :class="'vd-' + verdictStatusKey" role="status"
-                :aria-label="`结论状态：${verdictStatus.label}`">
-                <AppIcon :name="verdictStatus.icon" />{{ verdictStatus.label }}
-              </span>
-              <h3 id="verdict-title" class="vd-headline">{{ verdict.headline }}</h3>
-              <p v-if="verdictConfidence" class="vd-meta">置信度 · {{ verdictConfidence }}</p>
-              <ol v-if="verdictActions.length" class="vd-actions">
-                <li v-for="(action, i) in verdictActions" :key="i" :data-n="i + 1">{{ action }}</li>
-              </ol>
-            </div>
-            <div class="vd-card-side">
-              <button type="button" class="vd-evidence" @click="showVerdictEvidence">查看依据 ↗</button>
-              <button type="button" class="finding-ai" data-cue="confirm" @click="store.openAiPanel()">
-                <img src="/brand/deepseek.svg" alt="" />DeepSeek 会诊
-              </button>
-            </div>
+          <!-- F1：只留一行结论条；完整结论在洞察页（查看完整结论 →）。 -->
+          <section v-if="verdict" class="vd-strip" :class="'vd-' + verdictStatusKey" aria-labelledby="verdict-strip-title">
+            <span class="vd-status" :class="'vd-' + verdictStatusKey" role="status"
+              :aria-label="`结论状态：${verdictStatus.label}`">
+              <AppIcon :name="verdictStatus.icon" />{{ verdictStatus.label }}
+            </span>
+            <strong id="verdict-strip-title" class="vd-headline">{{ verdict.headline }}</strong>
+            <span v-if="verdictConfidence" class="vd-strip-confidence">置信度 · {{ verdictConfidence }}</span>
+            <router-link class="vd-insight-link" :to="{ name: 'insight', query: { task: task.id } }">
+              查看完整结论 <AppIcon name="forward" />
+            </router-link>
           </section>
           <section v-else class="finding" :class="headlineSeverity" aria-labelledby="finding-title">
             <AppIcon :name="headlineIcon" />
@@ -308,7 +283,7 @@ watch(filtered, (items) => {
             </div>
             <div class="finding-actions">
               <button v-if="first" @click="evidenceOf(first, $event.currentTarget)">查看证据 ›</button>
-              <router-link v-else-if="diagnosticTotal" to="/diagnostics">查看全部诊断 ›</router-link>
+              <router-link v-else-if="diagnosticTotal" :to="{ name: 'diagnostics', query: { task: store.currentTaskId } }">查看全部诊断 ›</router-link>
               <button type="button" class="finding-ai" data-cue="confirm" @click="store.openAiPanel()">
                 <img src="/brand/deepseek.svg" alt="" />DeepSeek 会诊
               </button>
@@ -340,7 +315,7 @@ watch(filtered, (items) => {
             ><select v-model="method" aria-label="消息过滤">
               <option value="">全部消息</option>
               <option v-for="m in new Set(sip.map(kind))" :key="m">{{ m }}</option></select
-            ><router-link :to="sessionId ? '/sessions/' + sessionId : '/sip'">详情 ↗</router-link>
+            ><router-link :to="sessionId ? { name: 'session-detail', params: { id: sessionId }, query: { task: store.currentTaskId } } : { name: 'sip', query: { task: store.currentTaskId } }">详情 ↗</router-link>
           </header>
           <div v-if="busy || sipError" class="vacant">{{ sipError || '正在读取信令…' }}</div>
           <SipLadder v-else-if="messages.length" :messages="messages" :context-messages="sip" @select="selected = $event" />
@@ -371,7 +346,7 @@ watch(filtered, (items) => {
               <option v-for="s in streams" :value="s.id" :key="s.id">
                 #{{ s.id }} · {{ s.ssrc ?? '未知 SSRC' }}
               </option></select
-            ><router-link to="/media">详情 ↗</router-link>
+            ><router-link :to="{ name: 'media', query: { task: store.currentTaskId } }">详情 ↗</router-link>
           </header>
           <MetricScope
             :metrics="chartMetrics"
@@ -440,7 +415,7 @@ watch(filtered, (items) => {
               <option v-for="k in ['confirmed', 'suspected', 'insufficient']" :key="k" :value="k">
                 {{ names[k] }}
               </option></select
-            ><router-link to="/diagnostics">全部 ↗</router-link>
+            ><router-link :to="{ name: 'diagnostics', query: { task: store.currentTaskId } }">全部 ↗</router-link>
           </header>
           <div v-if="event" ref="evidencePanel" v-panel-change="event.id" class="inspect" role="region" aria-label="诊断证据" tabindex="-1" @keydown.esc.stop="closeEvidence">
             <button @click="closeEvidence">关闭证据</button><b>{{ event.rule_id }} · {{ event.title }}</b
@@ -448,7 +423,7 @@ watch(filtered, (items) => {
             <pre>{{ JSON.stringify(event.evidence, null, 2) }}</pre>
             <span v-for="c in event.possible_causes" :key="c">待验证 · {{ c }}</span
             ><span v-for="c in event.recommendations" :key="c">{{ c }}</span
-            ><router-link v-if="event.session_id" :to="'/sessions/' + event.session_id"
+            ><router-link v-if="event.session_id" :to="{ name: 'session-detail', params: { id: event.session_id }, query: { task: store.currentTaskId } }"
               >会话 #{{ event.session_id }}</router-link
             ><span v-if="event.stream_id">流 #{{ event.stream_id }}</span
             ><router-link v-for="n in event.related_packet_ids" :key="n" :to="pkt(n)"
@@ -488,7 +463,7 @@ watch(filtered, (items) => {
         <section class="instrument wide analyzer-packets">
           <header>
             <h2>原始报文</h2>
-            <router-link to="/packets">完整查看器 ↗</router-link>
+            <router-link :to="{ name: 'packets', query: { task: store.currentTaskId } }">完整查看器 ↗</router-link>
           </header>
           <PacketsView embedded :seed="packets" :seed-total="packetTotal" :range="interval" />
         </section>

@@ -23,6 +23,7 @@ import tempfile
 from dataclasses import dataclass
 
 from ..core import analysis_control
+from ..core.config import settings
 from ..parsers import capture
 
 MAX_SECONDS = 60          # 单条流转码时长上限
@@ -372,15 +373,18 @@ def rebuild_stream(pkts, out_dir: str, tag: str,
 # 并行重建（多流同时转码，利用多核）
 # ---------------------------------------------------------------
 def rebuild_streams_parallel(tasks: list, out_dir: str,
-                             max_workers: int = 3) -> dict:
+                             max_workers: int | None = None) -> dict:
     """并行重建多条流
 
     tasks: [(tag, pkts, duration_hint), ...]
     返回 {tag: RebuildResult}
 
     ffmpeg 单实例只用 1-2 核，多流并行能把总耗时压到接近 1/N。
-    默认 3 并发，避免 IO 与内存压力过大。
+    默认并发取 config.REBUILD_DEFAULT_WORKERS（P2-18，与 analyzer.py
+    的自动档共用同一个常量，不再各写一个数字）。
     """
+    if max_workers is None:
+        max_workers = settings.REBUILD_DEFAULT_WORKERS
     from contextvars import copy_context
     from concurrent.futures import ThreadPoolExecutor, as_completed
 

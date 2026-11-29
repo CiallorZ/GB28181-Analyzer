@@ -98,10 +98,18 @@ def create(body: ComparisonCreate, db: Session = Depends(get_db)):
 
 
 @router.get('')
-def listing(limit: int = Query(20, ge=1, le=100), offset: int = Query(0, ge=0), db: Session = Depends(get_db)):
+def listing(page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100),
+            offset: int | None = Query(None, ge=0, deprecated=True),
+            db: Session = Depends(get_db)):
+    """对比快照列表。P2-1：统一 page/page_size（page_size 上限 100，
+    与任务列表一致）。offset 为旧参数，仅作兼容保留：传了则以它为准。"""
+    eff_offset = offset if offset is not None else (page - 1) * page_size
     stmt = select(TaskComparison).options(defer(TaskComparison.result), defer(TaskComparison.fingerprint))
-    rows = db.scalars(stmt.order_by(TaskComparison.created_at.desc(), TaskComparison.id.desc()).limit(limit).offset(offset))
-    return {'total': db.scalar(select(func.count(TaskComparison.id))), 'items': [brief(r) for r in rows]}
+    rows = db.scalars(stmt.order_by(TaskComparison.created_at.desc(), TaskComparison.id.desc())
+                      .limit(page_size).offset(eff_offset))
+    return {'total': db.scalar(select(func.count(TaskComparison.id))),
+            'page': page, 'page_size': page_size,
+            'items': [brief(r) for r in rows]}
 
 
 @router.get('/{comparison_id}')

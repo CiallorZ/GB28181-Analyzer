@@ -39,9 +39,13 @@ function keydown(event) {
 </template>
 
 <style scoped>
-.pane-divider { display:grid; place-items:center; cursor:col-resize; touch-action:none; min-width:0; }
-.pane-divider.horizontal { cursor:row-resize; }
-.pane-divider::after { content:''; background:var(--line-2); width:2px; height:32px; border-radius:2px; }
-.pane-divider.horizontal::after { width:32px; height:2px; }
-.pane-divider:is(:hover,:focus-visible)::after { background:var(--brand); }
+/* Visual bar stays 2px; the hit area is widened invisibly so the
+   separator is draggable / keyboard-focusable without a fat line. */
+.pane-divider { position: relative; display: grid; place-items: center; cursor: col-resize; touch-action: none; min-width: 0; }
+.pane-divider::before { content: ''; position: absolute; inset: 0 -10px; }
+.pane-divider.horizontal { cursor: row-resize; }
+.pane-divider.horizontal::before { inset: -10px 0; }
+.pane-divider::after { content: ''; background: var(--line-2); width: 2px; height: 32px; border-radius: 2px; transition: background-color var(--dur) var(--ease); }
+.pane-divider.horizontal::after { width: 32px; height: 2px; }
+.pane-divider:is(:hover, :focus-visible)::after { background: var(--brand); }
 </style>

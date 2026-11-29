@@ -12,9 +12,11 @@ from sqlalchemy.orm import Session
 
 from ..core.db import get_db
 from ..models.entities import (
-    BusinessSession, DiagnosticEvent, MediaMetric, MediaStream, SipMessage,
+    BusinessSession, DiagnosticEvent, MediaMetric, MediaStream, MediaStatus,
+    SignalStatus, SipMessage,
 )
 from ..schemas import task as S
+from ..services.analyzer import mask_sensitive_headers
 from ..services.diagnosis import severity_order_clause
 
 router = APIRouter(tags=['sessions'])
@@ -26,8 +28,19 @@ def list_sessions(task_id: int, page: int = 1, page_size: int = 20,
                   media_status: str | None = None,
                   device_id: str | None = None,
                   db: Session = Depends(get_db)):
+    """会话列表。分页：page 从 1 起，page_size 上限 200（P2-1 各端上限
+    保持现状）。signal_status / media_status 用枚举校验，无效值返回
+    400 并提示可选值（P2-3）。"""
     page = max(1, page)
     page_size = min(200, max(1, page_size))
+    if signal_status is not None and signal_status not in {s.value for s in SignalStatus}:
+        raise HTTPException(
+            400, '无效的信令状态，可选：%s'
+            % '、'.join(s.value for s in SignalStatus))
+    if media_status is not None and media_status not in {s.value for s in MediaStatus}:
+        raise HTTPException(
+            400, '无效的媒体状态，可选：%s'
+            % '、'.join(s.value for s in MediaStatus))
 
     stmt = select(BusinessSession).where(BusinessSession.task_id == task_id)
     if signal_status:
@@ -101,7 +114,9 @@ def session_sip(session_id: int, db: Session = Depends(get_db)):
             'gb_command': m.gb_command,
             'device_id': m.device_id,
             'sdp': m.sdp,
-            'headers': m.headers,
+            # P1-6：旧库里已入库的鉴权头在输出时再打码一次（新入库的
+            # 已在 analyzer._load_sip 打码，这里是纵深防御）。
+            'headers': mask_sensitive_headers(m.headers),
             'body_preview': (m.body or '')[:400],
         })
     return {'items': items}
@@ -240,21 +255,27 @@ def _metric_series(db: Session, streams):
 
 @router.get('/sessions/{session_id}/diagnostics',
             response_model=S.DiagnosticList)
-def session_diagnostics(session_id: int, db: Session = Depends(get_db)):
-    rows = db.scalars(
-        select(DiagnosticEvent)
-        .where(DiagnosticEvent.session_id == session_id)
-        .order_by(severity_order_clause(DiagnosticEvent.severity),
-                  DiagnosticEvent.timestamp)).all()
+def session_diagnostics(session_id: int, page: int = 1, page_size: int = 50,
+                        db: Session = Depends(get_db)):
+    """会话诊断。P2-1：加分页（page 从 1 起，page_size 上限 200，
+    与任务诊断列表一致），不再全量返回。"""
+    page = max(1, page)
+    page_size = min(200, max(1, page_size))
+    stmt = (select(DiagnosticEvent)
+            .where(DiagnosticEvent.session_id == session_id)
+            .order_by(severity_order_clause(DiagnosticEvent.severity),
+                      DiagnosticEvent.timestamp))
+    total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+    rows = db.scalars(stmt.offset((page - 1) * page_size).limit(page_size)).all()
     return S.DiagnosticList(
-        total=len(rows), page=1, page_size=len(rows) or 1,
+        total=total, page=page, page_size=page_size,
         items=[S.DiagnosticOut.model_validate(r) for r in rows])
 
 # ---------------------------------------------------------------
 # 任务级媒体流（M07）
 # ---------------------------------------------------------------
 @router.get('/tasks/{task_id}/media', response_model=S.StreamList)
-def task_media(task_id: int,
+def task_media(task_id: int, page: int = 1, page_size: int = 50,
                only_rebuilt: bool = False,
                db: Session = Depends(get_db)):
     """按任务列出所有媒体流
@@ -264,12 +285,18 @@ def task_media(task_id: int,
       这些流无法关联到业务会话（session_id 为空）。
       如果前端只按会话取流，这类包就完全看不到结果。
       这里提供任务级视图，让「无信令但有媒体」的场景也能展示。
+
+    P2-1：加分页（page 从 1 起，page_size 上限 200），不再全量返回。
     """
+    page = max(1, page)
+    page_size = min(200, max(1, page_size))
     stmt = select(MediaStream).where(MediaStream.task_id == task_id)
     if only_rebuilt:
         stmt = stmt.where(MediaStream.rebuilt_path.isnot(None))
-    rows = db.scalars(stmt.order_by(MediaStream.packet_count.desc(), MediaStream.id)).all()
-    return S.StreamList(total=len(rows),
+    total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+    rows = db.scalars(stmt.order_by(MediaStream.packet_count.desc(), MediaStream.id)
+                      .offset((page - 1) * page_size).limit(page_size)).all()
+    return S.StreamList(total=total, page=page, page_size=page_size,
                         items=[S.StreamOut.model_validate(r) for r in rows])
 
 

@@ -39,8 +39,9 @@ const path = computed(() => {
 
 <style scoped>
 /* Canonical .kpi grammar comes from theme.css; only the sparkline needs local styling. */
-.kpi-label { width:100%; justify-content:space-between; }
-.kpi-label .app-icon { width:16px; height:16px; flex:none; color:var(--text-3); }
-.kpi-value { display:flex; align-items:center; justify-content:space-between; gap:8px; }
-.kpi-value svg { width:clamp(28px,4vw,72px); height:26px; color:var(--chart-primary); flex-shrink:1; min-width:0; }
+.kpi-label { width: 100%; justify-content: space-between; font-size: var(--fs-sm); }
+.kpi-label .app-icon { width: 16px; height: 16px; flex: none; color: var(--text-3); }
+.kpi-value { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); font-size: var(--fs-display); }
+.kpi-value svg { width: clamp(28px, 4vw, 72px); height: 26px; color: var(--chart-primary); flex-shrink: 1; min-width: 0; }
+.kpi-sub { font-size: var(--fs-sm); }
 </style>

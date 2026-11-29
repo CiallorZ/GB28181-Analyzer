@@ -506,11 +506,19 @@ def test_packet_range_sort_and_pagination(client, db, make_task):
 
 
 @pytest.mark.parametrize('query', [
-    {'time_from': 'NaN'}, {'time_to': 'inf'}, {'time_from': '-inf'}, {'time_from': 1, 'time_to': 0},
+    {'time_from': 'NaN'}, {'time_to': 'inf'}, {'time_from': '-inf'},
 ])
 def test_invalid_packet_interval_returns_validation_error(client, make_task, query):
     task = make_task()
     assert client.get(f'/api/v1/tasks/{task.id}/packets', params=query).status_code == 422
+
+
+def test_inverted_packet_interval_returns_400(client, make_task):
+    # P1-8：时间倒置是业务错误，由 422 改 400；NaN/inf 仍是 Pydantic
+    # FiniteFloat 校验失败，保持 422（见上一个用例）。
+    task = make_task()
+    assert client.get(f'/api/v1/tasks/{task.id}/packets',
+                      params={'time_from': 1, 'time_to': 0}).status_code == 400
 
 
 def test_zero_and_unknown_ssrc_are_distinct_and_metrics_scoped(client, db, make_task):

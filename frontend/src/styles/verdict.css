@@ -48,6 +48,8 @@
 }
 
 /* --- 工作台：优先排查区上方的紧凑条 --- */
+/* 结论条是工作台上唯一的结论呈现：一行状态 + 标题 + 跳转洞察页，
+   不再展开阶段结论与根因链（F1 收敛，完整结论只在洞察页）。 */
 .vd-strip {
   display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
   padding: 12px 18px;
@@ -55,9 +57,25 @@
   background: linear-gradient(100deg, var(--v-soft), var(--surface) 72%);
   animation: vd-in var(--dur-lg) var(--ease-out) backwards;
 }
-.vd-strip .vd-headline { font-size: 13.5px; flex: 1 1 320px; min-width: 0; }
+.vd-strip .vd-headline { font-size: var(--fs-body); flex: 1 1 320px; min-width: 0; }
+.vd-strip-confidence {
+  font-size: var(--fs-sm); color: var(--text-3); white-space: nowrap;
+}
+.vd-insight-link {
+  display: inline-flex; align-items: center; gap: 4px;
+  min-height: 28px; padding: 4px 10px;
+  font-size: var(--fs-sm); font-weight: 600; color: var(--brand-lt);
+  border: 1px solid color-mix(in srgb, var(--v-tone) 28%, transparent);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  text-decoration: none; white-space: nowrap;
+  transition: border-color var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+.vd-insight-link:hover { border-color: var(--v-tone); color: var(--text); text-decoration: none; }
+.vd-insight-link:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.vd-insight-link .app-icon { width: 13px; height: 13px; }
 .vd-strip .vd-action {
-  font-size: 12px; color: var(--brand-lt); white-space: nowrap;
+  font-size: var(--fs-sm); color: var(--brand-lt); white-space: nowrap;
   text-underline-offset: 3px;
 }
 .vd-strip .vd-action:hover { color: var(--text); }
@@ -84,10 +102,12 @@
 .vd-card .vd-headline { font-size: clamp(18px, 1.6vw, 23px); letter-spacing: -.2px; margin-top: 9px; }
 .vd-card .vd-meta { margin-top: 7px; }
 .vd-card .vd-actions { margin-top: 12px; max-width: 84ch; }
+/* 行动建议逐项递进：每项 160–220ms ease-out 淡入，依次错开 40ms。 */
 .vd-card .vd-actions li { animation: vd-item-in var(--dur-lg) var(--ease-out) backwards; }
-.vd-card .vd-actions li:nth-child(1) { animation-delay: 60ms; }
-.vd-card .vd-actions li:nth-child(2) { animation-delay: 100ms; }
-.vd-card .vd-actions li:nth-child(3) { animation-delay: 140ms; }
+.vd-card .vd-actions li:nth-child(1) { animation-delay: 40ms; }
+.vd-card .vd-actions li:nth-child(2) { animation-delay: 80ms; }
+.vd-card .vd-actions li:nth-child(3) { animation-delay: 120ms; }
+.vd-card .vd-actions li:nth-child(4) { animation-delay: 160ms; }
 .vd-card .vd-actions li::before { top: 1px; }
 .vd-card-side {
   display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
@@ -110,6 +130,39 @@
 }
 .vd-evidence:hover { border-color: var(--v-tone); color: var(--v-tone); }
 .vd-evidence:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+
+/* --- 洞察页：唯一主结论面（verdict hero） ---
+   大字阶标题 + 状态 pill + 置信度 + 编号行动建议 + 先查一行，
+   与根因链、5 阶段速览同属首屏第一视觉单元。 */
+.vd-hero {
+  margin: 0;
+  padding: var(--space-5) var(--space-6);
+  gap: var(--space-4) var(--space-6);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--panel-shadow);
+}
+.vd-hero .vd-headline {
+  font-size: var(--fs-display);
+  font-weight: 700;
+  letter-spacing: -.025em;
+  margin-top: var(--space-2);
+}
+.vd-hero .vd-meta { margin-top: var(--space-2); font-size: var(--fs-sm); }
+.vd-hero .vd-actions { margin-top: var(--space-4); max-width: 76ch; }
+.vd-hero .vd-actions li { font-size: var(--fs-body); padding-block: 2px; }
+/* 先查一行：进页面 3 秒内能读出“哪坏了、该查哪”。 */
+.vd-next {
+  display: flex; align-items: baseline; gap: 6px;
+  margin: var(--space-3) 0 0;
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--fs-body); line-height: 1.6; color: var(--text-2);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-inline-start: 3px solid var(--v-tone);
+  border-radius: var(--radius-sm);
+  overflow-wrap: anywhere;
+}
+.vd-next strong { flex: none; color: var(--text); font-weight: 650; }
 
 /* --- 诊断页：顶部横幅 --- */
 .vd-banner {

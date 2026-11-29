@@ -3,9 +3,9 @@ body { background: var(--bg); }
 .route-surface > .packets-page {
   padding-inline: clamp(12px, 2vw, 28px);
 }
-.main .page h1 { font-size: 24px; line-height: 32px; font-weight: 600; }
-.main .sec { border-radius: var(--radius); }
-.main .tbl { font-size: 13px; font-variant-numeric: tabular-nums; }
+.main .page h1 { font-size: var(--fs-display); line-height: 1.25; font-weight: 600; }
+.main .sec { border-radius: var(--radius-lg); border-color: var(--line); box-shadow: var(--panel-shadow); }
+.main .tbl { font-size: var(--fs-body); font-variant-numeric: tabular-nums; }
 .main .tbl th { background: var(--surface-2); }
 .main .tbl tbody tr:nth-child(even):not(.active):not(.selected):not(:hover) {
   background-color: var(--bg-table-stripe);
@@ -16,7 +16,7 @@ body { background: var(--bg); }
 /* Keep toolbars compact while giving primary and icon actions a stable target. */
 .btn { min-height: var(--control-height); }
 .btn.sm, .btn-mini { min-height: var(--control-height-sm); }
-.btn.xs { min-height: 24px; }
+.btn.xs { min-height: 28px; }
 .btn.lg { min-height: 40px; }
 .btn.icon { aspect-ratio: 1; }
 /* Generic focus-visible rule lives in theme.css (uses --focus-ring). */
@@ -41,11 +41,12 @@ body { background: var(--bg); }
   }
 }
 
-/* The content canvas, instrument panels and reading surfaces share one elevation scale. */
-.app .main { background:radial-gradient(ellipse 75% 350px at 95% 0,var(--canvas-glow),transparent),var(--bg); }
-.route-surface :is(.card,.sec,.instrument,.pane,.panel,.storage-card) { border-radius:var(--radius); box-shadow:var(--panel-shadow); }
+/* The content canvas, instrument panels and reading surfaces share one elevation scale.
+   Flat surfaces only: no decorative gradients. */
+.app .main { background: var(--bg); }
+.route-surface :is(.card,.sec,.instrument,.pane,.panel,.storage-card) { border: 1px solid var(--line); border-radius: var(--radius-lg); box-shadow: var(--panel-shadow); }
 .route-surface :is(.card-head,.pane-head,.sec-head,.side-head,.instrument > header) {
-  background:linear-gradient(105deg,var(--surface-2),var(--surface)); font-weight:650;
+  background: var(--surface); font-weight: 650;
 }
 .route-surface .kpi { border-radius:var(--radius); box-shadow:var(--panel-shadow); }
 .route-surface .kpi-value { font-variant-numeric:tabular-nums; letter-spacing:-.035em; }
@@ -93,11 +94,11 @@ body { background: var(--bg); }
 :root[data-material="swiss"] .ai-head {
   border: 1px solid var(--line);
   border-radius: 18px;
-  background: radial-gradient(ellipse at top right, color-mix(in srgb, var(--primary) 12%, transparent), transparent 64%), var(--card);
+  background: var(--card);
 }
 :root[data-material="swiss"] .metric-card {
   border-radius: 12px;
-  background: linear-gradient(155deg, var(--card), var(--muted));
+  background: var(--muted);
 }
 :root[data-material="swiss"] .btn { border-radius: 9px; }
 @media (prefers-reduced-motion: no-preference) {

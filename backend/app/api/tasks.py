@@ -10,6 +10,7 @@ import logging
 import os
 import re
 import uuid
+from typing import Literal
 
 from fastapi import (APIRouter, BackgroundTasks, Depends, File, HTTPException,
                      Response, UploadFile)
@@ -17,6 +18,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session, selectinload
 
 from ..core import analysis_control
+from ..core.audit import log_audit, read_audit
 from ..core.config import settings
 from ..core.db import SessionLocal, get_db
 from ..core.security import looks_like_capture
@@ -132,8 +134,15 @@ def list_tasks(page: int = 1, page_size: int = 20,
                status: str | None = None,
                keyword: str | None = None,
                db: Session = Depends(get_db)):
+    """任务列表。分页：page 从 1 起，page_size 上限 100（P2-1 各端上限
+    保持现状，见各接口 docstring）。status 须为任务状态枚举之一，
+    无效值返回 400 并提示可选值（P2-3），不再静默返回空列表。"""
     page = max(1, page)
     page_size = min(100, max(1, page_size))
+    if status is not None and status not in {s.value for s in TaskStatus}:
+        raise HTTPException(
+            400, '无效的任务状态，可选：%s'
+            % '、'.join(s.value for s in TaskStatus))
 
     stmt = select(AnalysisTask)
     if status:
@@ -226,9 +235,9 @@ def _task_detail(db: Session, t: AnalysisTask) -> S.TaskDetail:
 # 启动 / 取消 / 删除
 # ---------------------------------------------------------------
 @router.get('/{task_id}/report')
-def task_report(task_id: int, format: str = 'md',
+def task_report(task_id: int, format: Literal['md', 'json', 'csv', 'html'] = 'md',
                 db: Session = Depends(get_db)):
-    """导出分析报告：format=md（默认）或 json
+    """导出分析报告：format 可选 md / json / csv / html，默认 md。
 
     报告只读已入库的结果，不重新分析 —— 同一个任务在页面与报告里
     必须给出同一组数字。
@@ -272,7 +281,7 @@ def task_report(task_id: int, format: str = 'md',
                         media_type='text/html',
                         headers={'Content-Disposition': f'attachment; filename="report-{task_id}.html"'})
     if format != 'md':
-        raise HTTPException(400, '不支持的格式，可选 md / json')
+        raise HTTPException(400, '不支持的格式，可选 md / json / csv / html')
 
     md = report.build_markdown(task, file, sessions, streams, diagnostics)
     return Response(
@@ -412,7 +421,12 @@ def _mark_worker_failed(task_id: int, exc: Exception):
 
 @router.post('/{task_id}/cancel', response_model=S.TaskBrief)
 def cancel_task(task_id: int, db: Session = Depends(get_db)):
-    """取消指定任务并结束其正在运行的解析与重建进程。"""
+    """取消指定任务并结束其正在运行的解析与重建进程。
+
+    P2-30：状态提交在锁内完成，kill 移出锁外——kill 若阻塞不再
+    holding _run_lock，其他任务的启动/取消不会被拖住。
+    """
+    control = None
     with _run_lock:
         task = db.get(AnalysisTask, task_id)
         if not task:
@@ -425,10 +439,12 @@ def cancel_task(task_id: int, db: Session = Depends(get_db)):
             raise HTTPException(409, '任务已结束，无法取消')
         db.commit()
         control = _running.get(task_id)
-        if control:
-            control.cancel()
-        # 还没轮到执行的任务要真的从队列里撤掉，否则它稍后仍会启动。
-        runner.cancel(task_id)
+    if control:
+        control.cancel()
+    # 还没轮到执行的任务要真的从队列里撤掉，否则它稍后仍会启动。
+    # runner.cancel 自带内部锁（与 submit 串行化），不需要 _run_lock；
+    # control 已先取消，即使队列任务刚好已启动也会在检查点退出。
+    runner.cancel(task_id)
     db.refresh(task)
     return _task_brief(db, task)
 
@@ -444,6 +460,11 @@ def delete_task(task_id: int, db: Session = Depends(get_db)):
     with _run_lock:
         if task_id in _running:
             raise HTTPException(409, '任务正在分析中，请先取消再删除')
+        # N-P2-7：单任务删除写审计。删前先数好原始抓包与占用——删完之后
+        # 就无从知道“删了哪个任务、是否含原始抓包”；只在彻底删除成功后记一条。
+        existing_files = [cf for cf in task.files
+                          if cf.stored_path and os.path.isfile(cf.stored_path)]
+        freed_mb = round(retention._task_size(task) / 1024 / 1024, 2)
         # 原子登记「清理中」：和 analyze 的准入检查在同一把锁内完成，
         # analyze 要么先拿到锁（这里看到它在跑就拒绝删除），
         # 要么在准入时看到 purging_tasks 而拒绝启动。
@@ -457,6 +478,10 @@ def delete_task(task_id: int, db: Session = Depends(get_db)):
         # _run_lock 不可重入：这段代码绝不能再取它。
         if not retention.delete_task_completely(db, task_id):
             raise HTTPException(404, '任务不存在')
+        log_audit(trigger='delete', task_id=task_id,
+                  reason='删除任务（含原始抓包）' if existing_files
+                  else '删除任务（无原始抓包）',
+                  removed=len(existing_files), freed_mb=freed_mb)
     finally:
         with _run_lock:
             analysis_control.purging_tasks.discard(task_id)
@@ -522,7 +547,12 @@ def get_overview(task_id: int, db: Session = Depends(get_db)):
 # ---------------------------------------------------------------
 @router.get('/storage/usage')
 def storage_usage(db: Session = Depends(get_db)):
-    """磁盘占用与保留策略"""
+    """磁盘占用与保留策略
+
+    purge_preview：下次 auto_purge 会清理的任务 [{task_id, reason}]，
+    只计算不删除，供前端做“将被清理”提示（P0-1）。
+    max_upload_mb：后端唯一上传上限（P1-4），前端据此校验。
+    """
     from ..services import retention
     return {
         'usage': retention.total_disk_usage(),
@@ -532,17 +562,26 @@ def storage_usage(db: Session = Depends(get_db)):
             'disk_budget_mb': settings.DISK_BUDGET_MB,
             'keep_uploads': settings.KEEP_UPLOADS,
         },
+        'max_upload_mb': settings.MAX_UPLOAD_MB,
+        'purge_preview': retention.purge_preview(db),
     }
+
+
+@router.get('/storage/audit')
+def storage_audit(limit: int = 50):
+    """最近的清理审计条目（时间倒序，默认 50 条，上限 500）。"""
+    return {'items': read_audit(limit)}
 
 
 @router.post('/storage/purge')
 def storage_purge(keep: int | None = None, db: Session = Depends(get_db)):
     """手动清理：只保留最近 N 个任务的媒体文件
 
-    keep 为空时按当前策略执行
+    keep 为空时按当前策略执行。每次实际清理写审计日志（trigger=manual）。
     """
     from ..services import retention
-    return retention.auto_purge(db, keep_tasks=None if keep is None else max(0, keep))
+    return retention.auto_purge(db, keep_tasks=None if keep is None else max(0, keep),
+                                trigger='manual')
 
 
 @router.delete('/storage/all')
@@ -558,6 +597,8 @@ def storage_purge_all(db: Session = Depends(get_db)):
             total['removed'] += r['removed']
             total['freed_mb'] = round(total['freed_mb'] + r['freed_mb'], 2)
             total['tasks'] += 1
+            log_audit(trigger='delete-all', task_id=t.id, reason='清空全部存储',
+                      removed=r['removed'], freed_mb=r['freed_mb'])
     # SQLite 需要 VACUUM 才能真正回收磁盘
     total['vacuum'] = retention.vacuum_db(db)
     total['usage'] = retention.total_disk_usage()

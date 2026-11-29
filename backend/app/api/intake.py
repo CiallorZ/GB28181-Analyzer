@@ -31,7 +31,9 @@ CHUNK = 8 * 1024 * 1024
 
 class Manifest(BaseModel):
     name: str = Field(min_length=1, max_length=255)
-    size: int = Field(gt=0, le=16 * 1024**3)
+    # P1-4：分片总大小上限取后端唯一常量 settings.MAX_UPLOAD_MB，
+    # 不再写死 16 GiB；与普通上传、/health、/storage/usage 同一口径。
+    size: int = Field(gt=0, le=settings.MAX_UPLOAD_MB * 1024 * 1024)
     hashes: list[str] = Field(min_length=1, max_length=2048)
 
 

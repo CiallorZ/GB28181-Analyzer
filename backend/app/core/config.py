@@ -48,9 +48,26 @@ class Settings:
 
     # 并发
     MAX_CONCURRENT_TASKS: int = int(_env('MAX_CONCURRENT_TASKS', '2'))
-    # 媒体重建的并行度。0 表示按 CPU 自动取（上限 4）——
+    # 媒体重建的并行度。0 表示按 CPU 自动取（上限为 REBUILD_DEFAULT_WORKERS）——
     # ffmpeg 本身是多线程的，起太多进程反而互相抢核。
     REBUILD_WORKERS: int = int(_env('REBUILD_WORKERS', '0'))
+    # 重建并行度的唯一默认常量（P2-18）：analyzer.py 的自动档与
+    # rebuild.rebuild_streams_parallel 的 max_workers 默认值都取它，
+    # 两处不再各写一个数字。
+    REBUILD_DEFAULT_WORKERS: int = int(_env('REBUILD_DEFAULT_WORKERS', '3'))
+
+    # 对外监听放行开关（P0-3）：HOST 为非回环且 ALLOWED_HOSTS 未显式配置时，
+    # 只有 GB28181_ALLOW_EXTERNAL=1 才允许启动；否则启动即拒绝。
+    ALLOW_EXTERNAL: bool = _env('GB28181_ALLOW_EXTERNAL', '0') == '1'
+    # 是否显式配置过 ALLOWED_HOSTS（环境变量存在即视为显式配置）。
+    ALLOWED_HOSTS_EXPLICIT: bool = bool(os.environ.get('ALLOWED_HOSTS'))
+    # 可信代理白名单（P2-20，逗号分隔的 IP）：只有白名单内的来源发来的
+    # X-Forwarded-Host/Proto 才会被信任；未配置时一律忽略转发头。
+    TRUSTED_PROXIES: list = [
+        h.strip() for h in _env('TRUSTED_PROXIES', '').split(',') if h.strip()
+    ]
+    # 是否开启 /docs 与 /openapi.json（P2-23），默认开启。
+    ENABLE_DOCS: bool = _env('ENABLE_DOCS', '1') == '1'
 
     # ---- 任务保留策略 ----
     # KEEP_TASKS=0 表示不保留历史：分析完成后立即清理原文件与重建产物
@@ -60,6 +77,10 @@ class Settings:
     KEEP_DAYS: int = int(_env('KEEP_DAYS', '7'))
     # 磁盘占用上限（MB），超过则按最旧优先清理
     DISK_BUDGET_MB: int = int(_env('DISK_BUDGET_MB', '2048'))
+    # 健康检查的磁盘剩余告警阈值（MB）：剩余空间低于该值即 degraded，而不是
+    # 等到彻底写满（0 MB）才告警。默认 100 MB，可用环境变量 DISK_FREE_WARN_MB
+    # 覆盖；health 接口会同时回显该阈值（disk_free_warn_mb）与降级原因。
+    DISK_FREE_WARN_MB: int = int(_env('DISK_FREE_WARN_MB', '100'))
     # 是否保留上传的原始 pcap（关掉可省大量空间，但不能重新分析）
     KEEP_UPLOADS: bool = _env('KEEP_UPLOADS', '1') == '1'
 

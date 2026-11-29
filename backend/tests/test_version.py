@@ -23,12 +23,18 @@ def test_version_is_semver():
     assert re.fullmatch(r'\d+\.\d+\.\d+', __version__), __version__
 
 
-def test_health_exposes_persisted_log_path(client):
+def test_health_no_longer_exposes_paths(client):
+    """P2-23：health 不再回显 log_path / tshark_path 等绝对路径与 DATA_DIR，
+    只留 dependencies.* 可用性布尔值；日志文件本身仍由 logging 落盘。"""
+    from app.main import LOG_PATH
+
     response = client.get('/api/v1/health')
     assert response.status_code == 200
-    log_path = response.json()['log_path']
-    assert log_path.endswith('analyzer.log')
-    assert Path(log_path).is_file()
+    health = response.json()
+    for key in ('log_path', 'tshark_path', 'data_dir', 'tool_sources'):
+        assert key not in health
+    assert isinstance(health['dependencies']['tshark'], bool)
+    assert Path(LOG_PATH).is_file()
 
 
 def test_desktop_version_matches():

@@ -36,11 +36,11 @@ const {index, playing, play, pause, select} = usePacketReplay(() => phases.lengt
   </section>
 </template>
 <style scoped>
-.scope { align-self:center; margin:18px; padding:20px; background:radial-gradient(var(--line-2) .8px,transparent .9px) 0 0/14px 14px,var(--surface-2); border:1px solid var(--line-2); border-radius:14px; min-width:0; }
-header,.phases {display:flex;align-items:center;justify-content:space-between;gap:6px}h2{font-size:16px}.scope svg{display:block;width:100%;margin:15px 0 0}
+.scope { align-self:center; margin:18px; padding:20px; background:radial-gradient(var(--line-2) .8px,transparent .9px) 0 0/14px 14px,var(--surface-2); border:1px solid var(--line); border-radius:14px; min-width:0; box-shadow: var(--panel-shadow); }
+header,.phases {display:flex;align-items:center;justify-content:space-between;gap:6px}h2{font-size:var(--fs-h, 15px);font-weight:650}.scope svg{display:block;width:100%;margin:15px 0 0}
 .node rect,.route rect {fill:var(--surface);stroke:var(--line-strong)}.icon,.route path{fill:none;stroke:var(--text-3);stroke-width:1.6;stroke-linejoin:round;stroke-linecap:round}
 .route path{stroke:var(--line-2)}.route.active path,.route.active rect{stroke:var(--brand-lt)}.route .packet{stroke-width:4;stroke-dasharray:6 94;animation:transmit 1.45s linear infinite}
-@keyframes transmit{from{stroke-dashoffset:6}to{stroke-dashoffset:-94}}text{text-anchor:middle;fill:var(--text-3);font:600 12px var(--font-mono)}.active text{fill:var(--brand-lt)}.caption{fill:var(--text);font-size:14px;font-family:inherit}
-.phases button{flex:1;font:600 11px var(--font-mono);padding:7px 2px;color:var(--text-2);background:var(--surface);border:1px solid var(--line-2);border-radius:5px;cursor:pointer}.phases [aria-pressed=true]{border-color:var(--brand-lt);color:var(--brand-lt)}
-p{margin:12px 0 0;color:var(--text-2);font-size:13px;min-height:2.8em}@media(max-width:550px){.scope{margin:8px;padding:14px}}@media(prefers-reduced-motion:reduce){.packet{display:none}}
+@keyframes transmit{from{stroke-dashoffset:6}to{stroke-dashoffset:-94}}text{text-anchor:middle;fill:var(--text-3);font:600 12px var(--font-mono);font-variant-numeric:tabular-nums}.active text{fill:var(--brand-lt)}.caption{fill:var(--text);font-size:14px;font-family:inherit}
+.phases button{flex:1;min-height:28px;font:600 11px var(--font-mono);padding:7px 2px;color:var(--text-2);background:var(--surface);border:1px solid var(--line-2);border-radius:5px;cursor:pointer;font-variant-numeric:tabular-nums}.phases [aria-pressed=true]{border-color:var(--brand-lt);color:var(--brand-lt);background:var(--brand-soft)}
+p{margin:12px 0 0;color:var(--text-2);font-size:var(--fs-body, 13px);line-height:1.7;min-height:2.8em}@media(max-width:550px){.scope{margin:8px;padding:14px}}@media(prefers-reduced-motion:reduce){.packet{display:none}}
 </style>

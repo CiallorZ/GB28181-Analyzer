@@ -3,6 +3,7 @@
 // 不引入 @vue/test-utils（其传递依赖有已知中危公告）。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, nextTick } from 'vue'
+import AppIcon from '../src/components/AppIcon.vue'
 
 let host
 
@@ -24,6 +25,7 @@ describe('DOM smoke: interface state', () => {
       title: '没有任务',
       detail: '先导入抓包'
     })
+    app.component('AppIcon', AppIcon)
     app.mount(host)
     await nextTick()
 
@@ -36,6 +38,7 @@ describe('DOM smoke: interface state', () => {
   it('error state uses alert role for accessibility', async () => {
     const { default: InterfaceState } = await import('../src/components/InterfaceState.vue')
     const app = createApp(InterfaceState, { kind: 'error', title: '加载失败' })
+    app.component('AppIcon', AppIcon)
     app.mount(host)
     await nextTick()
 

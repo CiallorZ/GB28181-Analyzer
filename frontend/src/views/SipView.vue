@@ -22,6 +22,10 @@ const sip = ref([])
 const filterMethod = ref('')
 const filterCallId = ref('')
 const err = ref('')
+// 过滤预设：全部 / 只看失败响应 / 只看 INVITE 事务 / 按会话折叠（同一 Call-ID
+// 内同一 CSeq 的事务只保留首条）。超大抓包仍是分页渲染，未做完整虚拟化：后续方案见 SipLadder
+// 顶部的注释（按滚动位置只渲染可见窗口行 + 保留分页）。
+const sipPreset = ref('all')
 const selectedMsg = ref(null)
 const ladderPageSize = 120
 const loading = ref(false)
@@ -67,6 +71,21 @@ const methods = computed(() => {
 
 const filtered = computed(() => {
   let a = sip.value
+  if (sipPreset.value === 'failures') {
+    a = a.filter(m => !m.is_request && Number(m.status_code) >= 400)
+  } else if (sipPreset.value === 'invite') {
+    a = a.filter(m => m.method === 'INVITE' || (m.cseq || '').includes('INVITE'))
+  } else if (sipPreset.value === 'folded') {
+    const seen = new Set()
+    a = a.filter(m => {
+      // 同一 CSeq 可能出现在不同 Call-ID 的对话里（都从 1 INVITE 开始），
+      // 只用 cseq 去重会跨会话误删首条，key 必须带上 call_id。
+      const key = (m.call_id || '') + '|' + (m.cseq || m.id)
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
+    })
+  }
   if (filterMethod.value) {
     a = a.filter(m => (m.method || String(m.status_code)) === filterMethod.value)
   }
@@ -116,7 +135,7 @@ function onPick(m) { selectedMsg.value = m }
 
 function goPacket(id) {
   if (!id) return
-  router.push({ name: 'packets', query: { number: id } })
+  router.push({ name: 'packets', query: { task: store.currentTaskId, number: id } })
 }
 
 onMounted(loadSessions)
@@ -129,7 +148,17 @@ onMounted(loadSessions)
       :sub="`任务 #${store.currentTaskId || '未选择'} · ${sip.length} 条消息 · ${sessionTotal} 个会话`"
       :crumbs="[{label:'工作台', to:'/'}, {label:'SIP 信令分析'}]">
       <template #actions>
-        <AiFocusButton focus="sip" label="DeepSeek · 核对信令" />
+        <AiFocusButton focus="sip" label="用 AI 复核本页结论" />
+        <div class="preset-group seg" role="group" aria-label="信令过滤预设">
+          <button v-for="p in [
+            { k: 'all', l: '全部' },
+            { k: 'failures', l: '只看失败响应' },
+            { k: 'invite', l: '只看 INVITE 事务' },
+            { k: 'folded', l: '按会话折叠' }
+          ]" :key="p.k" :class="{ on: sipPreset === p.k }"
+                  :aria-pressed="sipPreset === p.k" :title="p.k === 'folded' ? '同一会话内同一 CSeq 的事务只保留首条' : ''"
+                  @click="sipPreset = p.k">{{ p.l }}</button>
+        </div>
         <select v-model="filterMethod" class="inp sm" style="width:132px">
           <option value="">全部方法</option>
           <option v-for="m in methods" :key="m" :value="m">{{ m }}</option>
@@ -139,12 +168,20 @@ onMounted(loadSessions)
       </template>
     </PageNav>
 
-    <div v-if="err" class="err-box mb-20">{{ err }}</div>
+    <div v-if="err" class="error-state mb-20" role="alert">
+      <div class="state-illustration" aria-hidden="true"><AppIcon name="warning" /></div>
+      <p class="state-title">信令加载失败</p>
+      <p class="state-detail">{{ err }}</p>
+      <div class="state-actions"><button class="btn sm" type="button" @click="selected ? selectSession(selected) : loadSessions()">重试</button></div>
+    </div>
 
-    <div v-if="!store.currentTaskId" class="sec">
-      <div class="empty">
-        尚未选择分析任务
-        <div class="hint">请先在首页上传抓包文件</div>
+    <div v-if="!store.currentTaskId" class="empty-state">
+      <div class="state-illustration" aria-hidden="true"><AppIcon name="file" /></div>
+      <p class="state-title">尚未选择分析任务</p>
+      <p class="state-detail">请先在工作台上传抓包文件，或从历史任务中选一个查看。</p>
+      <div class="state-actions">
+        <router-link to="/" class="btn sm primary">去工作台导入抓包</router-link>
+        <router-link to="/tasks" class="btn sm">查看历史任务</router-link>
       </div>
     </div>
 
@@ -176,8 +213,11 @@ onMounted(loadSessions)
           <button v-if="sessions.length < sessionTotal" class="btn sm" :disabled="sessionsLoading" @click="loadSessions">
             {{ sessionsLoading ? '加载中…' : '加载更多会话' }}
           </button>
-          <div v-if="!sessions.length && !sessionsLoading && !err" class="empty compact">
-            无会话
+          <div v-if="!sessions.length && !sessionsLoading && !err" class="empty-state bare">
+            <div class="state-illustration" aria-hidden="true"><AppIcon name="signal" /></div>
+            <p class="state-title">无会话</p>
+            <p class="state-detail">该任务未解析出业务会话，可返回工作台重新分析。</p>
+            <div class="state-actions"><router-link to="/" class="btn sm">返回工作台</router-link></div>
           </div>
         </div>
       </aside>
@@ -225,7 +265,10 @@ onMounted(loadSessions)
             </span>
           </div>
           <div class="sec-body tight">
-            <div v-if="loading" class="empty" role="status">正在加载会话信令…</div>
+            <div v-if="loading" class="loading-state" role="status">
+              <div class="state-illustration" aria-hidden="true"><span class="spin"></span></div>
+              <p class="state-title">正在加载会话信令…</p>
+            </div>
             <SipLadder v-else :key="selected || 0" :messages="filtered" :page-size="ladderPageSize" @select="onPick" />
           </div>
         </div>
@@ -289,7 +332,11 @@ onMounted(loadSessions)
               <pre class="body-pre">{{ selectedMsg.body_preview }}</pre>
             </div>
           </div>
-          <div v-else class="empty">从时序图或消息表选择一条消息。</div>
+          <div v-else class="empty-state bare">
+            <div class="state-illustration" aria-hidden="true"><AppIcon name="signal" /></div>
+            <p class="state-title">从时序图或消息表选择一条消息</p>
+            <p class="state-detail">点击时序图中的一行，或用方向键浏览后按 Enter 选中。</p>
+          </div>
         </div>
 
         <!-- 消息表 -->
@@ -310,12 +357,14 @@ onMounted(loadSessions)
               <tbody>
                 <tr v-for="m in filtered" :key="m.id"
                     :class="{ active: selectedMsg?.id === m.id }"
-                    @click="onPick(m)">
+                    tabindex="0" :aria-selected="selectedMsg?.id === m.id"
+                    @click="onPick(m)" @keydown.enter.prevent="onPick(m)" @keydown.space.prevent="onPick(m)">
                   <td class="mono-sm">{{ m.timestamp.toFixed(3) }}</td>
                   <td>
                     <span class="method" :class="!m.is_request && /^[45]/.test(String(m.status_code)) ? 'bad' : ''">
                       {{ m.is_request ? m.method : m.status_code }}
                     </span>
+                    <span v-if="!m.is_request && /^[45]/.test(String(m.status_code))" class="badge critical fail-tag">失败</span>
                   </td>
                   <td class="mono-sm truncate" style="max-width:240px">
                     {{ m.source_ip }} → {{ m.destination_ip }}
@@ -337,6 +386,17 @@ onMounted(loadSessions)
 </template>
 
 <style scoped>
+/* 内容区卡片化：1px 线框、12px 圆角、面板阴影；数字等宽。 */
+.sec { border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--panel-shadow); }
+.num, .mono, .mono-sm { font-variant-numeric: tabular-nums; }
+.tbl tbody td { padding-top: 11px; padding-bottom: 11px; }
+
+/* 共享状态类由 theme.css 全局定义；嵌在卡片/面板内的空态用 .bare 变体去框线。 */
+
+/* 过滤预设做成显眼的分段控件：沿用全站 .seg，分段按钮提到 28px。 */
+.preset-group { display: inline-flex; gap: 4px; flex-wrap: wrap; }
+.preset-group.seg > button { height: 28px; font-size: var(--fs-sm, 12px); }
+.fail-tag { margin-left: 6px; }
 .layout {
   display: grid;
   grid-template-columns: var(--session-width) 16px minmax(0, 1fr);
@@ -351,10 +411,11 @@ onMounted(loadSessions)
 
 .side {
   background: var(--surface);
-  border: 1px solid var(--line-2);
-  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  border-radius: 12px;
   overflow: hidden;
   position: sticky; top: 78px;
+  box-shadow: var(--panel-shadow);
 }
 .side-head {
   padding: 14px;

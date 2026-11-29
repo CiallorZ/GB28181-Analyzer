@@ -13,5 +13,6 @@ function goBack() {
   </button>
 </template>
 <style scoped>
-.back-button { width:32px; height:32px; padding:0; flex:none; }
+.back-button { width: 32px; height: 32px; min-width: 32px; min-height: 32px; padding: 0; flex: none; border-radius: var(--radius-sm); }
+.back-button:hover { background: var(--surface-2); }
 </style>

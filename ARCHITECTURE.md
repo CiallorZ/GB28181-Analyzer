@@ -100,7 +100,7 @@ AnalysisTask
 [100%] 完成
 ```
 
-每个阶段都写 `progress` 与 `stage`，前端 1.2 秒轮询一次。
+每个阶段都写 `progress` 与 `stage`，工作台每 1.0 秒轮询一次。
 
 **长任务不阻塞 HTTP**：`POST /tasks/{id}/analyze` 立即返回，
 分析在独立线程执行。不用 FastAPI 的 `BackgroundTasks`——

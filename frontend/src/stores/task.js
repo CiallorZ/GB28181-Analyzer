@@ -23,10 +23,17 @@ function persistCurrentTaskId(id) {
 export const useTaskStore = defineStore('task', () => {
   const currentTaskId = ref(readCurrentTaskId())
   const aiPanelOpen = ref(false)      // AI 设置抽屉（全局）
+  // 会诊状态外显：AiPanel 把派生出的 consultStatus 写进来，
+  // 结论区（InsightView hero）只读展示，不参与会诊流程控制。
+  const aiConsultStatus = ref('idle')
+  function setAiConsultStatus(status) {
+    if (['idle', 'running', 'done', 'failed', 'no-key'].includes(status)) {
+      aiConsultStatus.value = status
+    }
+  }
   const activeCount = ref(0)
   const task = ref(null)
   const loading = ref(false)
-  let pollTimer = null
   let taskRequest = 0
 
   function setCurrent(id) {
@@ -55,22 +62,6 @@ export const useTaskStore = defineStore('task', () => {
 
   const isReady = computed(() =>
     task.value && task.value.status === 'completed')
-
-  function startPolling(cb) {
-    stopPolling()
-    pollTimer = setInterval(async () => {
-      try {
-        const t = await api.task(currentTaskId.value)
-        task.value = t
-        if (cb) cb(t)
-        if (!['pending', 'analyzing'].includes(t.status)) stopPolling()
-      } catch { /* 忽略轮询错误 */ }
-    }, 1200)
-  }
-
-  function stopPolling() {
-    if (pollTimer) { clearInterval(pollTimer); pollTimer = null }
-  }
 
   let activeRefresh = null
   let activeRefreshGeneration = 0
@@ -109,8 +100,9 @@ export const useTaskStore = defineStore('task', () => {
 
   return {
     currentTaskId, task, loading, aiPanelOpen, aiFocus, activeCount,
+    aiConsultStatus, setAiConsultStatus,
     isAnalyzing, isReady,
-    setCurrent, loadTask, startPolling, stopPolling, refreshActive,
+    setCurrent, loadTask, refreshActive,
     openAiPanel, closeAiPanel
   }
 })

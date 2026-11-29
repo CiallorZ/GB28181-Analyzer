@@ -191,8 +191,21 @@ onUnmounted(() => {
       ><small>{{ shown.length }} 路 · {{ synchronized ? '抓包相对时间' : '流观测时间' }} / s</small>
     </div>
     <div ref="host" class="scope-canvas" v-show="lines.length"></div>
-    <div class="vacant" v-if="!lines.length">
-      {{ error ? '趋势读取失败' : pending ? '正在读取趋势…' : '无可用趋势样本' }}
+    <div class="vacant" :class="error ? 'error-state' : pending ? 'loading-state' : 'empty-state'" v-if="!lines.length">
+      <template v-if="error">
+        <div class="state-illustration" aria-hidden="true"><AppIcon name="warning" /></div>
+        <p class="state-title">趋势读取失败</p>
+        <p class="state-detail">可切换另一条流，或返回工作台重新分析。</p>
+      </template>
+      <template v-else-if="pending">
+        <div class="state-illustration" aria-hidden="true"><span class="spin"></span></div>
+        <p class="state-title">正在读取趋势…</p>
+      </template>
+      <template v-else>
+        <div class="state-illustration" aria-hidden="true"><AppIcon name="wave" /></div>
+        <p class="state-title">无可用趋势样本</p>
+        <p class="state-detail">该流暂无码率 / 抖动采样，可切换另一条流查看。</p>
+      </template>
     </div>
     <details v-if="lines.length" class="range-control">
       <summary>时间范围 / s</summary>
@@ -231,3 +244,58 @@ onUnmounted(() => {
     </details>
   </div>
 </template>
+
+<style scoped>
+/* 状态样式由 theme.css 全局定义；.vacant 嵌在工作台面板里，收紧内边距。 */
+.vacant.empty-state, .vacant.loading-state, .vacant.error-state { padding: 24px 16px; }
+
+/* 图例与游标：标题 15px、数字等宽，时间值不抖动。 */
+.scope-legend > span { font-size: var(--fs-h, 15px); font-weight: 650; color: var(--text); }
+.scope-legend > small { font-size: var(--fs-xs, 11px); color: var(--text-4); }
+.scope-caption { font-size: var(--fs-xs, 11px); font-variant-numeric: tabular-nums; }
+.scope-canvas { border-radius: 12px; }
+
+/* 时间范围：输入框与按钮统一 28px 点击区，校验文案保留原意。 */
+.range-control { margin-top: 10px; }
+.range-control summary {
+  font-size: var(--fs-sm, 12px); color: var(--text-3);
+  cursor: pointer; padding: 4px 0;
+}
+.range-control form {
+  display: flex; align-items: center; flex-wrap: wrap;
+  gap: 8px; margin-top: 8px;
+}
+.range-control input {
+  height: 28px; width: 110px; padding: 0 10px;
+  background: var(--bg-2); border: 1px solid var(--line-2);
+  border-radius: var(--radius-sm); color: var(--text);
+  font-family: var(--font-mono); font-size: var(--fs-sm, 12px);
+  font-variant-numeric: tabular-nums;
+}
+.range-control button {
+  height: 28px; padding: 0 12px;
+  background: var(--surface-2); border: 1px solid var(--line-2);
+  border-radius: var(--radius-sm); color: var(--text-2);
+  font: inherit; font-size: var(--fs-sm, 12px); cursor: pointer;
+}
+.range-control button:hover:not(:disabled) { background: var(--surface-3); color: var(--text); }
+.range-control button:disabled { opacity: .4; cursor: not-allowed; }
+.range-control small { color: var(--critical); font-size: var(--fs-xs, 11px); }
+
+/* 缺口观测：每流一段，数字等宽，报文直跳保留。 */
+.gap-observations { margin-top: 12px; }
+.gap-observations summary {
+  font-size: var(--fs-sm, 12px); color: var(--text-3);
+  cursor: pointer; padding: 4px 0;
+}
+.gap-observations b {
+  display: block; margin-top: 8px;
+  font-size: var(--fs-sm, 12px); color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.gap-observations p {
+  margin: 4px 0 0 12px;
+  font-size: var(--fs-sm, 12px); color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+</style>

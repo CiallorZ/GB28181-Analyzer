@@ -15,9 +15,10 @@ from sqlalchemy.orm import Session
 
 from ..core.config import settings
 from ..core.db import get_db
-from ..models.entities import AnalysisTask, DiagnosticEvent, PacketIndex
+from ..models.entities import (AnalysisTask, DiagnosticEvent, DiagnosticSeverity,
+                               PacketIndex)
 from ..parsers import capture
-from ..services.diagnosis import severity_order_clause
+from ..services.diagnosis import RULES, severity_order_clause
 from ..schemas import task as S
 
 router = APIRouter(tags=['diagnostics'])
@@ -28,8 +29,18 @@ def list_diagnostics(task_id: int, page: int = 1, page_size: int = 50,
                      severity: str | None = None,
                      rule_id: str | None = None,
                      db: Session = Depends(get_db)):
+    """诊断列表。分页：page 从 1 起，page_size 上限 200（P2-1 各端上限
+    保持现状）。severity / rule_id 用枚举校验，无效值返回 400 并提示
+    可选值（P2-3），不再静默返回空列表。"""
     page = max(1, page)
     page_size = min(200, max(1, page_size))
+    if severity is not None and severity not in {s.value for s in DiagnosticSeverity}:
+        raise HTTPException(
+            400, '无效的严重度，可选：%s'
+            % '、'.join(s.value for s in DiagnosticSeverity))
+    if rule_id is not None and rule_id not in RULES:
+        raise HTTPException(
+            400, '无效的规则编号，可选：%s' % '、'.join(sorted(RULES)))
 
     stmt = select(DiagnosticEvent).where(DiagnosticEvent.task_id == task_id)
     if severity:
@@ -50,19 +61,26 @@ def list_diagnostics(task_id: int, page: int = 1, page_size: int = 50,
 
 @router.get('/tasks/{task_id}/rule-stats')
 def rule_stats(task_id: int, db: Session = Depends(get_db)):
-    """规则命中统计 —— 便于看哪类问题最突出"""
-    rows = db.scalars(
-        select(DiagnosticEvent).where(DiagnosticEvent.task_id == task_id)).all()
-    by_rule = {}
-    by_sev = {}
-    by_evidence = {}
-    for r in rows:
-        by_rule[r.rule_id] = by_rule.get(r.rule_id, 0) + 1
-        by_sev[r.severity] = by_sev.get(r.severity, 0) + 1
-        by_evidence[r.evidence_level] = by_evidence.get(r.evidence_level, 0) + 1
+    """规则命中统计 —— 便于看哪类问题最突出
+
+    P2-15：改 SQL GROUP BY 聚合，不再全量拉行回 Python 计数。
+    """
+    by_rule = dict(db.execute(
+        select(DiagnosticEvent.rule_id, func.count())
+        .where(DiagnosticEvent.task_id == task_id)
+        .group_by(DiagnosticEvent.rule_id)).all())
+    by_sev = dict(db.execute(
+        select(DiagnosticEvent.severity, func.count())
+        .where(DiagnosticEvent.task_id == task_id)
+        .group_by(DiagnosticEvent.severity)).all())
+    by_evidence = dict(db.execute(
+        select(DiagnosticEvent.evidence_level, func.count())
+        .where(DiagnosticEvent.task_id == task_id)
+        .group_by(DiagnosticEvent.evidence_level)).all())
+    total = sum(by_rule.values())
     return {
         'by_rule': by_rule, 'by_severity': by_sev,
-        'by_evidence': by_evidence, 'total': len(rows),
+        'by_evidence': by_evidence, 'total': total,
     }
 
 
@@ -80,6 +98,8 @@ def list_packets(task_id: int, page: int = 1, page_size: int = 100,
                  time_from: FiniteFloat | None = None, time_to: FiniteFloat | None = None,
                  descending: bool = False,
                  db: Session = Depends(get_db)):
+    """报文列表。分页：page 从 1 起，page_size 上限 500（P2-1 各端上限
+    保持现状）。protocol 按大写归一后比对。"""
     page = max(1, page)
     page_size = min(500, max(1, page_size))
 
@@ -102,7 +122,8 @@ def list_packets(task_id: int, page: int = 1, page_size: int = 100,
         stmt = stmt.where(PacketIndex.packet_number <= number_to)
 
     if time_from is not None and time_to is not None and time_from > time_to:
-        raise HTTPException(422, '起始时间不能晚于结束时间')
+        # P1-8：业务错误用 400，422 只留给参数校验。
+        raise HTTPException(400, '起始时间不能晚于结束时间')
     if time_from is not None:
         stmt = stmt.where(PacketIndex.timestamp >= time_from)
     if time_to is not None:

@@ -6,6 +6,12 @@
  * 所以用「任务 ID + 完成时间」作为版本号：重新分析会更新 completed_at，
  * 版本号随之改变，旧缓存自然失效，不需要调用方手动清。
  *
+ * 注意：后端 TaskDetail（backend/app/schemas/task.py）目前没有 updated_at /
+ * revision 这类稳定版本号字段，可用的时间字段只有 created_at、started_at、
+ * completed_at，其中只有 completed_at 会随重分析改变，因此仍以它作版本。
+ * 风险：若后端某次重分析不更新 completed_at，旧缓存会被误命中；根治需
+ * 后端在 TaskDetail 里加 revision/updated_at，本处不编造不存在的字段。
+ *
  * 只缓存已完成任务的结果；分析中/失败的任务不缓存，避免读到半成品。
  */
 
@@ -20,7 +26,10 @@ function stableStringify(value) {
   return '{' + keys.map(k => k + ':' + stableStringify(value[k])).join(',') + '}'
 }
 
-/** 任务结果版本号；未完成的任务返回 null（不缓存） */
+/** 任务结果版本号；未完成的任务返回 null（不缓存）
+ *
+ * 后端 TaskDetail 无 revision/updated_at 字段（见文件头注释），故仍取
+ * completed_at；不要在这里读 task.revision 之类不存在的字段。 */
 export function taskRevision(task) {
   if (!task || task.status !== 'completed') return null
   return String(task.completed_at || 'completed')

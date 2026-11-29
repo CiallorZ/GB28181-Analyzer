@@ -91,17 +91,64 @@ def default_allowed_hosts(bind_host: str) -> list[str]:
     return ['*']
 
 
+def is_external_listen(bind_host: str) -> bool:
+    """HOST 是否为非回环监听（对外暴露）。"""
+    return not is_loopback(bind_host)
+
+
+def forwarded_headers_trusted(client_host: str | None,
+                              trusted_proxies: list[str]) -> bool:
+    """只有直连来源在 TRUSTED_PROXIES 白名单内时，才信任其转发的
+    X-Forwarded-Host / X-Forwarded-Proto（P2-20）。
+    未配置白名单时一律不信任，转发头会被忽略。"""
+    if not client_host or not trusted_proxies:
+        return False
+    return client_host.strip() in {p.strip() for p in trusted_proxies}
+
+
+def _hostname(value: str) -> str:
+    """取主机名，忽略端口（Host 头与 Origin 都可能带端口）。
+
+    跨站防护只关心“主机名是否一致”：端口不增加跨站防护——同站的不同端口
+    仍是用户本机上的服务，而攻击站点的 Origin 主机名必然不同。忽略端口后，
+    nginx 透传的 Host（$host 不带端口）才能与浏览器 Origin（如
+    http://127.0.0.1:8080，带端口）比对通过，否则 Docker 部署下所有 POST
+    都会被 _origin_guard 以 403 拦掉（review §3 第 2 点的旧隐患）。
+    """
+    host = (value or '').strip().lower()
+    if not host:
+        return ''
+    if host.startswith('['):  # IPv6，如 [::1]:8080 → ::1
+        return host[1:].split(']', 1)[0]
+    if host.count(':') > 1:
+        # 不带方括号的裸 IPv6（如 ::1）：冒号是地址的一部分，不是端口分隔符
+        return host
+    return host.split(':', 1)[0]
+
+
 def origin_allowed(origin: str, host_candidates: list[str],
                    proto_candidates: list[str],
                    cors_origins: list[str]) -> bool:
-    """同源或在 CORS 白名单内才允许状态变更请求"""
+    """同源或在 CORS 白名单内才允许状态变更请求。
+
+    比对时只比 scheme + 主机名，忽略端口（见 _hostname）：Host 头与 Origin
+    的端口经常不一致（nginx $host 不带端口、浏览器 Origin 带端口），
+    但主机名一致即为同站；不同主机名的 Origin 仍会被拒绝。
+    """
     o = (origin or '').strip().rstrip('/').lower()
     if not o:
         return True
     if o in {c.strip().rstrip('/').lower() for c in cors_origins}:
         return True
+    parts = urlsplit(o)
+    o_host = _hostname(parts.hostname or '')
+    if not o_host:
+        return False
+    o_scheme = (parts.scheme or '').lower()
     for p in proto_candidates:
+        if p.lower() != o_scheme:
+            continue
         for h in host_candidates:
-            if h and o == '%s://%s' % (p.lower(), h.lower()):
+            if h and _hostname(h) == o_host:
                 return True
     return False

@@ -185,6 +185,11 @@ function renderGaps() {
   })
 }
 
+// 缺口散点每流只取前 100 个：超出时在图下提示，避免误以为缺口只有这些。
+const gapTotal = computed(() => streams.value.reduce((n, s) => n + (s.gaps?.length || 0), 0))
+const gapShown = computed(() => streams.value.reduce((n, s) => n + Math.min(100, s.gaps?.length || 0), 0))
+const gapTruncated = computed(() => gapTotal.value > gapShown.value)
+
 const stats = computed(() => {
   const out = {
     total: streams.value.length,
@@ -247,19 +252,33 @@ watch([activeMetric, streams, loading], async () => {
   <div class="page">
     <PageNav
       title="媒体质量分析"
-      :sub="`任务 #${store.currentTaskId || '未选择'} · ${stats.total} 条 RTP 流`"
+      :sub="`任务 #${store.currentTaskId || '未选择'} · ${stats.total} 条 RTP 流 · ${stats.totalPackets.toLocaleString()} 个包`"
       :crumbs="[{label:'工作台', to:'/'}, {label:'媒体质量分析'}]">
-      <template #actions><AiFocusButton focus="media" label="DeepSeek · 分析媒体链路" /></template>
+      <template #actions><AiFocusButton focus="media" label="用 AI 复核本页结论" /></template>
     </PageNav>
 
-    <div v-if="err" class="err-box mb-12">{{ err }}</div>
+    <div v-if="err" class="error-state mb-12" role="alert">
+      <div class="state-illustration" aria-hidden="true"><AppIcon name="warning" /></div>
+      <p class="state-title">媒体指标读取失败</p>
+      <p class="state-detail">{{ err }}</p>
+      <div class="state-actions"><router-link to="/" class="btn sm">返回工作台</router-link></div>
+    </div>
 
-    <div v-if="!store.currentTaskId" class="card">
-      <div class="empty">尚未选择分析任务</div>
+    <div v-if="!store.currentTaskId" class="empty-state">
+      <div class="state-illustration" aria-hidden="true"><AppIcon name="file" /></div>
+      <p class="state-title">尚未选择分析任务</p>
+      <p class="state-detail">请先在工作台上传抓包文件，或从历史任务中选一个查看。</p>
+      <div class="state-actions">
+        <router-link to="/" class="btn sm primary">去工作台导入抓包</router-link>
+        <router-link to="/tasks" class="btn sm">查看历史任务</router-link>
+      </div>
     </div>
 
     <template v-else>
-      <p v-if="loading" role="status">正在读取媒体质量指标…</p>
+      <div v-if="loading" class="loading-state" role="status">
+        <div class="state-illustration" aria-hidden="true"><span class="spin"></span></div>
+        <p class="state-title">正在读取媒体质量指标…</p>
+      </div>
       <!-- 统计卡 -->
       <div class="kpis mb-12">
         <div class="kpi">
@@ -314,9 +333,16 @@ watch([activeMetric, streams, loading], async () => {
         </div></header>
         <template v-if="streams.length">
           <div v-for="metric in ['bitrate','jitter','gap']" :key="metric" v-show="metric===activeMetric" class="chart-lg" :id="'c-'+metric"></div>
-          <p v-if="activeMetric==='gap'" class="hint-inline">点大小表示序号缺失包数。</p>
+          <p v-if="activeMetric==='gap'" class="hint-inline">点大小表示序号缺失包数。<span v-if="gapTruncated">仅显示每流前 100 个，共 {{ gapTotal }} 个缺口。</span></p>
         </template>
-        <div v-else class="empty">{{loading ? '正在读取趋势…' : '无媒体流'}}</div>
+        <div v-else-if="!loading" class="empty-state bare">
+          <div class="state-illustration" aria-hidden="true"><AppIcon name="wave" /></div>
+          <p class="state-title">无媒体流</p>
+          <p class="state-detail">可能是媒体未经过抓包点，或媒体端口未建立连接。</p>
+          <div class="state-actions">
+            <router-link :to="{ name: 'diagnostics', query: { task: store.currentTaskId } }" class="btn sm">查看诊断</router-link>
+          </div>
+        </div>
       </section>
       <section v-if="previewStream" class="card media-preview">
         <div class="card-head">
@@ -328,7 +354,7 @@ watch([activeMetric, streams, loading], async () => {
             </option>
           </select>
         </div>
-        <div class="card-body tight"><VideoPlayer :stream="previewStream" /></div>
+        <div class="card-body tight"><VideoPlayer :stream="previewStream" :task-id="store.currentTaskId" /></div>
       </section>
       </div>
       <div class="mb-12">
@@ -344,7 +370,7 @@ watch([activeMetric, streams, loading], async () => {
               </thead>
               <tbody>
                 <tr v-for="st in streams" :key="st.id">
-                  <td class="stream-cell"><strong>{{ st.ssrc == null ? '未知 SSRC' : '0x' + st.ssrc.toString(16) }}</strong><router-link v-if="st.session_id" :to="'/sessions/'+st.session_id">会话 #{{st.session_id}} <AppIcon name="open" /></router-link><small v-else>未关联会话</small></td>
+                  <td class="stream-cell"><strong>{{ st.ssrc == null ? '未知 SSRC' : '0x' + st.ssrc.toString(16) }}</strong><router-link v-if="st.session_id" :to="{ name: 'session-detail', params: { id: st.session_id }, query: { task: store.currentTaskId } }">会话 #{{st.session_id}} <AppIcon name="open" /></router-link><small v-else>未关联会话</small></td>
                   <td><span class="proto">{{ st.transport }}</span></td>
                   <td class="num">{{ st.packet_count }}</td>
                   <td class="num">{{ st.avg_bitrate != null ? fmt(st.avg_bitrate, 0) : '—' }}</td>
@@ -371,10 +397,12 @@ watch([activeMetric, streams, loading], async () => {
                 </tr>
               </tbody>
             </table>
-            <div v-else class="empty">
-              未发现媒体流
-              <div class="hint">
-                可能是媒体未经过抓包点，或媒体端口未建立连接
+            <div v-else class="empty-state bare">
+              <div class="state-illustration" aria-hidden="true"><AppIcon name="wave" /></div>
+              <p class="state-title">未发现媒体流</p>
+              <p class="state-detail">可能是媒体未经过抓包点，或媒体端口未建立连接。</p>
+              <div class="state-actions">
+                <router-link :to="{ name: 'diagnostics', query: { task: store.currentTaskId } }" class="btn sm">查看诊断</router-link>
               </div>
             </div>
           </div>
@@ -418,9 +446,19 @@ watch([activeMetric, streams, loading], async () => {
 </template>
 
 <style scoped>
+/* 内容区卡片化：1px 线框、12px 圆角、面板阴影；数字等宽。 */
+.card { border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--panel-shadow); }
+.kpi { border-radius: 12px; }
+.num, .mono, .mono-sm, .kpi-value { font-variant-numeric: tabular-nums; }
+.stream-list .tbl td, .stream-list .tbl th { padding-top: 11px; padding-bottom: 11px; }
+
+/* 状态样式由 theme.css 全局定义；嵌在卡片内的空态用 .bare 变体去框线。 */
+
+/* 码率 / 抖动 / 缺口三 tab：沿用全站分段控件，分段按钮提到 28px。 */
+.trend-head .seg > button { height: 28px; font-size: var(--fs-sm, 12px); }
 .trend-panel {overflow:hidden}
 .trend-head {display:flex;justify-content:space-between;align-items:center;gap:10px;padding:14px 18px;background:var(--surface-2);border-bottom:1px solid var(--line)}
-.trend-head h2 {font-size:16px;font-weight:650}
+.trend-head h2 {font-size:var(--fs-h, 15px);font-weight:650}
 .chart-lg {height:clamp(220px,30vh,350px);margin:12px 8px 4px}
 .trend-panel .hint-inline {padding:0 18px 12px}
 .stream-list {overflow:auto;max-height:460px}
@@ -439,7 +477,6 @@ watch([activeMetric, streams, loading], async () => {
   line-height: 1.75;
 }
 .stream-cell strong{display:block;font:600 12px var(--font-mono)}.stream-cell small,.stream-cell a{font-size:11px}.stream-cell small{color:var(--text-3)}
- .trend-panel { border-radius:var(--radius); }
 .trend-panel .chart-lg { border-top:1px solid var(--line); }
 .media-workspace { display:grid; grid-template-columns:minmax(0,1.6fr) minmax(290px,1fr); gap:var(--space-3); align-items:start; }
 .media-workspace > :only-child { grid-column:1/-1; }

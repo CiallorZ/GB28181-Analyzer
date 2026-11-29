@@ -48,7 +48,7 @@ body {
   background: var(--bg);
   color: var(--text);
   font-family: var(--font-sans);
-  font-size: 14px;
+  font-size: var(--fs-body);
   line-height: 1.65;
   letter-spacing: 0;
   -webkit-font-smoothing: auto;
@@ -114,8 +114,9 @@ code, .mono {
    ============================================================ */
 .sec {
   background: var(--surface);
-  border: 1px solid var(--line-2);
+  border: 1px solid var(--line);
   border-radius: var(--radius-lg);
+  box-shadow: var(--panel-shadow);
   overflow: hidden;
 }
 
@@ -135,12 +136,12 @@ code, .mono {
   letter-spacing: .06em;
 }
 .sec-title {
-  font-size: 14px; font-weight: 600;
+  font-size: var(--fs-h); font-weight: 600;
   letter-spacing: -.1px;
   color: var(--text);
 }
 .sec-sub {
-  font-size: 12px; color: var(--text-3);
+  font-size: var(--fs-sm); color: var(--text-3);
   margin-left: 2px;
 }
 .sec-body { padding: 18px; }
@@ -151,17 +152,22 @@ code, .mono {
    却从未定义，导致内容直接铺在背景上。与 .sec 同一套语言。 */
 .card {
   background: var(--surface);
-  border: 1px solid var(--line-2);
+  border: 1px solid var(--line);
   border-radius: var(--radius-lg);
+  box-shadow: var(--panel-shadow);
   overflow: hidden;
   min-width: 0;
+  transition: box-shadow var(--dur) var(--ease), translate var(--dur) var(--ease-out);
+}
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .card:hover { translate: 0 -1px; box-shadow: var(--shadow-lift); }
 }
 .card-head {
   display: flex; align-items: center; gap: 10px;
   min-height: 52px;
   padding: 13px 18px;
   border-bottom: 1px solid var(--line);
-  font-size: 14px; font-weight: 650;
+  font-size: var(--fs-h); font-weight: 650;
   color: var(--text);
 }
 .card-head::before { content: ''; width: 3px; height: 14px; flex: none; border-radius: 2px; background: var(--brand); }
@@ -185,7 +191,10 @@ code, .mono {
   transition: border-color var(--dur) var(--ease),
               background-color var(--dur) var(--ease);
 }
-.kpi:hover { border-color: var(--line-2); }
+.kpi:hover { border-color: var(--line-2); box-shadow: var(--shadow-lift); }
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .kpi:hover { translate: 0 -1px; }
+}
 /* 2px 左轨只在该指标确有状态时亮起 */
 .kpi::before {
   content: ''; position: absolute;
@@ -246,7 +255,7 @@ code, .mono {
    ============================================================ */
 .badge {
   display: inline-flex; align-items: center; gap: 5px;
-  font-size: 11.5px; font-weight: 500;
+  font-size: var(--fs-xs); font-weight: 500;
   padding: 2px 8px;
   border-radius: var(--radius-xs);
   white-space: nowrap;
@@ -284,7 +293,7 @@ code, .mono {
   background: var(--surface-2);
   color: var(--text-2);
   font-family: inherit;
-  font-size: 13px;
+  font-size: var(--fs-body);
   font-weight: 500;
   line-height: 1;
   white-space: nowrap;
@@ -309,7 +318,7 @@ code, .mono {
 }
 
 /* ---- 尺寸 ---- */
-.btn.xs { height: 22px; padding: 0 8px; font-size: 11.5px; gap: 4px; }
+.btn.xs { height: 28px; padding: 0 8px; font-size: 11.5px; gap: 4px; }
 .btn.sm { height: 28px; padding: 0 11px; font-size: 12px; gap: 5px; }
 .btn.lg { height: 42px; padding: 0 22px; font-size: 14px; border-radius: var(--radius); }
 .btn.xs .ico, .btn.sm .ico { width: 12px; height: 12px; }
@@ -379,7 +388,7 @@ code, .mono {
   flex: none;
 }
 .btn.icon.sm { width: 28px; }
-.btn.icon.xs { width: 22px; }
+.btn.icon.xs { width: 28px; height: 28px; }
 .btn.icon .ico { width: 15px; height: 15px; }
 .btn.icon.sm .ico, .btn.icon.xs .ico { width: 13px; height: 13px; }
 
@@ -427,7 +436,8 @@ code, .mono {
   align-items: center;
   justify-content: center;
   gap: 4px;
-  height: 22px;
+  height: 28px;
+  min-height: 28px;
   padding: 0 8px;
   border-radius: var(--radius-xs);
   border: 1px solid var(--line-2);
@@ -465,7 +475,7 @@ code, .mono {
   border: 1px solid var(--line-2);
   border-radius: var(--radius-sm);
   color: var(--text);
-  font-size: 13px;
+  font-size: var(--fs-body);
   font-family: inherit;
   transition: border-color var(--dur) var(--ease),
               box-shadow var(--dur) var(--ease);
@@ -482,11 +492,11 @@ select.inp { cursor: pointer; }
 /* ============================================================
    表格
    ============================================================ */
-.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
+.tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-body); }
 .tbl th {
   text-align: left;
   font-weight: 500;
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   color: var(--text-3);
   letter-spacing: .02em;
   padding: 10px 14px;
@@ -517,13 +527,69 @@ select.inp { cursor: pointer; }
 }
 
 /* ============================================================
-   空状态
+   空状态 / 加载态 / 错误态（共享，其他小组直接复用）
+   用法：<div class="empty-state">
+           <div class="state-illustration" aria-hidden="true">…插画/图标…</div>
+           <p class="state-title">还没有分析任务</p>
+           <p class="state-detail">拖入 PCAP 文件开始分析。</p>
+           <div class="state-actions"><button class="btn primary">导入抓包</button></div>
+         </div>
+   加载态用 .loading-state（插画区内置转圈 .spin），错误态用
+   .error-state（插画区红色淡底 + role="alert" 由调用方加）。
+   InterfaceState.vue 是这套类的组件版封装，props 不变。
+   ============================================================ */
+.empty-state, .loading-state, .error-state {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-3);
+  padding: var(--space-9) var(--space-5);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--panel-shadow);
+  text-align: center;
+}
+.state-illustration {
+  display: grid; place-items: center;
+  width: 56px; height: 56px;
+  border: 1px dashed var(--line-2);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+  color: var(--text-3);
+  font-size: 22px;
+}
+.state-illustration svg { width: 26px; height: 26px; }
+.loading-state .state-illustration { border-style: solid; }
+.loading-state .state-illustration .spin { width: 22px; height: 22px; }
+.error-state { border-color: color-mix(in srgb, var(--critical) 28%, var(--line)); }
+.error-state .state-illustration {
+  border-style: solid;
+  border-color: color-mix(in srgb, var(--critical) 28%, transparent);
+  background: var(--critical-soft);
+  color: var(--critical);
+}
+/* 嵌在卡片/面板内的空态：去框线、收紧内边距（.bare 变体，全局唯一定义）。 */
+.empty-state.bare, .loading-state.bare, .error-state.bare {
+  background: transparent; border: 0; box-shadow: none; padding: 24px 16px;
+}
+.state-title {
+  font-size: var(--fs-h); font-weight: 600; color: var(--text);
+  max-width: 46ch;
+}
+.state-detail {
+  font-size: var(--fs-sm); color: var(--text-3); line-height: 1.7;
+  max-width: 52ch; margin-top: calc(var(--space-1) * -1);
+}
+.state-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-2); margin-top: var(--space-1); }
+
+/* ============================================================
+   空状态（旧类，保留兼容；新页面优先用上面的共享类）
    ============================================================ */
 .empty {
   padding: 44px 24px;
   text-align: center;
   color: var(--text-3);
-  font-size: 13px;
+  font-size: var(--fs-body);
 }
 .empty .hint {
   font-size: 12px;
@@ -681,15 +747,13 @@ details[open] > summary + * { animation:page-content-in var(--dur) var(--ease-ou
   }
 }
 
-/* Translucent navigation and reading surfaces share the active system palette. */
-.app {
-  background: radial-gradient(ellipse at 6% 7%, color-mix(in srgb,var(--brand) 6%,transparent), transparent 38rem),
-              radial-gradient(ellipse at 97% 19%, color-mix(in srgb,var(--info) 7%,transparent), transparent 46rem),var(--bg);
-}
+/* Translucent navigation and reading surfaces share the active system palette.
+   Flat surfaces only: no decorative gradients (verdict --v-soft washes keep
+   their own semantic meaning and are untouched). */
+.app { background: var(--bg); }
 .glass-panel.glass-panel {
-  background-color:var(--surface);
-  background-image:linear-gradient(125deg,color-mix(in srgb,var(--text) 3%,transparent),transparent 42%);
-  border-color:var(--line-2);
+  background-color: var(--surface);
+  border-color: var(--line-2);
 }
 @supports (backdrop-filter:blur(1px)) {
   .glass-panel.glass-panel {

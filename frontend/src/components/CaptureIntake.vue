@@ -10,6 +10,8 @@ const store = useTaskStore()
 const props = defineProps({
   busy: Boolean,
   progress: { type: Number, default: 0 },
+  // 哈希阶段独立进度（null = 不显示；仅当 client.js 支持 onHashProgress 回调时赋值）
+  hashProgress: { type: Number, default: null },
   error: { type: String, default: '' }
 })
 const emit = defineEmits(['file', 'sample', 'recorded'])
@@ -66,6 +68,27 @@ const exchange = [
 ]
 const binary = ['01101001 00011010 10110100 01011001', '10100110 01011100 00100011 10010010']
 const latest = computed(() => history.value?.find(task => task.status === 'completed'))
+// 导入进度：哈希与上传各一段文案，不只转圈——哈希是本地算 SHA-256，
+// 上传是往本机服务传文件，两段的百分比各自独立。
+const progressStage = computed(() => {
+  if (props.hashProgress != null) {
+    return {
+      label: '正在计算文件校验和',
+      pct: props.hashProgress,
+      note: '先算 SHA-256，算完才开始上传；大文件请稍等，算校验和不花流量。',
+      running: props.hashProgress < 100
+    }
+  }
+  if (props.busy) {
+    return {
+      label: '正在导入抓包',
+      pct: props.progress,
+      note: props.progress > 0 ? `已上传约 ${props.progress}%，请勿关闭页面。` : '正在准备文件…',
+      running: true
+    }
+  }
+  return null
+})
 const total = ref(null)
 const metrics = computed(() => {
   const completed = (history.value || []).filter(task => task.status === 'completed').reverse()
@@ -139,6 +162,29 @@ function drop(event) {
       </div>
       <small v-if="latest">近期任务中最近完成 · {{ latest.name }}</small>
     </header>
+    <!-- 上传空状态：还没有任务时给一句不呆板的话 + 插画，两个动作一步可达 -->
+    <section v-if="history && !history.length" class="panel intake-empty" aria-labelledby="intake-empty-title">
+      <div class="intake-empty-art" aria-hidden="true">
+        <svg viewBox="0 0 220 120" width="220" height="120">
+          <rect x="52" y="14" width="86" height="96" rx="10" fill="var(--surface-2)" stroke="var(--line-2)" />
+          <path d="M122 14h6a10 10 0 0 1 10 10v6z" fill="var(--surface-3)" stroke="var(--line-2)" />
+          <text x="95" y="58" text-anchor="middle" font-size="15" font-weight="700" fill="var(--brand-lt)" font-family="monospace">PCAP</text>
+          <polyline points="62,84 74,84 80,72 88,94 96,78 104,84 128,84" fill="none" stroke="var(--info)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+          <circle cx="168" cy="86" r="20" fill="var(--ok-soft)" stroke="var(--ok)" />
+          <polyline points="159,86 166,93 178,79" fill="none" stroke="var(--ok)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
+          <path d="M138 30h34" stroke="var(--line-strong)" stroke-width="2" stroke-linecap="round" stroke-dasharray="1 7" />
+        </svg>
+      </div>
+      <div class="intake-empty-copy">
+        <h2 id="intake-empty-title">还没有抓包进来</h2>
+        <p>把现场的 .pcap 拖进来，信令、媒体、诊断一次看清——不用先想好查什么，结论会自己排好队。</p>
+        <div class="intake-empty-actions">
+          <button class="btn primary" :disabled="busy" @click="picker.click()"><AppIcon name="upload" />导入抓包</button>
+          <button class="btn" :disabled="busy" @click="emit('sample')"><AppIcon name="file" />导入示例抓包</button>
+        </div>
+        <small>也可以直接把文件拖到页面任意位置；抓包只在本机分析，不上传。</small>
+      </div>
+    </section>
     <div class="dashboard">
       <section class="panel trend">
         <header><h2>报文量趋势</h2><small>最近 8 个任务中的已完成任务</small></header>
@@ -166,7 +212,17 @@ function drop(event) {
           <template v-if="adapters.length"><select v-model="selectedAdapter" aria-label="采集网卡"><option v-for="a in adapters" :key="a.id" :value="a.id">{{a.name}}</option></select><label>时长（秒）<input type="number" v-model.number="seconds" min="1" max="120"></label><button class="btn" @click="record" :disabled="recording || busy">开始采集</button></template>
           <p role="status">{{recordMsg}}</p></details>
 
-        <progress v-if="busy" :value="progress" max="100" aria-label="抓包导入进度"/>
+        <div v-if="progressStage" class="intake-progress" role="status">
+          <div class="intake-progress-head">
+            <span class="intake-progress-dot" :class="{ running: progressStage.running }" aria-hidden="true"></span>
+            <strong>{{ progressStage.label }}</strong>
+            <span class="intake-progress-pct">{{ progressStage.pct }}%</span>
+          </div>
+          <div class="intake-progress-track" role="progressbar" :aria-valuenow="progressStage.pct" aria-valuemin="0" aria-valuemax="100" :aria-label="progressStage.label">
+            <div class="intake-progress-fill" :style="{ width: progressStage.pct + '%' }"></div>
+          </div>
+          <p class="intake-progress-note">{{ progressStage.note }}</p>
+        </div>
         <p v-if="error" role="alert" class="err-box">{{ error }}</p>
       </section>
     </div>
@@ -224,6 +280,37 @@ small,.axis { color:var(--text-3); font-size:12px; }
 .plot { margin-top:18px; flex:1; display:flex; flex-direction:column; }
 .plot svg { width:100%; min-height:115px; flex:1; }
 .actions { display:grid; align-content:start; gap:7px; }
+/* 上传空状态：插画 + 一句人话 + 两个一步可达的动作。 */
+.intake-empty {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-5);
+  padding: var(--space-5) var(--space-6);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--panel-shadow);
+}
+.intake-empty-art { flex: none; }
+.intake-empty-art svg { display: block; max-width: 100%; height: auto; }
+.intake-empty-copy h2 { font-size: var(--fs-title); font-weight: 700; letter-spacing: -.01em; }
+.intake-empty-copy p { margin: 6px 0 0; font-size: var(--fs-body); line-height: 1.7; color: var(--text-2); }
+.intake-empty-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.intake-empty-actions .btn { min-height: 28px; }
+.intake-empty-copy small { display: block; margin-top: 10px; }
+/* 导入进度：阶段文案 + 百分比 + 确定性进度条，跑没跑一眼分清。 */
+.intake-progress { padding: 10px 12px; background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--radius); }
+.intake-progress-head { display: flex; align-items: center; gap: 8px; font-size: var(--fs-sm); }
+.intake-progress-head strong { font-weight: 650; color: var(--text); }
+.intake-progress-pct { margin-left: auto; font-family: var(--font-data); font-weight: 650; color: var(--text); font-variant-numeric: tabular-nums; }
+.intake-progress-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
+.intake-progress-dot.running { background: var(--info); animation: intake-pulse 1.4s ease-in-out infinite; }
+.intake-progress-track { height: 6px; margin-top: 8px; background: var(--surface-4); border-radius: 99px; overflow: hidden; }
+.intake-progress-fill { height: 100%; background: var(--info); border-radius: 99px; transition: width var(--dur-lg) var(--ease-out); }
+.intake-progress-note { margin: 8px 0 0; font-size: var(--fs-sm); line-height: 1.6; color: var(--text-3); }
+@keyframes intake-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--info) 45%, transparent); }
+  50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--info) 12%, transparent); }
+}
 .actions .btn { width:100%; justify-content:center; }
 .actions .ai-entry { color:var(--ds-lt); background:var(--ds-soft); border-color:var(--ds-line); }
 .live { font-size:12px; color:var(--text-2); }
@@ -240,7 +327,8 @@ summary { cursor:pointer; }
 .motion-toggle { color:var(--text); background:var(--surface-2); border:1px solid var(--line); border-radius:var(--radius-sm); padding:6px; }
 .binary-field { display:none; }
 @media(max-width:800px){.metrics{max-width:100%;grid-template-columns:repeat(2,minmax(0,1fr))}.dashboard{grid-template-columns:1fr}.mast{padding:14px}}
-@media(prefers-reduced-motion:reduce){.exchange .wire span{animation:none}.motion-toggle{display:none}}
+@media(max-width:720px){.intake-empty{grid-template-columns:1fr;gap:var(--space-3)}.intake-empty-art svg{width:180px}}
+@media(prefers-reduced-motion:reduce){.exchange .wire span{animation:none}.motion-toggle{display:none}.intake-progress-dot.running{animation:none}}
 .exchange-rows li { position:relative; --signal:var(--info); }
 .exchange-rows .response { --signal:var(--ok); }
 .exchange-rows .media { --signal:var(--brand-lt); }

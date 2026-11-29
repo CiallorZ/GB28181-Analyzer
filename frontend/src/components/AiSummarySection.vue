@@ -47,6 +47,8 @@ const facts = computed(() => {
 </template>
 
 <style scoped>
+/* AI 会诊入口：1px 线 + 14px 圆角 + panel 阴影；AI 强调色走 --status-ai
+  （--status-ai-soft 未定义时用 color-mix 现配，不发明新 token）。 */
 .ai-entry {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -54,13 +56,16 @@ const facts = computed(() => {
     'main action'
     'facts action';
   align-items: center;
-  gap: 12px 20px;
-  padding: 16px 18px;
+  gap: 12px var(--space-7, 40px);
+  padding: var(--space-4) var(--space-5);
   background: var(--surface);
   border: 1px solid var(--line);
-  border-left: 3px solid var(--ds);
-  border-radius: var(--radius);
+  border-left: 3px solid var(--status-ai);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--panel-shadow);
+  transition: box-shadow var(--dur) var(--ease);
 }
+.ai-entry:hover { box-shadow: var(--shadow-lift); }
 
 .ae-main { grid-area: main; display: flex; align-items: center; gap: 12px; min-width: 0; }
 .ae-mark {
@@ -68,19 +73,19 @@ const facts = computed(() => {
   display: grid; place-items: center;
   width: 34px; height: 34px;
   border-radius: var(--radius-sm);
-  background: var(--ds-soft);
-  border: 1px solid var(--ds-line);
+  background: color-mix(in srgb, var(--status-ai) 10%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--status-ai) 28%, transparent);
 }
 .ae-mark img { width: 19px; height: auto; }
 .ae-copy { min-width: 0; }
 .ae-copy h2 {
   margin: 0;
-  font-size: 14px; font-weight: 650;
+  font-size: var(--fs-h); font-weight: 650;
   color: var(--text); letter-spacing: .01em;
 }
 .ae-copy p {
   margin: 3px 0 0;
-  font-size: 12px; line-height: 1.55;
+  font-size: var(--fs-sm); line-height: 1.55;
   color: var(--text-3);
 }
 
@@ -91,10 +96,10 @@ const facts = computed(() => {
   margin: 0;
 }
 .ae-facts div { display: flex; align-items: baseline; gap: 6px; }
-.ae-facts dt { font-size: 11px; color: var(--text-4); }
+.ae-facts dt { font-size: var(--fs-xs); color: var(--text-4); }
 .ae-facts dd {
   margin: 0;
-  font-size: 12.5px; font-weight: 600;
+  font-size: var(--fs-body); font-weight: 600;
   color: var(--text-2);
   font-family: var(--font-data);
   font-variant-numeric: tabular-nums;
@@ -108,7 +113,7 @@ const facts = computed(() => {
   border: 1px solid var(--ds-dk);
   background: var(--ds-dk);
   color: #fff;
-  font: inherit; font-size: 12.5px; font-weight: 550;
+  font: inherit; font-size: var(--fs-body); font-weight: 550;
   cursor: pointer;
   transition: background-color var(--dur) var(--ease), border-color var(--dur) var(--ease);
 }
@@ -123,6 +128,9 @@ const facts = computed(() => {
     gap: 12px;
   }
   .ae-action { width: 100%; justify-content: center; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ai-entry { transition: none; }
 }
 </style>
 

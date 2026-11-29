@@ -6,7 +6,12 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     HOST=0.0.0.0 \
     PORT=8788 \
-    DATA_DIR=/app/data
+    DATA_DIR=/app/data \
+    # N-P0-1：与 docker-compose.yml 同步。镜像默认只接受容器内前端代理透传的
+    # Host（backend/localhost/127.0.0.1），HOST=0.0.0.0 时启动守卫据此放行。
+    # 对外开放前必须显式配置：运行时用 -e ALLOWED_HOSTS=<自己的域名> 覆盖本行，
+    # 并配好认证与 TLS，不要把本行改回 '*'。
+    ALLOWED_HOSTS=backend,localhost,127.0.0.1
 
 RUN echo "wireshark-common wireshark-common/install-setuid boolean true" \
       | debconf-set-selections \

@@ -112,7 +112,11 @@ def test_api_contract_and_snapshot(db, client, make_task):
     second = client.post(API,json=pair).json()
     assert client.get(API+'?limit=1').json()['items'][0]['id'] == second['id']
     assert client.get(API+'?limit=1&offset=1').json()['items'][0]['id'] == data['id']
-    assert client.get(API+'?offset=2').json() == {'total':2, 'items':[]}
+    # P2-1：列表响应多了 page/page_size，不再精确 dict 相等；offset 仍为
+    # deprecated 兼容参数（传了以它为准，见 listing 的 eff_offset）。
+    page = client.get(API+'?offset=2').json()
+    assert page['total'] == 2 and page['items'] == []
+    assert page['page'] == 1 and page['page_size'] == 20
     task = db.get(AnalysisTask,pair['task_a_id'])
     task.completed_at = utcnow()
     row = db.scalar(select(BusinessSession).where(BusinessSession.task_id == task.id))
