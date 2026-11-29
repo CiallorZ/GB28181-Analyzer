@@ -255,13 +255,13 @@ node scripts/capture-uiux.mjs --skip-build --python backend/.venv/Scripts/python
 
 - `bench-100mb.py --require-extract`（提取失败退出 2）与 `--max-seconds 60`（超基线退出 3）；CI e2e job 安装 TShark/FFmpeg 后真实执行，失败即红。
 - 虚拟窗口行数（≤30 行 / 实测 17 行 327 节点）与长 SIP 120 条/窗口均为自动断言；首屏 JS 门禁保持 110 KB。
-- 回归：`virtualList.test.js`、`sipLadder.test.js`；本地无 TShark 时验证退出码为 2，未静默跳过。
+- 回归：`virtualList.test.js`、`sipLadder.test.js`；本地无 TShark 时验证退出码为 2，未静默跳过。CI e2e（ubuntu-latest + tshark）实跑 100 MB：提取 **2.838 s / 74,051 RTP 包（35.2 MB/s）**，Python 帧索引 0.299 s，未触发 60 s 容忍，工件 `bench-100mb.json` 已上传。
 
 ### 本轮全量结果
 
 - 后端 pytest **524 passed, 8 skipped**；ruff 全绿。
 - 前端 lint、**203 passed**、build、budget 通过；首屏同步 JS **108.4 KB**（预算 110 KB）。
-- 未在本轮重跑真实 TShark/FFmpeg 端到端与双主题截图刷新（无本地 TShark 视频样本）；CI 的 8 项检查结果以 PR 为准。
+- 真实 TShark 100 MB 提取已在 CI e2e job 通过（2.838 s，74,051 包），本地 Windows 无 TShark/FFmpeg 故未重复；双主题截图本轮未刷新（P2 可选项）。
 
 ## 待补验收
 - AI 联网提交、流式报告与停止生成需要已配置的服务及明确的发送确认。本次只验证了本地界面和现有自动化测试。
