@@ -75,9 +75,10 @@ RULES = dict(rule_meta.RULE_NAMES)
 _RULE_IMPLEMENTED_FALLBACK = frozenset({
     'SIP-001', 'SIP-002', 'SIP-003', 'SIP-004', 'SIP-005', 'SIP-006',
     'SIP-007', 'SIP-008',
-    'SDP-001', 'SDP-002', 'SDP-003', 'SDP-004',
+    'SDP-001', 'SDP-002', 'SDP-003', 'SDP-004', 'SDP-005',
     'MED-001', 'MED-002', 'MED-003', 'MED-004', 'MED-005', 'MED-006',
-    'MED-007', 'MED-008', 'MED-009', 'MED-010',
+    'MED-007', 'MED-008', 'MED-009', 'MED-010', 'MED-011', 'MED-012',
+    'MED-013',
     'CAP-001',
 })
 
@@ -177,6 +178,7 @@ def diagnose(task_data: dict) -> list[Diagnostic]:
 
     # ---- SDP 层规则 ----
     out += _check_sdp(sessions)
+    out += _check_ssrc_on_wire(sessions, streams)
 
     # ---- 媒体层规则 ----
     out += _check_media(sessions, streams, stream_by_session)
@@ -763,6 +765,76 @@ def _check_sdp(sessions: list) -> list[Diagnostic]:
     return out
 
 
+def _comparable_streams(session: dict, streams: list) -> list:
+    """只保留能与该会话比对的媒体流。
+
+    比对必须建立在"这条流确实属于这次点播"之上：协商端口匹配，
+    或时间窗重叠。否则会把邻近设备的流算到本会话头上。
+    """
+    port = session.get('negotiated_port')
+    s_start = session.get('start_time')
+    s_end = session.get('end_time')
+    out = []
+    for st in streams:
+        if not st.get('ssrc'):
+            continue
+        if port:
+            if port in (st.get('source_port'), st.get('destination_port')):
+                out.append(st)
+                continue
+        if s_start is not None and s_end is not None:
+            t0 = st.get('start_time')
+            t1 = st.get('end_time')
+            if t0 is not None and t1 is not None and t0 <= s_end and t1 >= s_start:
+                out.append(st)
+    return out
+
+
+def _check_ssrc_on_wire(sessions: list, streams: list) -> list[Diagnostic]:
+    """SDP-005：协商的 SSRC 与抓包中实际出现的 SSRC 不一致。
+
+    SDP-003 只比对 Subject 与 SDP 两处"声明"，从不与线上实际 SSRC 比对。
+    于是"抓包里其实有 RTP，只是 SSRC 不同"的情况会被误判成
+    「信令成功但未发现 RTP」——那是一条与事实相反的结论。
+    """
+    out = []
+    for s in sessions:
+        sid = s.get('id')
+        dev = s.get('device_id') or ''
+        declared = [(v, label) for v, label in (
+            ((s.get('subject_ssrc') or '').strip(), 'Subject'),
+            ((s.get('sdp_ssrc') or '').strip(), 'SDP y=')) if v]
+        if not declared:
+            continue
+        for st in _comparable_streams(s, streams):
+            actual = str(st.get('ssrc'))
+            if any(_ssrc_pair_equal(v, actual) for v, _label in declared):
+                continue
+            src, src_label = declared[0]
+            out.append(Diagnostic(
+                rule_id='SDP-005',
+                severity=CRITICAL,
+                evidence_level=CONFIRMED,
+                title='协商 SSRC 与实际媒体 SSRC 不一致',
+                description=('设备 %s 协商的 SSRC 为 %s（%s），但抓包中对应时段的'
+                             'RTP 流 SSRC 为 %s。接收端按协商值定位码流时，'
+                             '这条流不会被识别，表现为信令成功却没有画面。'
+                             % (dev or '未知', src, src_label, actual)),
+                session_id=sid, device_id=dev,
+                timestamp=s.get('start_time'),
+                evidence={'declared_ssrc': src, 'declared_from': src_label,
+                          'actual_ssrc': actual, 'stream_id': st.get('id'),
+                          'source_port': st.get('source_port'),
+                          'destination_port': st.get('destination_port')},
+                possible_causes=['设备实际发送的 SSRC 与协商值不一致',
+                                '平台侧按协商 SSRC 过滤媒体，丢弃了实际流'],
+                recommendations=['核对设备发送的 SSRC 与协商值是否同源',
+                                 '确认平台侧媒体过滤是否按 SSRC 匹配'],
+            ))
+            break   # 一个会话只报一条，避免多流时刷屏
+    return out
+
+
 def _check_media(sessions: list, streams: list, by_session: dict) -> list[Diagnostic]:
     out = []
     for st in streams:
@@ -997,30 +1069,112 @@ def _check_media(sessions: list, streams: list, by_session: dict) -> list[Diagno
                                      '关键帧时间只覆盖取样窗口，长流需结合完整抓包确认'],
                 ))
 
-        # 仅在实际重建失败且确实观察到视频时报告。
-        # 纯音频/RTCP/非视频载荷没有视频可重建，失败不是"视频无法解码"。
-        if st.get('rebuild_error') and st.get('has_video', True):
+        # MED-011 视频有帧却始终没有关键帧。
+        # 取样窗口没覆盖整条流时只能算"疑似"：GOP 超过取样窗口或抓包
+        # 从 GOP 中间开始，都会合法地出现零关键帧。
+        video = (st.get('ps') or {}).get('video') or {}
+        if (video.get('frame_count') or 0) >= 30 \
+                and not video.get('keyframe_count') and not video.get('has_idr'):
+            sampled = bool(st.get('ps_sampled'))
+            out.append(Diagnostic(
+                rule_id='MED-011',
+                severity=CRITICAL,
+                evidence_level=SUSPECTED if sampled else CONFIRMED,
+                title='视频码流中始终没有关键帧',
+                description=('流 SSRC=%08x 解出 %d 个视频帧，但没有出现任何 IDR 关键帧'
+                             '，接收端无法从此流起播。%s'
+                             % (st.get('ssrc') or 0, video.get('frame_count') or 0,
+                                '取样窗口只覆盖了流的前段，长 GOP 或抓包起点在 GOP 中间'
+                                '都可能如此，需完整抓包确认。' if sampled
+                                else '取样窗口已覆盖整条流。')),
+                session_id=sid, stream_id=st_id, device_id=dev,
+                timestamp=st.get('start_time'),
+                evidence={'frame_count': video.get('frame_count'),
+                          'keyframe_count': video.get('keyframe_count'),
+                          'has_sps': video.get('has_sps'),
+                          'has_pps': video.get('has_pps'),
+                          'sampled': sampled},
+                possible_causes=['设备编码器未产生 IDR 帧',
+                                 '抓包起点位于两个关键帧之间且流很短',
+                                 'GOP 长于取样窗口'],
+                recommendations=['用完整抓包确认是否存在关键帧',
+                                 '核对设备编码器 I 帧间隔配置'],
+            ))
+
+        # 缺少参数集：与"没有关键帧"是两件事，前者指向设备未下发 SPS/PPS。
+        if (video.get('frame_count') or 0) >= 30 \
+                and not video.get('has_sps') and not video.get('has_pps'):
+            out.append(Diagnostic(
+                rule_id='MED-012',
+                severity=CRITICAL,
+                evidence_level=SUSPECTED if bool(st.get('ps_sampled')) else CONFIRMED,
+                title='视频码流缺少参数集（SPS/PPS）',
+                description=('流 SSRC=%08x 解出 %d 个视频帧，但取样范围内没有 SPS/PPS。'
+                             '没有参数集的解码器无法解析图像，表现为收到 RTP 却没有画面。'
+                             % (st.get('ssrc') or 0, video.get('frame_count') or 0)),
+                session_id=sid, stream_id=st_id, device_id=dev,
+                timestamp=st.get('start_time'),
+                evidence={'frame_count': video.get('frame_count'),
+                          'has_sps': video.get('has_sps'),
+                          'has_pps': video.get('has_pps'),
+                          'sampled': bool(st.get('ps_sampled'))},
+                possible_causes=['设备未在流内下发 SPS/PPS',
+                                 '抓包起点在参数集之后'],
+                recommendations=['确认设备是否周期性下发参数集',
+                                 '用包含参数集的抓包复核'],
+            ))
+
+        # 重建失败的分支：区分"只有音频"与"有视频但重建失败"。
+        # 旧实现要求 has_video 为真，而 has_video 恰好在重建失败且 PS 也
+        # 没解出帧时为假 —— 于是最重要的那类黑屏被整条规则吞掉。
+        ps_info = st.get('ps') or {}
+        audio = ps_info.get('audio') or {}
+        video_frames = video.get('frame_count') or 0
+        audio_pes = audio.get('pes_count') or 0
+        if st.get('rebuild_error') and not video_frames and audio_pes > 0:
+            out.append(Diagnostic(
+                rule_id='MED-013',
+                severity=CRITICAL,
+                evidence_level=CONFIRMED,
+                title='只收到音频码流，没有视频码流',
+                description=('流 SSRC=%08x 解出 %d 个音频 PES，但没有解出任何视频帧'
+                             '（重建报错：%s）。点播收到的是纯音频，画面为空。'
+                             % (st.get('ssrc') or 0, audio_pes,
+                                str(st.get('rebuild_error'))[:80])),
+                session_id=sid, stream_id=st_id, device_id=dev,
+                timestamp=st.get('start_time'),
+                evidence={'audio_pes_count': audio_pes,
+                          'video_frame_count': video_frames,
+                          'rebuild_error': str(st.get('rebuild_error'))[:160],
+                          'ps_warnings': ps_info.get('warnings') or []},
+                possible_causes=['设备只启动了音频编码',
+                                 '视频编码器未运行或未发送码流'],
+                recommendations=['确认设备点播是否同时协商了视频编码',
+                                 '核对设备侧视频编码器状态与码流输出'],
+            ))
+        elif st.get('rebuild_error') and st.get('has_video') is not False:
+            # 有视频却重建失败：FFmpeg/工具环境也是可能原因，只作需关注。
+            # 明确标记 has_video=False 的纯音频/RTCP 流不报这条 ——
+            # 没有视频可重建时，失败不是"视频无法解码"。
             out.append(Diagnostic(
                 rule_id='MED-008',
                 severity=WARNING,
                 evidence_level=SUSPECTED,
-                title='抓到 RTP 但视频重建失败',
-                description=('流 SSRC=%08x 共 %d 个包，视频重建未成功；'
-                             '请结合错误证据区分工具环境、超时与码流问题。'
-                             % (st.get('ssrc') or 0,
-                                st.get('packet_count') or 0)),
+                title='视频重建失败',
+                description=('流 SSRC=%08x 解出 %d 个视频帧，但离线重建失败：%s'
+                             % (st.get('ssrc') or 0, video_frames,
+                                str(st.get('rebuild_error'))[:100])),
                 session_id=sid, stream_id=st_id, device_id=dev,
                 timestamp=st.get('start_time'),
-                evidence={'packet_count': st.get('packet_count'),
-                          'rebuild_error': st.get('rebuild_error')},
-                possible_causes=['FFmpeg 不可用或重建超时',
-                                 '抓包起点在 GOP 中间，缺少 SPS/PPS',
-                                 'PS 封装不规范',
-                                 '使用了不支持的编码格式'],
-                recommendations=['先检查重建错误和 FFmpeg 状态',
-                                 '从关键帧位置重新抓包',
-                                 '检查 PS 封装的参数集是否完整'],
+                evidence={'video_frame_count': video_frames,
+                          'rebuild_error': str(st.get('rebuild_error'))[:160],
+                          'ps_warnings': ps_info.get('warnings') or []},
+                possible_causes=['抓包起点不在关键帧上，参数集不完整',
+                                 'FFmpeg 或运行环境异常'],
+                recommendations=['检查 FFmpeg 可用性与重建错误信息',
+                                 '用包含 SPS/PPS 与 IDR 的抓包复核'],
             ))
+
     return out
 
 

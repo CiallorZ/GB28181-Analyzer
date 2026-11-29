@@ -19,11 +19,20 @@ CONFIRMED = 'confirmed'
 SUSPECTED = 'suspected'
 INSUFFICIENT = 'insufficient'
 
-# 规则与失败环节的对应关系来自 rule_meta（单一事实来源），
-# 这里只声明各环节关心的细分族，避免各处维护同一份规则清单。
-_NEGOTIATION_FAMILIES = frozenset({'mismatch', 'ssrc'})
-_QUALITY_FAMILIES = frozenset({'gap', 'jitter', 'peer_loss'})
-_CODEC_FAMILIES = frozenset({'decode'})
+# 规则与失败环节的对应关系来自 rule_meta（单一事实来源）。
+# 这里按「根因环节」取该环节涉及的全部规则族，而不是手工维护族清单：
+# 手工清单会漏掉新规则的族，导致已确认的结论进不了根因链
+# （曾经就出现 MED-004/005/006/007 永远无法定位到媒体质量环节）。
+def _families_for_root(root_stage: str) -> frozenset:
+    families = set()
+    for rule_id in rule_meta.rules_for_root(root_stage):
+        families.add(rule_meta.family_of(rule_id))
+    return frozenset(families)
+
+
+_NEGOTIATION_FAMILIES = _families_for_root('negotiation')
+_QUALITY_FAMILIES = _families_for_root('media_quality')
+_CODEC_FAMILIES = _families_for_root('codec')
 
 _LABELS = {
     'signaling': '信令事务未完成',
@@ -258,6 +267,24 @@ def build_root_cause(diagnostics, sessions, streams, stats, limits) -> dict:
                 [_rule(d) for d in mismatches],
                 '核对协商地址/SSRC 与实际媒体端点，确认播放器匹配字段')
 
+    # SDP-005 已确认时，即使媒体状态是"已收到"也指向协商环节：
+    # 典型场景是 RTP 确实收到了，但 SSRC 与协商值不同，接收端按协商值
+    # 过滤时仍然认不出这条流。只针对这条规则，不放宽其他协商类判断。
+    ssrc_mismatch = [d for d in diags
+                     if _rule(d) == 'SDP-005' and _confirmed(d)]
+    if ssrc_mismatch:
+        session = session_list[0] if session_list else None
+        steps = []
+        if session is not None:
+            steps.extend([_signal_step(session), _sdp_step(session)])
+        for d in ssrc_mismatch[:2]:
+            steps.extend(_mismatch_steps(d))
+        return _result(
+            'negotiation', CONFIRMED, steps,
+            [_rule(d) for d in ssrc_mismatch],
+            '核对协商地址/SSRC 与实际媒体端点，确认播放器匹配字段')
+
+    if no_media_sessions:
         session = no_media_sessions[0]
         steps = [_signal_step(session), _sdp_step(session),
                  '抓包点未捕获匹配 RTP']

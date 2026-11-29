@@ -35,6 +35,7 @@ RULE_NAMES = {
     'SDP-002': 'SDP 协商与实际媒体不匹配',
     'SDP-003': 'SSRC 不一致',
     'SDP-004': 'SDP 结构异常',
+    'SDP-005': '协商 SSRC 与实际媒体 SSRC 不一致',
     'MED-001': '信令成功但未发现 RTP',
     'MED-002': 'RTP 序号缺口',
     'MED-003': 'RTP 抖动异常',
@@ -45,6 +46,9 @@ RULE_NAMES = {
     'MED-008': '抓到 RTP 但无法解码',
     'MED-009': 'RTCP 报告对端丢包偏高',
     'MED-010': '关键帧间隔异常',
+    'MED-011': '视频码流中始终没有关键帧',
+    'MED-012': '视频码流缺少参数集（SPS/PPS）',
+    'MED-013': '只收到音频码流，没有视频码流',
     'CAP-001': '抓包不完整',
 }
 
@@ -83,6 +87,7 @@ _RULE_META = {
     'SDP-002': ('negotiation', 'mismatch', 'negotiation'),
     'SDP-003': ('negotiation', 'ssrc', 'negotiation'),
     'SDP-004': ('negotiation', 'malformed', 'negotiation'),
+    'SDP-005': ('negotiation', 'ssrc', 'negotiation'),
     # ---- 媒体 ----
     'MED-001': ('media', 'no_rtp', 'media_path'),
     'MED-002': ('media', 'gap', 'media_quality'),
@@ -95,6 +100,9 @@ _RULE_META = {
     # ---- 编码 ----
     'MED-008': ('codec', 'decode', 'codec'),
     'MED-010': ('codec', 'keyframe', 'codec'),
+    'MED-011': ('codec', 'keyframe', 'codec'),
+    'MED-012': ('codec', 'params', 'codec'),
+    'MED-013': ('codec', 'decode', 'codec'),
     # ---- 抓包范围 ----
     'CAP-001': ('capture', 'scope', 'capture_scope'),
 }

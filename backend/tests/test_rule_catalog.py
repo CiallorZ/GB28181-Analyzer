@@ -15,7 +15,8 @@ from app.services import diagnosis
 
 def test_catalog_marks_every_rule():
     catalog = diagnosis.rule_catalog()
-    assert len(catalog) == len(diagnosis.RULES) == 23
+    # 规则数量随能力演进变化，这里断言「清单与规则表一致」而不是写死个数。
+    assert len(catalog) == len(diagnosis.RULES)
     assert {r['id'] for r in catalog} == set(diagnosis.RULES)
     assert all(isinstance(r['implemented'], bool) for r in catalog)
     assert sum(1 for r in catalog if r['implemented']) == len(
@@ -84,7 +85,7 @@ def test_rules_endpoint_exposes_status(client):
     r = client.get('/api/v1/rules')
     assert r.status_code == 200
     data = r.json()
-    assert data['total'] == 23
+    assert data['total'] == len(diagnosis.RULES)
     assert data['implemented'] == len(diagnosis.RULE_IMPLEMENTED)
     assert any(x['implemented'] for x in data['rules'])
     assert all(x['implemented'] for x in data['rules'])
