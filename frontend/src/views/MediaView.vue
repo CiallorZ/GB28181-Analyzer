@@ -10,6 +10,7 @@ import PageNav from '../components/PageNav.vue'
 import VideoPlayer from '../components/VideoPlayer.vue'
 import { useTaskStore } from '../stores/task'
 import { cachedLoad, cacheKey, set, taskRevision } from '../utils/taskCache'
+import { captureForVideo, frameIndexSummary, seekForCapture } from '../utils/frameIndex'
 
 const store = useTaskStore()
 const streams = shallowRef([])
@@ -21,6 +22,58 @@ const previewStream = computed(() =>
   streams.value.find(stream => stream.id === previewId.value) ??
   streams.value.find(stream => stream.has_rebuilt_video) ?? streams.value[0]
 )
+const link = ref({ streamId: null, captureTs: null })
+const videoSeek = ref(null)
+const linkStatus = ref('')
+const linkIndexSummary = computed(() =>
+  frameIndexSummary(previewStream.value?.extra?.frame_index))
+
+function seriesStreams() {
+  return streams.value.filter(stream => (stream[activeMetric.value] || []).length)
+}
+
+function onChartClick(params) {
+  if (activeMetric.value === 'gap') return
+  const stream = seriesStreams()[params.seriesIndex]
+  if (!stream) return
+  const value = Array.isArray(params.value) ? params.value[0] : params.value
+  const captureTs = Number(value)
+  if (!Number.isFinite(captureTs)) return
+  previewId.value = stream.id
+  link.value = { streamId: stream.id, captureTs }
+  const seek = seekForCapture(stream.extra?.frame_index, captureTs)
+  if (seek) {
+    videoSeek.value = { time: seek.time, nonce: Date.now() }
+    linkStatus.value = `曲线 ${captureTs.toFixed(3)}s → 视频 ${seek.time.toFixed(3)}s`
+  } else {
+    videoSeek.value = null
+    linkStatus.value = stream.extra?.frame_index?.frames?.length
+      ? '该帧没有视频时间映射，无法定位画面'
+      : '该流没有帧索引（旧任务需重新分析），只高亮曲线'
+  }
+  render()
+}
+
+function onVideoTime(seconds) {
+  const stream = previewStream.value
+  if (!stream) return
+  if (link.value.streamId && link.value.streamId !== stream.id) return
+  const hit = captureForVideo(stream.extra?.frame_index, seconds)
+  if (!hit) return
+  if (link.value.captureTs != null && Math.abs(link.value.captureTs - hit.time) < 0.02) return
+  link.value = { streamId: stream.id, captureTs: hit.time }
+  linkStatus.value = `视频 ${seconds.toFixed(3)}s → 抓包 ${hit.time.toFixed(3)}s`
+  render()
+}
+
+watch(previewId, id => {
+  if (link.value.streamId && link.value.streamId !== id) {
+    link.value = { streamId: null, captureTs: null }
+    videoSeek.value = null
+    linkStatus.value = ''
+    render()
+  }
+})
 
 const charts = {}
 let C = chartPalette()
@@ -35,6 +88,7 @@ async function chart(id, opt) {
   if (charts[id]?.getDom() !== el) {
     charts[id]?.dispose()
     charts[id] = echarts.init(el)
+    charts[id].on('click', onChartClick)
   }
   charts[id].setOption({ animation: false, ...opt }, true)
 }
@@ -99,12 +153,19 @@ function render() {
     return
   }
   const metric = activeMetric.value
+  const linkedTs = link.value.streamId != null ? link.value.captureTs : null
   const series = streams.value.flatMap((st, i) => st[metric].length ? [{
     name: st.ssrc == null ? '流 #' + st.id : '0x' + st.ssrc.toString(16),
     type: 'line', showSymbol: false,
     itemStyle: { color: PALETTE[i % PALETTE.length] },
     lineStyle: { width: 2, color: PALETTE[i % PALETTE.length] },
-    data: st[metric]
+    data: st[metric],
+    markLine: linkedTs != null && link.value.streamId === st.id ? {
+      silent: true, symbol: 'none', animation: false,
+      label: { show: true, formatter: '联动', color: C.info, fontSize: 10 },
+      lineStyle: { color: C.info, width: 1, type: 'solid' },
+      data: [{ xAxis: linkedTs }]
+    } : undefined
   }] : [])
 
   chart('c-' + metric, {
@@ -334,6 +395,11 @@ watch([activeMetric, streams, loading], async () => {
         <template v-if="streams.length">
           <div v-for="metric in ['bitrate','jitter','gap']" :key="metric" v-show="metric===activeMetric" class="chart-lg" :id="'c-'+metric"></div>
           <p v-if="activeMetric==='gap'" class="hint-inline">点大小表示序号缺失包数。<span v-if="gapTruncated">仅显示每流前 100 个，共 {{ gapTotal }} 个缺口。</span></p>
+          <p v-else class="hint-inline link-hint" role="status">
+            点击曲线定位视频；视频播放时曲线跟随最近帧。
+            <template v-if="linkStatus"> {{ linkStatus }}</template>
+            <template v-if="linkIndexSummary"> · {{ linkIndexSummary.source }} {{ linkIndexSummary.count }} 帧<template v-if="linkIndexSummary.truncated">（已截断）</template></template>
+          </p>
         </template>
         <div v-else-if="!loading" class="empty-state bare">
           <div class="state-illustration" aria-hidden="true"><AppIcon name="wave" /></div>
@@ -354,7 +420,13 @@ watch([activeMetric, streams, loading], async () => {
             </option>
           </select>
         </div>
-        <div class="card-body tight"><VideoPlayer :stream="previewStream" :task-id="store.currentTaskId" /></div>
+        <div class="card-body tight">
+          <VideoPlayer :stream="previewStream" :task-id="store.currentTaskId"
+                       :seek="videoSeek" @timeupdate="onVideoTime" />
+          <p v-if="!linkIndexSummary" class="hint-inline media-link-note">
+            该流没有帧索引（旧任务需重新分析），视频与曲线只能独立查看。
+          </p>
+        </div>
       </section>
       </div>
       <div class="mb-12">
@@ -465,6 +537,8 @@ watch([activeMetric, streams, loading], async () => {
 .stream-list th {position:sticky;top:0;background:var(--surface-2)}
 
 .hint-inline { font-size: 11.5px; color: var(--text-4); font-weight: 400; }
+.link-hint { padding: 0 18px 12px; }
+.media-link-note { padding: 8px 2px 0; }
 
 .notes { display: flex; flex-direction: column; gap: 13px; }
 .note-item { padding-left: 11px; border-left: 2px solid var(--line-2); }

@@ -522,8 +522,8 @@ def dump_tcp_segments(path: str) -> dict:
             continue
         key = '%s:%s:%s->%s:%s' % (sid, sip, sport, dip, dport)
         entry = streams.setdefault(key, {
-            'segs': {}, 'meta': {}, 't0': None, 't1': None,
-            'truncated': False,
+            'segs': {}, 'meta': {}, 'seg_ts': {}, 'seg_last_ts': {},
+            't0': None, 't1': None, 'truncated': False,
         })
         entry['t0'] = ts if entry['t0'] is None else min(entry['t0'], ts)
         entry['t1'] = ts if entry['t1'] is None else max(entry['t1'], ts)
@@ -537,8 +537,18 @@ def dump_tcp_segments(path: str) -> dict:
         if kept_bytes + len(data) > TCP_PAYLOAD_KEEP_BYTES:
             entry['truncated'] = True
             continue
+        # 同一 seq 的重传/重叠段：保留首段内容，时间取最早到达；
+        # seg_last_ts 记录该字节范围最后一次出现的时间。
+        if seq in entry['segs']:
+            same = entry['segs'][seq] == data
+            entry['seg_ts'][seq] = min(entry['seg_ts'].get(seq, ts), ts)
+            entry['seg_last_ts'][seq] = max(entry['seg_last_ts'].get(seq, ts), ts)
+            if same:
+                continue
         kept_bytes += len(data)
         entry['segs'][seq] = data
+        entry['seg_ts'].setdefault(seq, ts)
+        entry['seg_last_ts'].setdefault(seq, ts)
     return streams
 
 

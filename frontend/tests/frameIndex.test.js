@@ -1,0 +1,45 @@
+/** @vitest-environment jsdom */
+import { describe, expect, it } from 'vitest'
+import {
+  captureForVideo, frameIndexSummary, nearestFrameByCapture,
+  nearestFrameByVideo, seekForCapture
+} from '../src/utils/frameIndex'
+
+const index = {
+  source: 'rtp',
+  clock_rate: 90000,
+  truncated: false,
+  frames: [
+    { frame: 0, capture_ts: 0.0, video_ts: 0.0, keyframe: true },
+    { frame: 1, capture_ts: 0.04, video_ts: 0.04, keyframe: false },
+    { frame: 2, capture_ts: 0.08, video_ts: 0.08, keyframe: false },
+    { frame: 3, capture_ts: 1.5, video_ts: 1.5, keyframe: true }
+  ]
+}
+
+describe('frame index linkage', () => {
+  it('finds the nearest frame in both directions', () => {
+    expect(nearestFrameByCapture(index, 0.041).frame).toBe(1)
+    expect(nearestFrameByCapture(index, 0.5).frame).toBe(2)
+    expect(nearestFrameByVideo(index, 1.49).frame).toBe(3)
+  })
+
+  it('maps capture time to a video seek and back', () => {
+    expect(seekForCapture(index, 0.08)).toEqual({ frame: index.frames[2], time: 0.08 })
+    expect(captureForVideo(index, 1.51).time).toBe(1.5)
+  })
+
+  it('degrades gracefully without an index', () => {
+    expect(seekForCapture(null, 1)).toBeNull()
+    expect(nearestFrameByCapture({ frames: [] }, 1)).toBeNull()
+    expect(frameIndexSummary(null)).toBeNull()
+  })
+
+  it('summarises frame count, source and keyframes', () => {
+    expect(frameIndexSummary(index)).toMatchObject({
+      count: 4, source: 'RTP 帧', keyframes: 2, truncated: false
+    })
+    expect(frameIndexSummary({ source: 'ps', frames: index.frames }).source)
+      .toBe('PS 访问单元')
+  })
+})

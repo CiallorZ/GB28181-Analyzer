@@ -709,10 +709,11 @@ def _analyze_rtp(db: Session, task: AnalysisTask,
             budget_hit.append(meta.get('stream_id') or sid)
         if len(segs) < 3:
             continue
-        buf = rtp_analyzer.reassemble_tcp(segs)
+        buf, seg_spans = rtp_analyzer.reassemble_tcp_with_spans(
+            segs, entry.get('seg_ts'), entry.get('seg_last_ts'))
         if len(buf) < 100:
             continue
-        got = rtp_analyzer.parse_rfc4571_streams(buf)
+        got = rtp_analyzer.parse_rfc4571_streams(buf, spans=seg_spans)
         if not got:
             continue
         _offset, ssrc_groups, tcp_stats = got
@@ -742,12 +743,19 @@ def _analyze_rtp(db: Session, task: AnalysisTask,
             # 按包序号等比分配到 t0..t1 窗口内
             t0 = meta.get('ts') or 0.0
             first, last = entry.get('t0'), entry.get('t1')
-            if first is not None and last is not None and len(pkts) > 1 and last > first:
-                for i, p in enumerate(pkts):
-                    p.arrival = first + (last - first) * i / (len(pkts) - 1)
-            else:
-                for i, p in enumerate(pkts):
-                    p.arrival = t0 + i * 0.001
+            for p in pkts:
+                if p.first_pkt_ts is not None:
+                    # RFC4571 帧边界已经映射到真实 TCP 分段，直接用分段
+                    # 捕获时间；只有缺段时间戳的帧才退回窗口插值。
+                    p.arrival = p.first_pkt_ts
+            missing = [i for i, p in enumerate(pkts) if p.first_pkt_ts is None]
+            if missing:
+                if first is not None and last is not None and len(pkts) > 1 and last > first:
+                    for i in missing:
+                        pkts[i].arrival = first + (last - first) * i / (len(pkts) - 1)
+                else:
+                    for i in missing:
+                        pkts[i].arrival = t0 + i * 0.001
 
             key = (pkts[0].ssrc, meta.get('src_ip'), meta.get('src_port'),
                    meta.get('dst_ip'), meta.get('dst_port'))
@@ -804,6 +812,42 @@ def _analyze_rtp(db: Session, task: AnalysisTask,
     return streams, tcp_limits
 
 
+def _merge_ps_frames(rtp_index, ps_index):
+    """用 PS 访问单元校正 RTP 帧索引的关键帧与编码时基。
+
+    RTP 索引覆盖整条流，PS 取样只覆盖开头窗口；因此保留 RTP 的帧集合，
+    只把能按 video_ts（±80 ms）对上的帧标为关键帧并补上 PS 帧号。
+    """
+    frames = list(rtp_index.get('frames') or [])
+    ps_frames = ps_index.get('frames') or []
+    if not frames:
+        merged = dict(ps_index)
+        merged['merged_rtp'] = True
+        return merged
+    by_video = sorted((f for f in ps_frames if f.get('video_ts') is not None),
+                      key=lambda f: f['video_ts'])
+    times = [f['video_ts'] for f in by_video]
+    import bisect as _bisect
+    matched = 0
+    for frame in frames:
+        value = frame.get('video_ts')
+        if value is None or not times:
+            continue
+        pos = _bisect.bisect_left(times, value)
+        near = [by_video[i] for i in (pos - 1, pos)
+                if 0 <= i < len(by_video)]
+        best = min(near, key=lambda f: abs(f['video_ts'] - value), default=None)
+        if best is not None and abs(best['video_ts'] - value) <= 0.08:
+            frame['keyframe'] = bool(frame.get('keyframe') or best.get('keyframe'))
+            frame['ps_frame'] = best.get('frame')
+            frame['ps_capture_ts'] = best.get('capture_ts')
+            matched += 1
+    merged = dict(rtp_index)
+    merged['ps_frames'] = len(ps_frames)
+    merged['ps_matched'] = matched
+    return merged
+
+
 def _run_ps_analysis(pkts, st):
     """对一条流做 PS/ES 解封装与编码分析（M08）
 
@@ -825,10 +869,21 @@ def _run_ps_analysis(pkts, st):
         start = sampled[0].arrival
         times = [p.arrival - start for p in sampled]
         rtp_ts = [p.timestamp for p in sampled]
+        # TCP 用真实分段捕获时间；UDP 回退到包到达时间。两者都以绝对
+        # 抓包时间为准，帧索引再减去流起点得到相对时间。
+        absolute = [p.first_pkt_ts if p.first_pkt_ts is not None else p.arrival
+                    for p in sampled]
         if st.ps_sampled:
             st.notes.append('编码分析取样自流开头有界窗口（60 秒或 256 MiB）')
-        return ps_parser.analyze_ps(payloads, times, rtp_ts,
-                                    clock_rate=st.clock_rate)
+        result = ps_parser.analyze_ps(
+            payloads, times, rtp_ts, clock_rate=st.clock_rate,
+            first_pkt_ts=absolute,
+            packet_numbers=[p.packet_number for p in sampled],
+            rtp_seqs=[p.seq for p in sampled],
+            stream_start=st.start_time)
+        if result and result.frame_index.get('frames'):
+            st.frame_index = _merge_ps_frames(st.frame_index, result.frame_index)
+        return result
     except Exception:
         # PS 分析失败不能影响主流程
         log.exception('PS/ES 分析失败（不影响主流程）')
@@ -938,6 +993,7 @@ def _save_stream(db: Session, task: AnalysisTask, st, key, transport,
         rebuild_error=(rb.error if rb and not rb.ok else None),
         extra={'notes': st.notes,
                'loss_confidence': st.loss_confidence,
+               'frame_index': st.frame_index,
                'ps_sampled': st.ps_sampled,
                'ts_anomalies': st.ts_anomalies[:10],
                'seq_gap_events': st.seq_gap_events[:50],

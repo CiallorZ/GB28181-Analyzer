@@ -4,18 +4,23 @@
  *
  * 展示从 RTP → PS → ES 还原出的 MP4，带封面、元信息、下载。
  */
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, nextTick } from 'vue'
 
 const props = defineProps({
   stream: { type: Object, required: true },
   // 播放位置按任务+流存 localStorage；未传时任务部分记为 unknown。
-  taskId: { type: [Number, String], default: null }
+  taskId: { type: [Number, String], default: null },
+  // 抓包时间 → 视频时间的定位请求：{ time, nonce }。没有帧索引时父组件
+  // 不会发请求，播放器保持普通播放行为。
+  seek: { type: Object, default: null }
 })
+const emit = defineEmits(['timeupdate'])
 
 const playing = ref(false)
 const loaded = ref(false)
 const failed = ref(false)
 const videoEl = ref(null)
+let pendingSeek = null
 
 const info = computed(() => {
   const s = props.stream
@@ -100,11 +105,33 @@ function savePos() {
 }
 let lastSavedAt = 0
 function onTimeUpdate() {
+  const video = videoEl.value
+  if (video && Number.isFinite(video.currentTime)) emit('timeupdate', video.currentTime)
   const now = Date.now()
   if (now - lastSavedAt < 2000) return
   lastSavedAt = now
   savePos()
 }
+
+function applyPendingSeek() {
+  const video = videoEl.value
+  if (pendingSeek == null || !video) return
+  // metadata 尚未就绪时保留请求，等 loadeddata 再应用。
+  if (video.readyState < 1) return
+  const value = Math.max(0, Math.min(Number(pendingSeek), video.duration || pendingSeek))
+  if (Number.isFinite(value)) video.currentTime = value
+  pendingSeek = null
+}
+
+async function requestSeek(request) {
+  if (!request || request.time == null || !Number.isFinite(Number(request.time))) return
+  pendingSeek = Number(request.time)
+  if (!playing.value) play()
+  await nextTick()
+  applyPendingSeek()
+}
+
+watch(() => props.seek, (value) => { if (value) requestSeek(value) })
 
 function onLoaded() {
   loaded.value = true
@@ -112,6 +139,7 @@ function onLoaded() {
   if (v) {
     const saved = readSavedPos()
     if (saved > 0 && v.duration && saved < v.duration - 2) v.currentTime = saved
+    applyPendingSeek()
     v.play().catch(() => {})
   }
 }
@@ -139,6 +167,7 @@ watch(() => props.stream.id, () => {
   playing.value = false
   loaded.value = false
   failed.value = false
+  pendingSeek = null
 })
 </script>
 
