@@ -6,8 +6,13 @@
  *   <ConfirmDialog v-if="dialog" :title="dialog.title" :body="dialog.body"
  *     danger confirm-label="确定删除" @confirm="onYes" @cancel="dialog = null" />
  * 也可以用 promise 式 askConfirm 包装（见 TasksView / SettingsView）。
+ *
+ * 键盘行为：挂载时聚焦取消按钮；Tab 在两个按钮间循环（焦点陷阱），
+ * 关闭后焦点回到打开对话框前聚焦的触发元素；ESC 只取消最上层对话框
+ * （多个框同时存在时，后挂载的在栈顶，先响应）。
  */
-import { onMounted, onUnmounted, ref } from 'vue'
+import { onMounted, onUnmounted, ref, useId } from 'vue'
+import { confirmDialogStack as openDialogs } from '../utils/confirmStack'
 
 defineProps({
   title: { type: String, required: true },
@@ -19,22 +24,67 @@ defineProps({
 const emit = defineEmits(['confirm', 'cancel'])
 
 const cancelBtn = ref(null)
-onMounted(() => cancelBtn.value?.focus())
-function onKey(e) {
-  if (e.key === 'Escape') emit('cancel')
+const confirmBtn = ref(null)
+const dialogEl = ref(null)
+const bodyId = useId()
+
+// 打开的对话框栈（confirmStack.js 的模块级单例，所有实例共享）：
+// 只有栈顶响应 ESC 与 Tab 陷阱，避免 TasksView 里 purgeNotice 与 confirmState
+// 同时存在时 ESC 一起取消。
+const token = {}
+
+let triggerEl = null
+function focusables() {
+  if (!dialogEl.value) return []
+  return [...dialogEl.value.querySelectorAll('button')].filter(b => !b.disabled)
 }
-onMounted(() => window.addEventListener('keydown', onKey))
-onUnmounted(() => window.removeEventListener('keydown', onKey))
+
+function onKey(e) {
+  // 不是最上层时不响应：背后对话框的 Tab/ESC 交给栈顶处理。
+  if (openDialogs[openDialogs.length - 1] !== token) return
+  if (e.key === 'Escape') {
+    emit('cancel')
+    return
+  }
+  if (e.key !== 'Tab') return
+  const buttons = focusables()
+  if (buttons.length < 2) return
+  const first = buttons[0]
+  const last = buttons[buttons.length - 1]
+  const active = document.activeElement
+  if (e.shiftKey && (active === first || !dialogEl.value.contains(active))) {
+    e.preventDefault()
+    last.focus()
+  } else if (!e.shiftKey && (active === last || !dialogEl.value.contains(active))) {
+    e.preventDefault()
+    first.focus()
+  }
+}
+
+onMounted(() => {
+  // 打开前聚焦的元素（通常是触发按钮），关闭后把焦点还给它。
+  triggerEl = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  openDialogs.push(token)
+  window.addEventListener('keydown', onKey)
+  cancelBtn.value?.focus()
+})
+onUnmounted(() => {
+  const index = openDialogs.indexOf(token)
+  if (index !== -1) openDialogs.splice(index, 1)
+  window.removeEventListener('keydown', onKey)
+  if (triggerEl?.isConnected) triggerEl.focus()
+})
 </script>
 
 <template>
   <div class="cd-overlay" @click.self="$emit('cancel')">
-    <div class="cd-dialog" role="alertdialog" aria-modal="true" :aria-label="title">
+    <div ref="dialogEl" class="cd-dialog" role="alertdialog" aria-modal="true"
+         :aria-label="title" :aria-describedby="body ? bodyId : undefined">
       <h2 class="cd-title">{{ title }}</h2>
-      <p v-if="body" class="cd-body">{{ body }}</p>
+      <p v-if="body" :id="bodyId" class="cd-body">{{ body }}</p>
       <div class="cd-actions">
         <button ref="cancelBtn" type="button" class="btn" @click="$emit('cancel')">{{ cancelLabel }}</button>
-        <button type="button" class="btn" :class="danger ? 'danger' : 'primary'" @click="$emit('confirm')">{{ confirmLabel }}</button>
+        <button ref="confirmBtn" type="button" class="btn" :class="danger ? 'danger' : 'primary'" @click="$emit('confirm')">{{ confirmLabel }}</button>
       </div>
     </div>
   </div>

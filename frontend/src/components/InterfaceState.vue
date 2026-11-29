@@ -1,56 +1,36 @@
 <script setup>
+/**
+ * 共享状态组件：props 与行为不变，视觉复用 theme.css 的共享类
+ * .empty-state / .loading-state / .error-state（插画占位区
+ * .state-illustration + 标题 .state-title + 说明 .state-detail +
+ * 下一步操作 .state-actions）。其他页面不用本组件时可直接用那套类名。
+ */
 defineProps({
   kind: { type: String, default: 'empty' },
   title: { type: String, required: true },
   detail: { type: String, default: '' },
   icon: { type: String, default: 'file' }
 })
+const stateClass = { empty: 'empty-state', loading: 'loading-state', error: 'error-state' }
 </script>
 
 <template>
-  <div class="interface-state" :class="kind" :role="kind === 'error' ? 'alert' : 'status'">
-    <div v-if="kind === 'loading'" class="state-skeleton" aria-hidden="true">
-      <i v-for="row in 3" :key="row"></i>
-    </div>
-    <span v-else class="state-icon"><AppIcon :name="kind === 'error' ? 'warning' : icon" /></span>
+  <div class="interface-state" :class="stateClass[kind] || 'empty-state'" :role="kind === 'error' ? 'alert' : 'status'">
+    <div v-if="kind === 'loading'" class="state-illustration" aria-hidden="true"><span class="spin" /></div>
+    <span v-else class="state-illustration"><AppIcon :name="kind === 'error' ? 'warning' : icon" /></span>
     <div class="state-text">
-      <strong>{{ title }}</strong>
-      <p v-if="detail">{{ detail }}</p>
+      <strong class="state-title">{{ title }}</strong>
+      <p v-if="detail" class="state-detail">{{ detail }}</p>
     </div>
-    <div v-if="$slots.default" class="state-action"><slot /></div>
+    <div v-if="$slots.default" class="state-actions"><slot /></div>
   </div>
 </template>
 
 <style scoped>
-.interface-state {
-  display:grid;
-  justify-items:center;
-  gap:11px;
-  padding:clamp(18px,3vw,32px) 16px;
-  text-align:center;
-}
-.state-icon {
-  display:grid; place-items:center;
-  inline-size:42px; block-size:42px;
-  border:1px solid var(--line);
-  border-radius:var(--radius);
-  background:var(--ui-layer-raised);
-  color:var(--info);
-  font-size:19px;
-}
-.error .state-icon { color:var(--critical); background:var(--critical-soft); }
-.state-text { min-width:0; max-width:46ch; overflow-wrap:anywhere; }
-.state-text strong { font-family:var(--font-heading); font-size:14px; color:var(--text); }
-.state-text p { margin:4px 0 0; color:var(--text-3); font-size:12px; }
-.state-action { display:flex; flex-wrap:wrap; justify-content:center; gap:7px; }
-.state-skeleton { display:grid; gap:7px; width:min(280px,85%); }
-.state-skeleton i {
-  height:8px;
-  border-radius:8px;
-  background:var(--surface-3);
-  animation:state-pulse 1.4s ease-in-out infinite alternate;
-}
-.state-skeleton i:nth-child(2) { width:80%; animation-delay:100ms; }
-.state-skeleton i:nth-child(3) { width:57%; animation-delay:200ms; }
-@keyframes state-pulse { from { opacity:.5; } to { opacity:1; } }
+/* Layout, illustration, title/detail/action come from the shared
+   .empty-state/.loading-state/.error-state classes in theme.css. */
+.interface-state { gap: var(--space-3); }
+.state-text { min-width: 0; max-width: 46ch; overflow-wrap: anywhere; }
+.state-text strong { font-family: var(--font-heading); }
+.state-text p { margin: 4px 0 0; }
 </style>

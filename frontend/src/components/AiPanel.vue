@@ -8,11 +8,12 @@
 import { defineAsyncComponent, ref, reactive, computed, watch, nextTick, onUnmounted } from 'vue'
 import { api } from '../api/client'
 import AiContextPreview from './AiContextPreview.vue'
+import AiConsultStatusChip from './AiConsultStatusChip.vue'
 import InterfaceState from './InterfaceState.vue'
 import { feedback } from '../stores/interface'
 import { useTaskStore } from '../stores/task'
 import { renderMd } from '../utils/markdown'
-import { AI_STEPS, resolvePhase, stepIndexFor } from '../utils/aiStages'
+import { AI_STEPS, resolvePhase, resolveConsultStatus, stepIndexFor } from '../utils/aiStages'
 
 const AiExpertPicker = defineAsyncComponent(() => import('./AiExpertPicker.vue'))
 
@@ -37,6 +38,7 @@ onUnmounted(() => { reportController?.abort(); chatController?.abort() })
 
 const running = ref(false)
 const err = ref('')
+const stopped = ref(false)
 const copied = ref(false)
 
 const chat = ref([])
@@ -105,6 +107,28 @@ watch(phase, async () => {
 })
 
 const stepIndex = computed(() => stepIndexFor(phase.value))
+
+/* 会诊状态外显：未会诊 / 会诊中 / 已完成 / 失败可重试 / 未配置密钥。
+   只读 running / report / err / cfg.has_key 的派生值，不参与流程控制。 */
+const consultStatus = computed(() => resolveConsultStatus({
+  running: running.value,
+  report: report.value,
+  error: err.value,
+  hasKey: cfg.value.has_key,
+  stopped: stopped.value
+}))
+
+/* 会诊状态同步到 task store，供结论区芯片只读展示。面板按任务重挂载时
+   consultStatus 回到 idle/no-key，store 会跟着复位，与面板行为一致。 */
+watch(consultStatus, (value) => store.setAiConsultStatus(value), { immediate: true })
+
+function retryConsult() {
+  if (running.value) return
+  err.value = ''
+  stopped.value = false
+  previewOpen.value = true
+  scrollBody(true)
+}
 
 const taskName = computed(() => store.task?.file?.filename || store.task?.name || '')
 
@@ -185,6 +209,7 @@ async function runAnalyze(contextHash) {
 
   running.value = true
   err.value = ''
+  stopped.value = false
   report.value = ''
   reportContextHash.value = ''
   reportSeconds.value = ''
@@ -247,6 +272,7 @@ async function runAnalyze(contextHash) {
     scrollBody(true)
   } catch (e) {
     report.value = ''
+    stopped.value = e.name === 'AbortError'
     err.value = e.name === 'AbortError' ? '已停止接收报告。已发出的请求仍可能由服务端处理。' : e.message
     if (e.name !== 'AbortError') feedback('error')
   } finally {
@@ -389,6 +415,7 @@ function resetReport() {
   chat.value = []
   question.value = ''
   err.value = ''
+  stopped.value = false
   previewOpen.value = false
   scrollBody(true)
 }
@@ -473,6 +500,19 @@ onUnmounted(unlockPageScroll)
             </template>
           </nav>
 
+          <div v-if="view === 'flow' && canAnalyze" class="ai-status-strip" :data-status="consultStatus">
+            <AiConsultStatusChip :status="consultStatus" />
+            <p class="ai-status-text">
+              <template v-if="consultStatus === 'idle'">尚未开始会诊。规则诊断结论不受影响，先选视角、预览发送内容再决定。</template>
+              <template v-else-if="consultStatus === 'running'">正在生成研判报告，通常需要十几秒。结论仍以规则诊断为准。</template>
+              <template v-else-if="consultStatus === 'done'">研判报告已生成。请按报告中的证据编号回查抓包，结论仍以规则诊断为准。</template>
+              <template v-else-if="consultStatus === 'failed'">会诊失败，可以重试。失败原因见下方提示。</template>
+              <template v-else>未配置密钥，规则诊断可用。配置密钥后才能发起会诊。</template>
+            </p>
+            <button v-if="consultStatus === 'failed'" type="button" class="btn-mini" @click="retryConsult">重试会诊</button>
+            <button v-if="consultStatus === 'no-key'" type="button" class="btn-mini" @click="view = 'config'">去配置</button>
+          </div>
+
           <div ref="bodyRef" v-panel-change="phase" class="ai-body">
             <p v-if="err && view === 'flow' && !previewOpen" class="ai-msg bad" role="alert">{{ err }}</p>
             <div v-if="view === 'config'" class="ai-config">
@@ -546,6 +586,10 @@ onUnmounted(unlockPageScroll)
                 />
 
                 <div v-else-if="phase === 'choose'" class="consult-grid">
+                  <p v-if="!cfg.has_key" class="ai-nokey-banner" role="status">
+                    未配置密钥：可以先选视角、预览发送内容，发送前会提示配置，规则诊断不受影响。
+                    <button type="button" class="btn-mini" @click="view = 'config'">去配置</button>
+                  </p>
                   <section class="ai-block consult-roles">
                     <h3 class="ai-block-title">选择会诊视角</h3>
                     <p v-if="requestedExpert !== 'general'" class="ai-focus-note">当前页面建议：{{ profiles[requestedExpert][0] }}</p>
@@ -782,6 +826,43 @@ onUnmounted(unlockPageScroll)
 .ai-step-line { flex: 1; min-width: 8px; height: 1px; background: var(--line); }
 .ai-step-line.done { background: var(--ds-line); }
 
+/* ===== 会诊状态条（芯片 + 一句话状态） ===== */
+.ai-status-strip {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  padding: 10px 16px;
+  background: color-mix(in srgb, var(--status-ai) 7%, var(--surface));
+  border-bottom: 1px solid var(--line);
+}
+.ai-status-text {
+  flex: 1 1 220px;
+  margin: 0;
+  font-size: var(--fs-body, 13px);
+  line-height: 1.6;
+  color: var(--text-2);
+}
+.ai-status-strip .btn-mini { min-height: 28px; }
+.ai-nokey-banner {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 10px 12px;
+  font-size: var(--fs-body, 13px);
+  line-height: 1.6;
+  color: var(--warning);
+  background: var(--warning-soft);
+  border: 1px solid var(--line);
+  border-left: 2px solid var(--warning);
+  border-radius: 12px;
+}
+.ai-nokey-banner .btn-mini { min-height: 28px; }
+
 /* ===== 主体 ===== */
 .ai-body {
   flex: 1; min-height: 0;
@@ -795,7 +876,7 @@ onUnmounted(unlockPageScroll)
 .ai-block:last-of-type { padding-bottom: 4px; }
 .ai-block-title {
   margin: 0 0 8px;
-  font-size: 12px; font-weight: 650;
+  font-size: var(--fs-h, 15px); font-weight: 650;
   color: var(--text-2);
   letter-spacing: .01em;
 }
@@ -896,16 +977,16 @@ onUnmounted(unlockPageScroll)
   display: flex; align-items: center; gap: 10px;
   margin: 18px;
   padding: 12px 14px;
-  font-size: 12.5px; color: var(--text-2);
+  font-size: var(--fs-body, 13px); color: var(--text-2);
   background: var(--surface-2);
   border: 1px solid var(--line);
-  border-left: 2px solid var(--ds);
-  border-radius: var(--radius-sm);
+  border-left: 2px solid var(--status-ai);
+  border-radius: 12px;
 }
 .ai-dots { display: inline-flex; gap: 3px; }
 .ai-dots i {
   width: 4px; height: 4px; border-radius: 50%;
-  background: var(--ds);
+  background: var(--status-ai);
   animation: ai-dot 1.2s ease-in-out infinite;
 }
 .ai-dots i:nth-child(2) { animation-delay: .15s }
@@ -917,8 +998,9 @@ onUnmounted(unlockPageScroll)
 .ai-report {
   margin: 16px 18px 0;
   border: 1px solid var(--line);
-  border-radius: var(--radius);
+  border-radius: 14px;
   background: var(--surface);
+  box-shadow: var(--shadow-lift, var(--panel-shadow));
   overflow: hidden;
 }
 .ai-report-head {
@@ -938,7 +1020,7 @@ onUnmounted(unlockPageScroll)
 
 .ai-md {
   padding: 14px 16px 16px;
-  font-size: 12.5px; line-height: 1.82;
+  font-size: var(--fs-body, 13px); line-height: 1.82;
   color: var(--text-2);
   overflow-wrap: anywhere;
 }
@@ -1109,6 +1191,7 @@ onUnmounted(unlockPageScroll)
 @media (max-width: 620px) {
   .ai-drawer { width: 100%; }
   .ai-steps { padding-inline: 12px; }
+  .ai-status-strip { padding-inline: 12px; }
   .ai-block, .ai-config { padding-inline: 14px; }
   .ai-report, .ai-thread { margin-inline: 14px; }
   .ai-composer { padding-inline: 12px; }
@@ -1118,7 +1201,7 @@ onUnmounted(unlockPageScroll)
   .ai-md { padding: 12px 13px 14px; }
   .ai-composer-warn { margin-left: 0; }
 }
- .ai-head { border-top:2px solid var(--brand); }
+ .ai-head { border-top:2px solid var(--status-ai); }
 .ai-step.on i { background:var(--status-ai); border-color:var(--status-ai); color:var(--bg); }
 .ai-focus-note { color:var(--ds-lt); font-size:12px; margin:4px 0; }
 
@@ -1131,11 +1214,11 @@ onUnmounted(unlockPageScroll)
   .consult-grid .ai-facts { grid-template-columns:repeat(3,minmax(0,1fr)); }
 }
 
-.ai-head { padding:16px 20px; background:linear-gradient(110deg,var(--ds-soft),var(--surface) 72%); border-top-color:var(--ds); }
+.ai-head { padding:16px 20px; background:linear-gradient(110deg,color-mix(in srgb, var(--status-ai) 12%, var(--surface)),var(--surface) 72%); border-top-color:var(--status-ai); }
 .ai-run > .btn.primary { color:#fff; background:var(--ds-dk); border-color:var(--ds-dk); }
 .ai-run > .btn.primary:hover { filter:brightness(1.12); }
 .ai-mark, .perspective-logo { background:var(--ds-soft); }
-.ai-head-text strong { font-size:18px; letter-spacing:-.025em; }
+.ai-head-text strong { font-size:var(--fs-title, 19px); letter-spacing:-.025em; }
 .ai-mark { width:40px; height:40px; border-radius:12px; background:var(--surface); }
 .ai-mark img { width:26px; }
 .consult-grid .perspective { overflow:hidden; padding:0; }
@@ -1150,7 +1233,7 @@ onUnmounted(unlockPageScroll)
 .perspective-body li::marker { color:var(--brand-lt); }
 .ai-run .btn svg { width:15px; }
 .ai-composer .ai-send { display:inline-flex; align-items:center; justify-content:center; gap:5px; width:auto; padding:0 12px; font:inherit; font-weight:600; }
-.ai-composer .ai-send:enabled,.ai-run .btn.primary { background:var(--brand); color:white; }
+.ai-composer .ai-send:enabled,.ai-run .btn.primary { background:var(--ds-dk); color:white; }
 @media(min-width:1000px){.consult-grid .consult-roles { background:var(--surface); padding:12px 8px; }.consult-roles .ai-block-title { padding:4px 8px; }}
 @media(max-width:999px){.consult-grid .perspective { margin:16px 16px 0; border:1px solid var(--line); border-radius:var(--radius); }}
 @media(prefers-reduced-motion:no-preference){.perspective-body { animation:perspective-in var(--dur-lg) var(--ease-out); } @keyframes perspective-in { from {opacity:.4; transform:translateY(4px)} to {opacity:1; transform:translateY(0)} }}

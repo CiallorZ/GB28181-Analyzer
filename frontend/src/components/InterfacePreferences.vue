@@ -42,45 +42,45 @@ import { feedback, hapticsAvailable, preferences, setPreference } from '../store
 </template>
 
 <style scoped>
-.card-head h2 { font-size:var(--text-size,14px); margin:0; }
-.preference-list { padding-block:0; }
+.card-head h2 { font-size: var(--fs-h); margin: 0; }
+.preference-list { padding-block: 0; }
 .preference {
-  padding:var(--ui-row-y) 0;
-  min-height:57px;
-  display:flex;
-  justify-content:space-between;
-  align-items:center;
-  gap:16px;
+  padding: var(--ui-row-y) 0;
+  min-height: 57px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
 }
-.preference + .preference { border-top:1px solid var(--line); }
-.preference label { font-size:13px; font-weight:650; }
-.preference p { margin:2px 0 0; font-size:12px; color:var(--text-3); }
-.preference .inp { min-width:88px; }
+.preference + .preference { border-top: 1px solid var(--line); }
+.preference label { font-size: var(--fs-body); font-weight: 650; }
+.preference p { margin: 2px 0 0; font-size: var(--fs-sm); color: var(--text-3); }
+.preference .inp { min-width: 88px; }
 .preference input[role=switch] {
-  appearance:none;
-  margin:0;
-  flex:none;
-  inline-size:36px; block-size:21px;
-  display:grid; align-items:center;
-  padding-inline:3px;
-  border:1px solid var(--line-strong);
-  border-radius:30px;
-  background:var(--surface-3);
-  cursor:pointer;
-  transition:background-color 150ms var(--ease),border-color 150ms var(--ease);
+  appearance: none;
+  margin: 0;
+  flex: none;
+  inline-size: 44px; block-size: 28px;
+  display: grid; align-items: center;
+  padding-inline: 3px;
+  border: 1px solid var(--line-strong);
+  border-radius: 30px;
+  background: var(--surface-3);
+  cursor: pointer;
+  transition: background-color 150ms var(--ease), border-color 150ms var(--ease);
 }
 .preference input[role=switch]::before {
-  content:'';
-  width:13px; height:13px;
-  border-radius:50%;
-  background:var(--text-2);
-  transition:translate 150ms var(--ease);
+  content: '';
+  width: 20px; height: 20px;
+  border-radius: 50%;
+  background: var(--text-2);
+  transition: translate 150ms var(--ease);
 }
-.preference input[role=switch]:checked { background:var(--ds-dk); border-color:var(--ds-dk); }
-.preference input[role=switch]:checked::before { translate:15px 0; background:white; }
+.preference input[role=switch]:checked { background: var(--ds-dk); border-color: var(--ds-dk); }
+.preference input[role=switch]:checked::before { translate: 18px 0; background: white; }
 .preference input[role=switch]:disabled { opacity:.55; cursor:default; }
 .material-picker { margin:0; padding:12px 0 16px; border:0; border-bottom:1px solid var(--line); min-width:0; }
-.material-picker legend { font-size:13px; font-weight:650; padding-top:14px; }
+.material-picker legend { font-size: var(--fs-body); font-weight: 650; padding-top: 14px; }
 .material-options { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; max-width:490px; }
 .material-options label { position:relative; padding:7px; background:var(--surface); border:1px solid var(--line-2); border-radius:var(--radius); cursor:pointer; }
 .material-options label.chosen { border-color:var(--brand-lt); }
@@ -90,5 +90,5 @@ import { feedback, hapticsAvailable, preferences, setPreference } from '../store
 .miniature i { grid-column:1/-1; width:40%; background:var(--text-3); border-radius:2px; }
 .miniature b { background:var(--surface); border:1px solid var(--line-2); border-radius:3px; }
 .miniature.swiss { border-top:2px solid var(--brand); }.miniature.swiss i { background:var(--brand); }.miniature.glass { background:linear-gradient(115deg,var(--bg-selected),var(--ds-soft)); }.miniature.glass b { background:color-mix(in srgb,var(--surface) 50%,transparent); }
-.material-name { display:flex; align-items:center; justify-content:space-between; margin:6px 1px 0; font-size:12px; }.material-name svg { width:14px;height:14px;color:var(--brand-lt); }
+.material-name { display: flex; align-items: center; justify-content: space-between; margin: 6px 1px 0; font-size: var(--fs-sm); }.material-name svg { width: 14px; height: 14px; color: var(--brand-lt); }
 </style>
