@@ -309,7 +309,7 @@ code, .mono {
 }
 
 /* ---- 尺寸 ---- */
-.btn.xs { height: 22px; padding: 0 8px; font-size: 11.5px; gap: 4px; }
+.btn.xs { height: 28px; padding: 0 8px; font-size: 11.5px; gap: 4px; }
 .btn.sm { height: 28px; padding: 0 11px; font-size: 12px; gap: 5px; }
 .btn.lg { height: 42px; padding: 0 22px; font-size: 14px; border-radius: var(--radius); }
 .btn.xs .ico, .btn.sm .ico { width: 12px; height: 12px; }
@@ -379,7 +379,7 @@ code, .mono {
   flex: none;
 }
 .btn.icon.sm { width: 28px; }
-.btn.icon.xs { width: 22px; }
+.btn.icon.xs { width: 28px; height: 28px; }
 .btn.icon .ico { width: 15px; height: 15px; }
 .btn.icon.sm .ico, .btn.icon.xs .ico { width: 13px; height: 13px; }
 
