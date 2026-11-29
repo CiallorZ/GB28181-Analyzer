@@ -4,6 +4,7 @@ import { loadECharts } from '../utils/chartLoader'
 import { chartPalette, seriesPalette } from '../utils/chartTheme'
 import { bindChartResize } from '../utils/chartResize'
 import { api } from '../api/client'
+import { metricTone, THRESHOLDS } from '../utils/metrics'
 import AiFocusButton from '../components/AiFocusButton.vue'
 import PageNav from '../components/PageNav.vue'
 import VideoPlayer from '../components/VideoPlayer.vue'
@@ -215,6 +216,13 @@ const stats = computed(() => {
 
 const fmt = (v, d = 2) => v == null ? '—' : Number(v).toFixed(d)
 
+// 抖动与静默的判定阈值集中到 utils/metrics，保证与诊断规则同一量级，
+// 同一事实在媒体页与会话详情显示同样的颜色。
+const jitterTone = computed(() =>
+  metricTone(stats.value.maxJitter, THRESHOLDS.jitterMs))
+const silenceTone = computed(() =>
+  metricTone(stats.value.maxSilence, THRESHOLDS.silenceSeconds))
+
 let unbindResize = null
 onMounted(async () => {
   window.addEventListener('alma-theme-changed', render)
@@ -266,9 +274,9 @@ watch([activeMetric, streams, loading], async () => {
             <span v-if="stats.avgBitrate != null" class="kpi-unit">kbps</span>
           </div>
         </div>
-        <div class="kpi" :class="stats.maxJitter > 50 ? 'warning' : 'ok'">
+        <div class="kpi" :class="jitterTone">
           <div class="kpi-label">峰值抖动</div>
-          <div class="kpi-value" :class="stats.maxJitter == null ? 'na' : (stats.maxJitter > 50 ? 'warning' : 'ok')">
+          <div class="kpi-value" :class="jitterTone">
             {{ stats.maxJitter != null ? fmt(stats.maxJitter, 2) : '无媒体' }}
             <span v-if="stats.maxJitter != null" class="kpi-unit">ms</span>
           </div>
@@ -284,9 +292,9 @@ watch([activeMetric, streams, loading], async () => {
           <div class="kpi-label">乱序 / 重复</div>
           <div class="kpi-value">{{ stats.totalOoo }} / {{ stats.totalDup }}</div>
         </div>
-        <div class="kpi" :class="stats.maxSilence > 3 ? 'warning' : ''">
+        <div class="kpi" :class="silenceTone">
           <div class="kpi-label">最大静默</div>
-          <div class="kpi-value" :class="stats.maxSilence == null ? 'na' : (stats.maxSilence > 3 ? 'warning' : 'ok')">
+          <div class="kpi-value" :class="silenceTone">
             {{ stats.maxSilence != null ? fmt(stats.maxSilence, 2) : '无媒体' }}
             <span v-if="stats.maxSilence != null" class="kpi-unit">s</span>
           </div>

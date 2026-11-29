@@ -5,6 +5,14 @@ import { loadECharts } from '../utils/chartLoader'
 import { chartBase as baseOption, chartPalette } from '../utils/chartTheme'
 import { bindChartResize } from '../utils/chartResize'
 import { api } from '../api/client'
+import {
+  countTone,
+  endReasonTone as endReasonToneOf,
+  mediaTone as mediaToneOf,
+  metricTone,
+  signalTone as signalToneOf,
+  THRESHOLDS
+} from '../utils/metrics'
 import { useTaskStore } from '../stores/task'
 import SipLadder from '../components/SipLadder.vue'
 import PageNav from '../components/PageNav.vue'
@@ -27,6 +35,21 @@ const err = ref('')
 const selectedMsg = ref(null)
 const filterMethod = ref('')
 const filterCallId = ref('')
+
+// 判定语义集中在 utils/metrics：同一事实在各页面显示同样的颜色。
+const signalTone = computed(() => signalToneOf(session.value?.signal_status))
+const mediaTone = computed(() => mediaToneOf(session.value?.media_status))
+const endReasonTone = computed(() => endReasonToneOf(session.value?.end_reason))
+const diagnosticTone = computed(() => countTone(
+  session.value?.critical_count || 0, session.value?.warning_count || 0))
+const firstMediaTone = computed(() => metricTone(
+  session.value?.first_media_latency == null
+    ? null : session.value.first_media_latency * 1000,
+  THRESHOLDS.firstMediaMs))
+const firstKeyframeTone = computed(() => metricTone(
+  session.value?.first_keyframe_latency == null
+    ? null : session.value.first_keyframe_latency * 1000,
+  THRESHOLDS.firstKeyframeMs))
 
 // 子请求各自独立，任一失败只影响对应板块
 const panelErrors = ref({ sip: null, timeline: null, media: null, metrics: null, diagnostics: null })
@@ -241,13 +264,13 @@ onUnmounted(() => {
         </div>
         <div class="kpi">
           <div class="kpi-label">信令状态</div>
-          <div class="kpi-value" :class="session.signal_status === 'success' ? 'ok' : 'critical'">
+          <div class="kpi-value" :class="signalTone">
             {{ { success: '成功', failed: '失败', incomplete: '不完整', unknown: '未知' }[session.signal_status] }}
           </div>
         </div>
         <div class="kpi">
           <div class="kpi-label">媒体状态</div>
-          <div class="kpi-value" :class="session.media_status === 'received' ? 'ok' : 'critical'">
+          <div class="kpi-value" :class="mediaTone">
             {{ { received: '已收到', no_media: '无媒体', undecodable: '不可解码', unknown: '未知' }[session.media_status] }}
           </div>
         </div>
@@ -264,14 +287,14 @@ onUnmounted(() => {
         </div>
         <div class="kpi">
           <div class="kpi-label">首媒体包</div>
-          <div class="kpi-value" :class="session.first_media_latency == null ? 'na' : 'warning'">
+          <div class="kpi-value" :class="firstMediaTone">
             {{ session.first_media_latency != null ? fmt(session.first_media_latency, 3) : '无媒体' }}
             <span v-if="session.first_media_latency != null" class="kpi-unit">s</span>
           </div>
         </div>
         <div class="kpi">
           <div class="kpi-label">首关键帧（估算）</div>
-          <div class="kpi-value" :class="session.first_keyframe_latency == null ? 'na' : ''"
+          <div class="kpi-value" :class="firstKeyframeTone"
                title="按首个关键帧在流内的偏移估算，不是播放器实际显示时间">
             {{ session.first_keyframe_latency != null
               ? fmt(session.first_keyframe_latency, 3) : '无法计算' }}
@@ -280,13 +303,13 @@ onUnmounted(() => {
         </div>
         <div class="kpi">
           <div class="kpi-label">结束原因</div>
-          <div class="kpi-value" style="font-size:14px" :class="session.end_reason === 'normal' ? 'ok' : 'warning'">
+          <div class="kpi-value" style="font-size:14px" :class="endReasonTone">
             {{ { normal: '正常', abnormal: '异常', capture_ended: '抓包结束', unknown: '未知' }[session.end_reason] }}
           </div>
         </div>
         <div class="kpi">
           <div class="kpi-label">诊断</div>
-          <div class="kpi-value" :class="session.critical_count ? 'critical' : (session.warning_count ? 'warning' : 'ok')">
+          <div class="kpi-value" :class="diagnosticTone">
             {{ session.diagnostic_count }}
           </div>
         </div>
