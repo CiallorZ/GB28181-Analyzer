@@ -90,8 +90,9 @@ watch(() => props.messages, (next, prev) => {
       keep = next.findIndex(m => m.packet_id === previous.packet_id)
     }
   }
-  selected.value = null
-  select(0)
+  // 保留同一条消息的选中状态；找不到时回到第 0 条。
+  selected.value = keep >= 0 ? keep : 0
+  select(selected.value)
   page.value = keep < 0 ? 1 : pageForIndex(keep, size.value)
 })
 // 原地增删（引用不变）或窗口尺寸变化时仍需夹紧页码，并尽量保留选中项。
