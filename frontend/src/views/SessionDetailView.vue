@@ -22,6 +22,8 @@ const visibleTimeline = computed(() => showAllEvents.value ? timeline.value : ti
 const streams = ref([])
 const metrics = ref([])
 const diagnostics = ref([])
+const diagnosticsTotal = ref(0) // 会话诊断总数（接口返回的 total），用于截断提示
+const diagnosticsTruncated = computed(() => diagnosticsTotal.value > diagnostics.value.length)
 const loading = ref(true)
 const err = ref('')
 const selectedMsg = ref(null)
@@ -36,7 +38,9 @@ const panelRequests = {
   timeline: api.sessionTimeline,
   media: api.sessionMedia,
   metrics: api.sessionMetrics,
-  diagnostics: api.sessionDiagnostics
+  // 会话诊断默认只取前 50 条会静默截断：按诊断列表同上限取前 200 条，
+  // 仍不够时在界面注明总数，不让用户以为这就是全部。
+  diagnostics: (id) => api.sessionDiagnostics(id, { page_size: 200 })
 }
 
 const charts = {}
@@ -91,7 +95,10 @@ async function loadPanels() {
       else if (key === 'timeline') timeline.value = items
       else if (key === 'media') streams.value = items
       else if (key === 'metrics') metrics.value = items
-      else if (key === 'diagnostics') diagnostics.value = items
+      else if (key === 'diagnostics') {
+        diagnostics.value = items
+        diagnosticsTotal.value = result.value?.total ?? items.length
+      }
       panelErrors.value[key] = null
     } else {
       panelErrors.value[key] = result.reason?.message || '该板块加载失败'
@@ -115,7 +122,10 @@ async function retryPanel(key) {
     else if (key === 'timeline') timeline.value = items
     else if (key === 'media') streams.value = items
     else if (key === 'metrics') metrics.value = items
-    else if (key === 'diagnostics') diagnostics.value = items
+    else if (key === 'diagnostics') {
+      diagnostics.value = items
+      diagnosticsTotal.value = res?.total ?? items.length
+    }
     if (key === 'metrics') {
       await nextTick()
       if (active) renderCharts()
@@ -208,6 +218,9 @@ function downloadSvg() {
 
 const fmt = (v, d = 3) => v == null ? '—' : Number(v).toFixed(d)
 
+// 诊断等级中文映射，与工作台诊断区同一口径，不再直接渲染英文原文。
+const SEV_LABEL = { critical: '严重', warning: '警告', info: '提示', unknown: '未知' }
+
 let active = true
 let unbindResize = null
 onMounted(async () => {
@@ -230,7 +243,12 @@ onUnmounted(() => {
       :sub="session ? `${session.device_id || '未知设备'} · ${session.session_type === 'live' ? '实时点播' : '回放'} · ${session.start_time?.toFixed(2)}s 开始` : ''"
       :crumbs="[{label:'工作台', to:'/'}, {label:session ? '任务 #'+session.task_id : '历史任务', to:session ? '/tasks/'+session.task_id : '/tasks'}, {label:`会话 #${sid}`}]" />
 
-    <div v-if="err" class="err-box mb-14">{{ err }}</div>
+    <div v-if="err" class="error-state mb-14" role="alert">
+      <div class="state-illustration" aria-hidden="true"><AppIcon name="warning" /></div>
+      <p class="state-title">会话加载失败</p>
+      <p class="state-detail">{{ err }}</p>
+      <div class="state-actions"><router-link to="/tasks" class="btn sm">返回历史任务</router-link></div>
+    </div>
 
     <template v-if="session">
       <!-- 会话摘要 -->
@@ -354,7 +372,11 @@ onUnmounted(() => {
                     @click="gotoPacket(event.packet_id || event.related_packet_ids[0])">查看报文</button>
           </li>
         </ol>
-        <div v-else class="empty">没有可定位时间的事件</div>
+        <div v-else class="empty-state bare">
+          <div class="state-illustration" aria-hidden="true"><AppIcon name="info" /></div>
+          <p class="state-title">没有可定位时间的事件</p>
+          <p class="state-detail">该会话没有带时间戳的信令或媒体事件，可查看下方时序图。</p>
+        </div>
       </section>
 
       <!-- SIP 时序图 -->
@@ -391,8 +413,10 @@ onUnmounted(() => {
             该板块加载失败{{ panelErrors.metrics ? `：${panelErrors.metrics}` : '' }}
           </div>
           <div class="chart-md" id="chart-bitrate"></div>
-          <div v-if="!panelErrors.metrics && !metrics.some(m => m.bitrate_series?.length)" class="empty">
-            无媒体流，无法计算码率
+          <div v-if="!panelErrors.metrics && !metrics.some(m => m.bitrate_series?.length)" class="empty-state bare">
+            <div class="state-illustration" aria-hidden="true"><AppIcon name="wave" /></div>
+            <p class="state-title">无媒体流，无法计算码率</p>
+            <p class="state-detail">该会话没有可用的码率采样。</p>
           </div>
         </div>
         <div class="card">
@@ -405,8 +429,10 @@ onUnmounted(() => {
             该板块加载失败{{ panelErrors.metrics ? `：${panelErrors.metrics}` : '' }}
           </div>
           <div class="chart-md" id="chart-jitter"></div>
-          <div v-if="!panelErrors.metrics && !metrics.some(m => m.jitter_series?.length)" class="empty">
-            无媒体流，无法计算抖动
+          <div v-if="!panelErrors.metrics && !metrics.some(m => m.jitter_series?.length)" class="empty-state bare">
+            <div class="state-illustration" aria-hidden="true"><AppIcon name="wave" /></div>
+            <p class="state-title">无媒体流，无法计算抖动</p>
+            <p class="state-detail">该会话没有可用的抖动采样。</p>
           </div>
         </div>
       </div>
@@ -452,9 +478,13 @@ onUnmounted(() => {
               </tr>
             </tbody>
           </table>
-          <div v-else class="empty">
-            未发现该会话的媒体流
-            <div class="hint">可能是媒体未经过抓包点，或媒体端口未建立连接</div>
+          <div v-else class="empty-state bare">
+            <div class="state-illustration" aria-hidden="true"><AppIcon name="wave" /></div>
+            <p class="state-title">未发现该会话的媒体流</p>
+            <p class="state-detail">可能是媒体未经过抓包点，或媒体端口未建立连接。</p>
+            <div class="state-actions">
+              <router-link :to="{ name: 'media', query: { task: session.task_id } }" class="btn sm">查看媒体分析</router-link>
+            </div>
           </div>
         </div>
       </div>
@@ -463,7 +493,7 @@ onUnmounted(() => {
       <div class="card mb-16">
         <div class="card-head">
           诊断结论
-          <span class="count-badge">{{ diagnostics.length }}</span>
+          <span class="count-badge">{{ diagnosticsTotal }} 条</span>
           <span class="spacer"></span>
           <button v-if="panelErrors.diagnostics" class="btn-mini" @click="retryPanel('diagnostics')">重试</button>
         </div>
@@ -471,10 +501,13 @@ onUnmounted(() => {
           该板块加载失败{{ panelErrors.diagnostics ? `：${panelErrors.diagnostics}` : '' }}
         </div>
         <div v-else class="card-body">
+          <p v-if="diagnosticsTruncated" class="trunc-note">
+            仅显示前 {{ diagnostics.length }} 条，共 {{ diagnosticsTotal }} 条诊断事件。
+          </p>
           <div v-if="diagnostics.length" class="diag-list">
             <div v-for="d in diagnostics" :key="d.id" class="diag" :class="d.severity">
               <div class="diag-head">
-                <span class="badge" :class="d.severity">{{ d.severity }}</span>
+                <span class="badge" :class="d.severity">{{ SEV_LABEL[d.severity] || d.severity }}</span>
                 <span class="diag-rule mono">{{ d.rule_id }}</span>
                 <span class="diag-title">{{ d.title }}</span>
                 <span class="spacer"></span>
@@ -500,9 +533,13 @@ onUnmounted(() => {
               </div>
             </div>
           </div>
-          <div v-else class="empty">
-            未发现异常
-            <div class="hint">规则引擎未在该会话中检测到问题</div>
+          <div v-else class="empty-state bare">
+            <div class="state-illustration" aria-hidden="true"><AppIcon name="check" /></div>
+            <p class="state-title">未发现异常</p>
+            <p class="state-detail">规则引擎未在该会话中检测到问题。</p>
+            <div class="state-actions">
+              <router-link :to="{ name: 'diagnostics', query: { task: session.task_id } }" class="btn sm">查看全部诊断</router-link>
+            </div>
           </div>
         </div>
       </div>
@@ -546,11 +583,22 @@ onUnmounted(() => {
       </div>
     </template>
 
-    <div v-else-if="loading" class="empty">加载中…</div>
+    <div v-else-if="loading" class="loading-state" role="status">
+      <div class="state-illustration" aria-hidden="true"><span class="spin"></span></div>
+      <p class="state-title">加载中…</p>
+    </div>
   </div>
 </template>
 
 <style scoped>
+/* 内容区卡片化：1px 线框、12px 圆角、面板阴影；数字等宽。 */
+.card { border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--panel-shadow); }
+.kpi { border-radius: 12px; }
+.num, .mono, .mono-sm, .kpi-mono, .event-time, .count-badge { font-variant-numeric: tabular-nums; }
+.tbl tbody td { padding-top: 11px; padding-bottom: 11px; }
+
+/* 状态样式由 theme.css 全局定义；嵌在卡片内的空态用 .bare 变体去框线。 */
+
 .event-timeline { list-style: none; padding: 8px 18px 16px; }
 .event-timeline li { display: grid; grid-template-columns: 76px 10px minmax(0,1fr) auto; gap: 12px; align-items: baseline; padding: 10px 0; border-bottom: 1px solid var(--line); }
 .event-timeline li:last-child { border-bottom: 0; }
@@ -606,6 +654,10 @@ onUnmounted(() => {
   background: var(--surface-3); color: var(--text-3);
 }
 
+.trunc-note {
+  font-size: 12px; color: var(--text-3); line-height: 1.6; margin: 0 0 10px;
+}
+
 .mini-select, .mini-input {
   height: 26px; padding: 0 8px;
   background: var(--surface-2); border: 1px solid var(--line);
@@ -626,8 +678,8 @@ onUnmounted(() => {
 
 .diag-list { display: flex; flex-direction: column; gap: 12px; }
 .diag {
-  background: transparent; border-radius: 0;
-  padding: 12px 0 12px 13px; border-left: 2px solid var(--text-4);
+  background: transparent; border-radius: 12px;
+  padding: 12px 12px 12px 13px; border-left: 2px solid var(--text-4);
   border-top: 1px solid var(--line);
 }
 .diag:last-child { border-bottom: 1px solid var(--line); }

@@ -40,6 +40,11 @@ const purgePreview = computed(() => {
 })
 const purgeNotice = ref(null) // 首次出现清理预告时弹一次的告知框内容
 const PURGE_NOTICE_KEY = 'gb28181-purge-preview-noticed'
+// 预告名单摘要（任务 id 集合）：名单不变时不再重复提示，新增将被清理的
+// 任务导致摘要变化时再次提示。
+function purgePreviewDigest() {
+  return purgePreview.value.map(p => p.task_id).sort((a, b) => a - b).join(',')
+}
 
 /* ---- 自定义确认框（promise 式，替代原生 confirm()） ---- */
 const confirmState = ref(null)
@@ -59,14 +64,20 @@ function resolveConfirm(ok) {
 async function loadStorage() {
   try {
     storage.value = await api.storageUsage()
-    // 清理预告首次出现时弹一次明确告知（localStorage 标记，只提示一次）。
-    if (purgePreview.value.length && !localStorage.getItem(PURGE_NOTICE_KEY)) {
-      localStorage.setItem(PURGE_NOTICE_KEY, '1')
-      purgeNotice.value = {
-        title: '自动清理将删除部分任务文件',
-        body: '按当前保留策略，下次自动清理会删除以下任务的上传抓包、报文索引与重建视频（只保留任务记录与统计数据）：\n'
-          + purgePreview.value.map(p => `任务 #${p.task_id}：${p.reason || '超出保留范围'}`).join('\n')
-          + '\n如需保留，请到设置页调整保留策略。'
+    // 清理预告出现时提示一次；已提示过的预告名单摘要存在 localStorage，
+    // 名单变化（新增将被清理的任务）时摘要不同，会再次提示。
+    if (purgePreview.value.length) {
+      const digest = purgePreviewDigest()
+      let noticed = ''
+      try { noticed = localStorage.getItem(PURGE_NOTICE_KEY) || '' } catch { noticed = '' }
+      if (noticed !== digest) {
+        try { localStorage.setItem(PURGE_NOTICE_KEY, digest) } catch { /* 忽略存储失败 */ }
+        purgeNotice.value = {
+          title: '自动清理将删除部分任务文件',
+          body: '按当前保留策略，下次自动清理会删除以下任务的上传抓包、报文索引与重建视频（只保留任务记录与统计数据）：\n'
+            + purgePreview.value.map(p => `任务 #${p.task_id}：${p.reason || '超出保留范围'}`).join('\n')
+            + '\n如需保留，请到设置页调整保留策略。'
+        }
       }
     }
   } catch { storage.value = null }
@@ -363,10 +374,13 @@ onMounted(loadStorage)
   flex-wrap: wrap;
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: var(--radius);
+  border-radius: 12px;
+  box-shadow: var(--panel-shadow);
   padding: 14px 18px;
   margin-bottom: 16px;
 }
+.task-list { border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--panel-shadow); }
+.purge-preview { border-radius: 12px; box-shadow: var(--panel-shadow); }
 .sc-left { display:flex; align-items:center; gap:13px; flex:1 1 230px; min-width:0; }
 .task-list .table-scroll { overflow:auto; }
 .task-list table { min-width:690px; }
@@ -388,11 +402,11 @@ onMounted(loadStorage)
 }
 .sc-icon svg { width: 17px; height: 17px; }
 .sc-info { min-width: 0; }
-.sc-title { font-size: 13px; color: var(--text-2); }
-.sc-title b { color: var(--text); font-size: 15px; font-weight: 680; }
-.sc-detail { margin-top: 3px; }
-.sc-policy { font-size: 11.5px; color: var(--text-4); margin-top: 4px; }
-.sc-policy b { color: var(--text-3); font-weight: 600; }
+.sc-title { font-size: var(--fs-body, 13px); color: var(--text-2); }
+.sc-title b { color: var(--text); font-size: var(--fs-h, 15px); font-weight: 680; font-variant-numeric: tabular-nums; }
+.sc-detail { margin-top: 3px; font-variant-numeric: tabular-nums; }
+.sc-policy { font-size: var(--fs-sm, 12px); color: var(--text-4); margin-top: 4px; }
+.sc-policy b { color: var(--text-3); font-weight: 600; font-variant-numeric: tabular-nums; }
 .sc-acts { display: flex; gap: 7px; flex-wrap: wrap; }
 .sc-msg {
   width: 100%; font-size: 12px; color: var(--ok);
@@ -400,7 +414,8 @@ onMounted(loadStorage)
 }
 
  .task-list .tbl th { position:sticky; top:0; z-index:1; }
-.task-list .tbl td { height:36px; }
+.task-list .tbl td { height:40px; padding-top:11px; padding-bottom:11px; }
+.task-list .tbl td.num, .task-list .tbl td.mono, .task-list .tbl td.mono-sm { font-variant-numeric: tabular-nums; }
 .task-list .tbl th { white-space:nowrap; }
 .storage-meter { display:block; width:min(300px,100%); height:9px; margin:6px 0; }
 .storage-meter::-webkit-meter-bar { background:var(--line); border:0; }

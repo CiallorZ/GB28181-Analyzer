@@ -79,8 +79,11 @@ function create() {
           </fieldset>
         </div>
 
-        <p v-if="busy" class="hint" role="status">正在读取数据…</p>
-        <p v-else-if="tasks.length < 2" class="hint">至少需要两个已完成的任务才能创建对比。</p>
+        <div v-if="busy" class="loading-state bare" role="status">
+          <div class="state-illustration" aria-hidden="true"><span class="spin"></span></div>
+          <p class="state-title">正在读取数据…</p>
+        </div>
+        <p v-else-if="tasks.length < 2" class="hint">至少需要两个已完成的任务才能创建对比。<router-link to="/tasks">查看历史任务</router-link></p>
         <p v-if="error" class="err-box mt-14" role="alert">{{ error }}</p>
 
         <div class="form-actions">
@@ -98,9 +101,10 @@ function create() {
         <span class="count-badge">{{ total }} 个</span>
       </div>
       <div class="card-body tight">
-        <div v-if="!busy && !history.length" class="empty">
-          暂无对比快照
-          <div class="hint">选择两个已完成的任务创建对比，即可并排核对信令与媒体指标。</div>
+        <div v-if="!busy && !history.length" class="empty-state bare">
+          <div class="state-illustration" aria-hidden="true"><AppIcon name="compare" /></div>
+          <p class="state-title">暂无对比快照</p>
+          <p class="state-detail">选择两个已完成的任务创建对比，即可并排核对信令与媒体指标。</p>
         </div>
         <ul v-else class="history-list">
           <li v-for="h in history" :key="h.id">
@@ -124,9 +128,15 @@ function create() {
 </template>
 
 <style scoped>
+/* 内容区卡片化：1px 线框、12px 圆角、面板阴影；数字等宽。 */
+.card { border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--panel-shadow); }
+.num, .mono, .mono-sm, .history-list time { font-variant-numeric: tabular-nums; }
+
+/* 状态样式由 theme.css 全局定义；嵌在卡片内的空态用 .bare 变体去框线。 */
+
 .page { max-width: 1240px; }
 fieldset {
-  border: 1px solid var(--line); border-radius: var(--radius);
+  border: 1px solid var(--line); border-radius: 12px;
   padding: 12px 14px; min-width: 0; margin: 0;
 }
 legend { padding: 0 6px; color: var(--text-3); font-size: 11.5px; font-weight: 600; letter-spacing: .02em; }

@@ -95,22 +95,9 @@ function topSeverity(events) {
 const EV_LABEL = { confirmed: '已确认', suspected: '疑似', insufficient: '证据不足' }
 const EV_CLS = { confirmed: 'ok', suspected: 'warning', insufficient: 'unknown' }
 
-// 结构化结论为附加字段：缺失时完全回退，规则表 / 筛选行为不变。
-const verdict = computed(() => {
-  const v = store.task?.summary?.verdict
-  return v && typeof v === 'object' && v.status && v.headline ? v : null
-})
-const VD_STATUS = {
-  blocked: { label: '存在阻断问题', icon: 'warning' },
-  attention: { label: '需关注', icon: 'warning' },
-  observation: { label: '待观察', icon: 'info' },
-  healthy: { label: '已确认正常', icon: 'check' }
-}
-const VD_CONFIDENCE = { confirmed: '已确认', suspected: '疑似', insufficient: '证据不足' }
-const verdictStatusKey = computed(() => verdict.value && VD_STATUS[verdict.value.status] ? verdict.value.status : 'observation')
-const verdictStatus = computed(() => VD_STATUS[verdictStatusKey.value])
-const verdictConfidence = computed(() => VD_CONFIDENCE[verdict.value?.confidence] || '')
-const verdictActions = computed(() => (verdict.value?.actions || []).slice(0, 3))
+// F1 收敛：诊断页不再复述完整结论，只留计数条 + 链回洞察页。
+// 最高等级取严重度排序后的首条（与下方“优先排查”同一条），结论原文只在洞察页。
+const highestSeverity = computed(() => sorted.value[0]?.severity || null)
 
 function toggle(id) {
   expanded.value[id] = !expanded.value[id]
@@ -131,7 +118,7 @@ watch([() => store.currentTaskId, sevFilter, ruleFilter], () => load(), { immedi
       :sub="`任务 #${store.currentTaskId || '未选择'} · ${loading && !page ? '正在读取诊断' : err && !page ? '诊断读取失败' : `共 ${total} 条诊断`}`"
       :crumbs="[{label:'工作台', to:'/'}, {label:'分析结论'}]">
       <template #actions>
-        <AiFocusButton focus="field" label="DeepSeek · 生成排障步骤" />
+        <AiFocusButton focus="field" label="用 AI 复核本页结论" />
         <select aria-label="诊断等级" v-model="sevFilter" class="inp sm">
           <option value="">全部等级</option>
           <option value="critical">严重</option>
@@ -152,26 +139,31 @@ watch([() => store.currentTaskId, sevFilter, ruleFilter], () => load(), { immedi
       <MetricCard label="媒体流" icon="wave" :value="store.task.summary?.total_streams" />
       <MetricCard label="诊断事件" icon="warning" :value="ruleStats?.total" />
     </section>
-    <div v-if="err" class="err-box flat" role="alert">{{ err }} <button class="btn" @click="load(page > 0)">重试</button></div>
+    <div v-if="err" class="error-state" role="alert">
+      <div class="state-illustration" aria-hidden="true"><AppIcon name="warning" /></div>
+      <p class="state-title">诊断读取失败</p>
+      <p class="state-detail">{{ err }}</p>
+      <div class="state-actions"><button class="btn sm" type="button" @click="load(page > 0)">重试</button></div>
+    </div>
 
-    <section v-if="verdict" class="vd-banner" :class="'vd-' + verdictStatusKey" aria-labelledby="verdict-banner-title">
-      <div class="vd-banner-main">
-        <span class="vd-status" :class="'vd-' + verdictStatusKey" role="status"
-          :aria-label="`结论状态：${verdictStatus.label}`">
-          <AppIcon :name="verdictStatus.icon" />{{ verdictStatus.label }}
-        </span>
-        <h2 id="verdict-banner-title" class="vd-headline">{{ verdict.headline }}</h2>
-        <p v-if="verdictConfidence" class="vd-meta">置信度 · {{ verdictConfidence }}</p>
+    <!-- F1 收敛：不再铺完整结论横幅，只留计数条；结论原文在洞察页。 -->
+    <section v-if="store.currentTaskId" class="diag-countbar card" aria-label="诊断汇总">
+      <div class="countbar-main">
+        <span class="countbar-num">{{ loading && !page ? '—' : total }}</span>
+        <span class="countbar-label">条诊断</span>
+        <span v-if="highestSeverity" class="badge" :class="highestSeverity">{{ severityLabel[highestSeverity] }} · 最高等级</span>
+        <span v-else-if="!loading" class="countbar-label">暂无诊断</span>
       </div>
-      <ol v-if="verdictActions.length" class="vd-actions">
-        <li v-for="(action, i) in verdictActions" :key="i" :data-n="i + 1">{{ action }}</li>
-      </ol>
+      <router-link :to="{ name: 'insight', query: { task: store.currentTaskId } }" class="countbar-link">完整结论见智能洞察 →</router-link>
     </section>
 
-    <div v-if="!store.currentTaskId" class="card">
-      <div class="empty">
-        尚未选择分析任务
-        <div class="hint">请先在「分析总览」上传抓包文件</div>
+    <div v-if="!store.currentTaskId" class="empty-state">
+      <div class="state-illustration" aria-hidden="true"><AppIcon name="file" /></div>
+      <p class="state-title">尚未选择分析任务</p>
+      <p class="state-detail">请先在工作台上传抓包文件，或从历史任务中选一个查看。</p>
+      <div class="state-actions">
+        <router-link to="/" class="btn sm primary">去工作台导入抓包</router-link>
+        <router-link to="/tasks" class="btn sm">查看历史任务</router-link>
       </div>
     </div>
 
@@ -273,17 +265,26 @@ watch([() => store.currentTaskId, sevFilter, ruleFilter], () => load(), { immedi
       </aside>
       <aside v-else class="reason-panel card">
         <div class="card-head">所选事件 · 排查依据</div>
-        <div class="card-body"><p class="empty">点击左侧事件查看依据</p></div>
+        <div class="card-body"><div class="empty-state bare">
+          <div class="state-illustration" aria-hidden="true"><AppIcon name="info" /></div>
+          <p class="state-title">点击左侧事件查看依据</p>
+        </div></div>
       </aside>
       </div>
-      <div v-if="loading" class="empty" role="status">正在读取诊断…</div>
+      <div v-if="loading" class="loading-state" role="status">
+        <div class="state-illustration" aria-hidden="true"><span class="spin"></span></div>
+        <p class="state-title">正在读取诊断…</p>
+      </div>
       <button v-else-if="!err && items.length < total" type="button" class="btn" @click="load(true)">
         加载更多（{{ items.length }} / {{ total }}）
       </button>
-      <div v-if="!loading && !err && !sorted.length" class="card">
-        <div class="empty">
-          暂无匹配的诊断
-          <div class="hint">当前任务及筛选条件下没有诊断记录</div>
+      <div v-if="!loading && !err && !sorted.length" class="empty-state">
+        <div class="state-illustration" aria-hidden="true"><AppIcon name="info" /></div>
+        <p class="state-title">暂无匹配的诊断</p>
+        <p class="state-detail">当前任务及筛选条件下没有诊断记录，可以放宽等级或规则筛选再看。</p>
+        <div class="state-actions">
+          <button type="button" class="btn sm" @click="sevFilter = ''; ruleFilter = ''">清除筛选</button>
+          <router-link :to="{ name: 'insight', query: { task: store.currentTaskId } }" class="btn sm">查看智能洞察</router-link>
         </div>
       </div>
     </template>
@@ -291,7 +292,29 @@ watch([() => store.currentTaskId, sevFilter, ruleFilter], () => load(), { immedi
 </template>
 
 <style scoped>
-.finding { --tone:var(--info); display:flex; align-items:center; justify-content:space-between; gap:15px; flex-wrap:wrap; padding:16px; margin-bottom:14px; border-radius:var(--radius); border:1px solid color-mix(in srgb,var(--tone) 30%,var(--line)); border-left:3px solid var(--tone); background:color-mix(in srgb,var(--tone) 8%,var(--surface)); }
+/* 内容区卡片化：1px 线框、12px 圆角、面板阴影；数字等宽。 */
+.card { border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--panel-shadow); }
+.num, .mono, .mono-sm, .stat-cnt { font-variant-numeric: tabular-nums; }
+
+/* 共享状态类由 theme.css 全局定义；右侧“所选事件”未选态嵌在卡片内，用 .bare 变体去框线。 */
+
+/* F1 收敛后的紧凑计数条：结论只留数字，原文链回洞察页。 */
+.diag-countbar {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px;
+  padding: 12px 18px; margin-bottom: 14px;
+}
+.countbar-main { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.countbar-num {
+  font-family: var(--font-data);
+  font-size: var(--fs-display, 28px);
+  font-weight: 650; line-height: 1;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.countbar-label { font-size: var(--fs-sm, 12px); color: var(--text-3); }
+.countbar-link { margin-left: auto; font-size: var(--fs-body, 13px); font-weight: 550; white-space: nowrap; }
+
+.finding { --tone:var(--info); display:flex; align-items:center; justify-content:space-between; gap:15px; flex-wrap:wrap; padding:16px; margin-bottom:14px; border-radius:12px; border:1px solid color-mix(in srgb,var(--tone) 30%,var(--line)); border-left:3px solid var(--tone); background:color-mix(in srgb,var(--tone) 8%,var(--surface)); }
 .finding.critical { --tone:var(--critical); }.finding.warning { --tone:var(--warning); }
 .finding span { color:var(--tone); font-size:12px; font-weight:600; }
 .finding h2 { font-size:17px; margin:4px 0; }.finding p,.reason-panel { color:var(--text-2); font-size:13px; }
@@ -341,9 +364,10 @@ watch([() => store.currentTaskId, sevFilter, ruleFilter], () => load(), { immedi
 .rule-group[open] .diag-card { margin-top: 8px; }
 .rule-group[open] { padding-bottom: 8px; }
 .diag-card {
-  background: var(--surface); border: 1px solid var(--line-2);
+  background: var(--surface); border: 1px solid var(--line);
   border-left: 3px solid var(--line-strong);
-  border-radius: 7px; overflow: hidden;
+  border-radius: 12px; overflow: hidden;
+  box-shadow: var(--panel-shadow);
 }
 .diag-card.critical { border-left-color: var(--critical); }
 .diag-card.warning { border-left-color: var(--warning); }
@@ -356,7 +380,7 @@ watch([() => store.currentTaskId, sevFilter, ruleFilter], () => load(), { immedi
 }
 .diag-head:hover { background: var(--surface-2); }
 .rule-id { font-size: 11px; color: var(--text-4); }
-.diag-title { font-size: 13px; font-weight: 550; }
+.diag-title { font-size: var(--fs-body, 13px); font-weight: 550; }
 .toggle { color: var(--text-4); font-size: 11px; width: 12px; text-align: center; }
 
 .diag-body { padding: 0 16px 16px; }
@@ -388,4 +412,3 @@ watch([() => store.currentTaskId, sevFilter, ruleFilter], () => load(), { immedi
 .reason-panel { position:sticky; top:12px; }
 @media(max-width:980px) { .reason-panel { position:static; } }
 </style>
-<style src="../styles/verdict.css"></style>

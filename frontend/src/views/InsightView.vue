@@ -7,11 +7,13 @@
  * 后端 verdict.stages 是新增字段，旧任务可能没有；缺失时由 overview 汇总派生出
  * 只读的「概览数据」阶段，并明确标注其不是规则结论。
  */
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '../api/client'
 import { useTaskStore } from '../stores/task'
 import { cachedLoad, cacheKey, taskRevision } from '../utils/taskCache'
+import AiConsultStatusChip from '../components/AiConsultStatusChip.vue'
+import AiFocusButton from '../components/AiFocusButton.vue'
 
 const router = useRouter()
 const store = useTaskStore()
@@ -118,6 +120,9 @@ const rootCause = computed(() => {
 const rootCauseTone = computed(() => ({
   confirmed: 'critical', suspected: 'warning', insufficient: 'info'
 }[rootCause.value?.confidence] || 'info'))
+/* 先查一行：根因链的下一步优先，否则取首条行动建议；都没有时不渲染。 */
+const nextCheck = computed(() => rootCause.value?.next_check
+  || actions.value[0] || '')
 
 /* ---------------- 阶段时间线 ---------------- */
 const STAGE_LABEL = {
@@ -237,6 +242,15 @@ function toggleStage(key) {
     ? expandedKeys.value.filter(k => k !== key)
     : [...expandedKeys.value, key]
   if (store.currentTaskId) saveExpanded(store.currentTaskId)
+}
+/* 速览条点某阶段：展开该阶段并滚动到它的完整结论处。 */
+async function focusStage(key) {
+  if (!isOpen(key)) toggleStage(key)
+  await nextTick()
+  document.getElementById(`ins-stage-${key}`)?.scrollIntoView({
+    block: 'start',
+    behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'
+  })
 }
 function evidenceTarget(stage) {
   return { name: STAGE_ROUTE[stage.key] || 'diagnostics', query: { task: store.currentTaskId } }
@@ -363,8 +377,11 @@ function consult() { store.openAiPanel('general') }
             {{ err }} <button class="btn sm" @click="loadAll">重试</button>
           </div>
 
+          <!-- 主结论面：结论 + 置信度 + 行动建议 + 根因链 + 5 阶段速览，
+               同属首屏第一视觉单元（F1：洞察页是唯一主结论面）。 -->
+          <div class="ins-verdict-unit">
           <!-- 主结论 -->
-          <section v-if="verdict" class="vd-card ins-hero" :class="'vd-' + verdictStatusKey"
+          <section v-if="verdict" class="vd-card ins-hero vd-hero" :class="'vd-' + verdictStatusKey"
                    aria-labelledby="ins-verdict-title">
             <div class="vd-card-main">
               <span class="vd-status" :class="'vd-' + verdictStatusKey" role="status"
@@ -376,6 +393,9 @@ function consult() { store.openAiPanel('general') }
                 结论置信度 · {{ confidenceLabel || '未标注' }}
                 <template v-if="leadRules.length"> · 主导规则 {{ leadRules.join(' / ') }}</template>
               </p>
+              <p v-if="nextCheck" class="vd-next">
+                <strong>先查</strong><span>{{ nextCheck }}</span>
+              </p>
               <ol v-if="actions.length" class="vd-actions">
                 <li v-for="(action, i) in actions" :key="i" :data-n="i + 1">{{ action }}</li>
               </ol>
@@ -383,14 +403,16 @@ function consult() { store.openAiPanel('general') }
             <div class="vd-card-side">
               <span class="ins-confidence-label">结论置信度</span>
               <span class="ins-confidence" :class="confidenceTone">{{ confidenceLabel || '未标注' }}</span>
+              <AiConsultStatusChip :status="store.aiConsultStatus" />
               <button class="btn sm" @click="goDiagnostics">
                 查看诊断 <AppIcon name="forward" />
               </button>
+              <AiFocusButton focus="general" />
             </div>
           </section>
 
           <!-- 老任务：无结构化结论时的空状态 -->
-          <section v-else class="vd-card ins-hero vd-observation ins-verdict-empty"
+          <section v-else class="vd-card ins-hero vd-hero vd-observation ins-verdict-empty"
                    aria-labelledby="ins-verdict-empty-title">
             <div class="vd-card-main">
               <span class="vd-status vd-observation"><AppIcon name="info" />结论未生成</span>
@@ -406,7 +428,7 @@ function consult() { store.openAiPanel('general') }
           </section>
 
           <!-- 根因链：最可能的失败环节，来自本地规则推理 -->
-          <section v-if="rootCause" class="ins-section ins-root-cause"
+          <section v-if="rootCause" class="ins-root-cause"
                    :class="'ins-rc-' + rootCauseTone" aria-labelledby="ins-rc-title">
             <div class="ins-section-head">
               <div class="ins-section-heading">
@@ -415,13 +437,29 @@ function consult() { store.openAiPanel('general') }
               </div>
               <span class="ins-rc-stage">{{ rootCause.label }}</span>
             </div>
-            <ol v-if="Array.isArray(rootCause.chain) && rootCause.chain.length" class="ins-rc-chain">
-              <li v-for="(step, i) in rootCause.chain" :key="i">{{ step }}</li>
+            <ol v-if="Array.isArray(rootCause.chain) && rootCause.chain.length" class="ins-rc-chain ins-rc-stepper">
+              <li v-for="(step, i) in rootCause.chain" :key="i">
+                <span class="ins-rc-node" aria-hidden="true">{{ i + 1 }}</span>
+                <span>{{ step }}</span>
+              </li>
             </ol>
             <p v-if="rootCause.next_check" class="ins-rc-next">
               <AppIcon name="forward" /> 下一步：{{ rootCause.next_check }}
             </p>
           </section>
+
+          <!-- 5 阶段结论速览：点任一阶段展开下方完整结论 -->
+          <div class="ins-stage-strip" role="list" aria-label="5 阶段结论速览">
+            <button v-for="(stage, i) in stages" :key="stage.key" type="button" role="listitem"
+                    class="ins-strip-chip" :class="`tone-${stage.tone}`"
+                    :aria-label="`${stage.label}：${stage.statusLabel}，点击查看完整结论`"
+                    @click="focusStage(stage.key)">
+              <span class="ins-strip-num" aria-hidden="true">{{ i + 1 }}</span>
+              <span class="ins-strip-label">{{ stage.label }}</span>
+              <span class="ins-strip-status">{{ stage.statusLabel }}</span>
+            </button>
+          </div>
+          </div>
 
           <!-- 分阶段结论 -->
           <section class="ins-section" aria-labelledby="ins-timeline-title">
@@ -438,6 +476,7 @@ function consult() { store.openAiPanel('general') }
 
             <div class="ins-stages">
               <article v-for="(stage, i) in stages" :key="stage.key"
+                       :id="`ins-stage-${stage.key}`" style="scroll-margin-top: 72px"
                        class="ins-stage" :class="[`tone-${stage.tone}`, { open: isOpen(stage.key) }]"
                        :style="{ animationDelay: `${i * 40}ms` }">
                 <div class="ins-stage-row">

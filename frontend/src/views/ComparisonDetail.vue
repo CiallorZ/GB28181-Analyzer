@@ -89,8 +89,16 @@ function identifiers(values) {
       </div>
       </template>
     </PageNav>
-    <p v-if="loading" role="status">正在读取快照…</p>
-    <p v-if="error" class="err-box" role="alert">{{ error }}</p>
+    <div v-if="loading" class="loading-state" role="status">
+      <div class="state-illustration" aria-hidden="true"><span class="spin"></span></div>
+      <p class="state-title">正在读取快照…</p>
+    </div>
+    <div v-if="error" class="error-state" role="alert">
+      <div class="state-illustration" aria-hidden="true"><AppIcon name="warning" /></div>
+      <p class="state-title">快照读取失败</p>
+      <p class="state-detail">{{ error }}</p>
+      <div class="state-actions"><router-link to="/compare" class="btn sm">返回对比列表</router-link></div>
+    </div>
     <template v-if="data">
       <p v-if="data.stale" class="err-box" role="status">输入任务已变化。当前显示已保存的快照，原始证据跳转已禁用。</p>
       <div class="g2">
@@ -122,7 +130,15 @@ function identifiers(values) {
           :aria-pressed="tab===i" @click="tab=i">{{ name }}</button></nav>
         <label><input type="checkbox" v-model="onlyDiff"> 只看差异（含未知）</label>
       </div>
-      <p v-if="!visible.length" class="card card-body">{{ data.result.truncated ? '此快照保留的明细中没有符合条件的记录。' : '当前分区没有符合条件的记录。' }}</p>
+      <div v-if="!visible.length" class="empty-state">
+        <div class="state-illustration" aria-hidden="true"><AppIcon name="compare" /></div>
+        <p class="state-title">{{ data.result.truncated ? '此快照保留的明细中没有符合条件的记录。' : '当前分区没有符合条件的记录。' }}</p>
+        <p class="state-detail">可以切换到其他层面，或取消「只看差异」再看。</p>
+        <div class="state-actions">
+          <button v-if="onlyDiff" type="button" class="btn sm" @click="onlyDiff = false">显示全部记录</button>
+          <router-link to="/compare" class="btn sm">返回对比列表</router-link>
+        </div>
+      </div>
       <article class="card" v-for="r in pageRows" :key="r.rule_id || r.a">
         <div class="card-body">
           <div class="row wrapx">
@@ -149,7 +165,7 @@ function identifiers(values) {
         </table></div>
       </article>
       <div v-if="visible.length>10" class="row">
-        <button class="btn" :disabled="page===1" @click="page--">上一页</button>{{ page }} / {{ Math.ceil(visible.length/10) }}
+        <button class="btn" :disabled="page===1" @click="page--">上一页</button><span class="mono-sm">{{ page }} / {{ Math.ceil(visible.length/10) }}</span>
         <button class="btn" :disabled="page*10>=visible.length" @click="page++">下一页</button>
       </div>
       <details class="card card-body">
@@ -167,9 +183,14 @@ function identifiers(values) {
 </template>
 
 <style scoped>
+/* 内容区卡片化：1px 线框、12px 圆角、面板阴影；数字等宽。 */
+.card { border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--panel-shadow); }
+.num, .mono, .mono-sm { font-variant-numeric: tabular-nums; }
+.tbl tbody td { padding-top: 11px; padding-bottom: 11px; }
+
 .comparison { display:grid; grid-template-columns:minmax(0,1fr); gap:16px; }
 h1,h2,h3 { margin:0; }
-h2 { font-size:17px; } h3 { font-size:15px; }
+h2 { font-size:var(--fs-title, 19px); } h3 { font-size:var(--fs-h, 15px); }
 .side { font:600 17px var(--font-mono); border-inline-start:3px solid var(--brand); padding-inline-start:10px; }
 .card { overflow-wrap:anywhere; }
 .card p { margin:9px 0; }

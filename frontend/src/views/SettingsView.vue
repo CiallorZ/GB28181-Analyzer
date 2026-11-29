@@ -12,7 +12,8 @@ const err = ref('')
 const externalListen = computed(() => Boolean(health.value?.external_listen))
 const securityWarning = computed(() => health.value?.security_warning || '')
 const storagePolicy = ref(null)
-const auditEntries = ref(null) // null = 后端未提供审计接口，整个审计区隐藏
+const auditEntries = ref(null) // null = 审计区尚未加载出数据（加载失败时显示错误文案，不静默隐藏）
+const auditError = ref(false) // 审计接口不可用时为 true，审计区显示明确错误文案
 
 /* ---- 自定义确认框（promise 式，替代原生 confirm()） ---- */
 const confirmState = ref(null)
@@ -37,14 +38,18 @@ async function loadStoragePolicy() {
 }
 
 async function loadAudit() {
-  // GET /storage/audit 由后端同事同步提供；404/失败即视为未提供，隐藏审计区。
+  // 审计接口真实路径是 /api/v1/tasks/storage/audit（tasks 路由前缀 /tasks），
+  // 走 client.js 的统一 axios 实例，失败时按统一错误体翻译，不静默隐藏。
+  auditError.value = false
   try {
-    const res = await fetch('/api/v1/storage/audit')
-    if (!res.ok) throw new Error('审计接口未提供')
-    const data = await res.json()
+    const data = await api.storageAudit()
     const items = Array.isArray(data) ? data : (data.items || data.entries || data.audit || [])
     auditEntries.value = Array.isArray(items) ? items : []
-  } catch { auditEntries.value = null }
+  } catch (e) {
+    console.warn('审计接口不可用', e)
+    auditEntries.value = null
+    auditError.value = true
+  }
 }
 
 function fmtAuditTime(e) {
@@ -451,7 +456,19 @@ onMounted(async () => {
               </tr>
             </tbody>
           </table>
-          <p v-else class="tool-help">暂无清理审计记录。</p>
+          <div v-else class="empty-state bare">
+            <div class="state-illustration" aria-hidden="true"><AppIcon name="history" /></div>
+            <p class="state-title">暂无清理审计记录</p>
+            <p class="state-detail">清理操作发生后，会在这里留下时间、任务与释放空间。</p>
+          </div>
+        </div>
+      </div>
+      <div v-else-if="auditError" class="card mb-16">
+        <div class="card-head">清理审计记录</div>
+        <div class="card-body tight">
+          <p class="err-box flat" role="alert">审计接口不可用，暂时无法查看清理审计记录。
+            <button type="button" class="btn sm" @click="loadAudit">重试</button>
+          </p>
         </div>
       </div>
     </section>
@@ -525,6 +542,13 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+/* 内容区卡片化：1px 线框、12px 圆角、面板阴影；数字等宽。 */
+.card { border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--panel-shadow); }
+.num, .mono, .mono-sm { font-variant-numeric: tabular-nums; }
+.tbl tbody td { padding-top: 11px; padding-bottom: 11px; }
+
+/* 状态样式由 theme.css 全局定义；嵌在卡片内的空态用 .bare 变体去框线。 */
+
 .dep-body { display: flex; flex-direction: column; gap: 11px; }
 .dep-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .dep-chip {
@@ -604,7 +628,8 @@ onMounted(async () => {
 .ext-warn {
   margin-bottom: 14px; padding: 12px 16px;
   border: 1px solid var(--critical); border-left: 4px solid var(--critical);
-  border-radius: var(--radius); background: color-mix(in srgb, var(--critical) 10%, var(--surface));
+  border-radius: 12px; background: color-mix(in srgb, var(--critical) 10%, var(--surface));
+  box-shadow: var(--panel-shadow);
 }
 .ext-warn strong { color: var(--critical); font-size: 13px; }
 .ext-warn p { margin: 4px 0 0; font-size: 12.5px; line-height: 1.7; color: var(--text-2); }
@@ -620,7 +645,7 @@ onMounted(async () => {
   font-size: 12.5px; color: var(--text-3); line-height: 1.75;
 }
 .settings-layout { display:grid; grid-template-columns:155px minmax(0,1fr); gap:var(--space-4); align-items:start; }
-.settings-tabs { flex-direction:column; border:1px solid var(--line); padding:var(--space-1); border-radius:var(--radius); background:var(--surface); }
+.settings-tabs { flex-direction:column; border:1px solid var(--line); padding:var(--space-1); border-radius:12px; background:var(--surface); box-shadow: var(--panel-shadow); }
 .settings-tab { text-align:left; border:0; border-inline-start:3px solid transparent; border-radius:var(--radius-xs); }
 .settings-tab.on { color:var(--brand-lt); background:var(--bg-selected); border-color:var(--brand); }
 @media (max-width:720px) { .settings-layout { grid-template-columns:minmax(0,1fr); } }

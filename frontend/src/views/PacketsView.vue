@@ -210,8 +210,14 @@ if(props.embedded && items.value[0])openPacket(items.value[0])
       <button v-if="locateFailed" class="btn sm" type="button" @click="locateFailed = false; err = ''; page = 1; load()">回到列表</button>
     </div>
 
-    <div v-if="!store.currentTaskId" class="card">
-      <div class="empty">尚未选择分析任务</div>
+    <div v-if="!store.currentTaskId" class="empty-state">
+      <div class="state-illustration" aria-hidden="true"><AppIcon name="file" /></div>
+      <p class="state-title">尚未选择分析任务</p>
+      <p class="state-detail">请先在工作台上传抓包文件，或从历史任务中选一个查看。</p>
+      <div class="state-actions">
+        <router-link to="/" class="btn sm primary">去工作台导入抓包</router-link>
+        <router-link to="/tasks" class="btn sm">查看历史任务</router-link>
+      </div>
     </div>
 
     <div v-if="embedded || store.currentTaskId" class="tri-pane" :style="{ '--packet-list-height': listHeight + 'px' }">
@@ -246,7 +252,18 @@ if(props.embedded && items.value[0])openPacket(items.value[0])
               </tr>
             </tbody>
           </table>
-          <div v-if="listLoading" class="empty">读取中…</div><div v-else-if="!visiblePackets.length && !err" class="empty">无匹配报文</div>
+          <div v-if="listLoading" class="loading-state bare" role="status">
+            <div class="state-illustration" aria-hidden="true"><span class="spin"></span></div>
+            <p class="state-title">读取中…</p>
+          </div>
+          <div v-else-if="!visiblePackets.length && !err" class="empty-state bare">
+            <div class="state-illustration" aria-hidden="true"><AppIcon name="info" /></div>
+            <p class="state-title">无匹配报文</p>
+            <p class="state-detail">当前过滤条件下没有报文，可以清除筛选后重新查看。</p>
+            <div class="state-actions">
+              <button type="button" class="btn sm" @click="ipFilter=''; portFilter=''; protoFilter=''; callIdFilter=''; page=1; load()">清除筛选</button>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -259,10 +276,14 @@ if(props.embedded && items.value[0])openPacket(items.value[0])
 
         </div>
         <div class="pane-body scroll">
-          <div v-if="detailLoading" class="empty">加载中…</div>
-          <div v-else-if="!detail" class="empty">
-            从左侧选择一条报文
-            <div class="hint">点击可查看协议分层与原始字节</div>
+          <div v-if="detailLoading" class="loading-state bare" role="status">
+            <div class="state-illustration" aria-hidden="true"><span class="spin"></span></div>
+            <p class="state-title">加载中…</p>
+          </div>
+          <div v-else-if="!detail" class="empty-state bare">
+            <div class="state-illustration" aria-hidden="true"><AppIcon name="file" /></div>
+            <p class="state-title">从左侧选择一条报文</p>
+            <p class="state-detail">点击可查看协议分层与原始字节。</p>
           </div>
 
           <template v-else>
@@ -323,6 +344,11 @@ if(props.embedded && items.value[0])openPacket(items.value[0])
 </template>
 
 <style scoped>
+/* 内容区卡片化：1px 线框、12px 圆角、面板阴影；数字等宽。 */
+.num, .mono, .mono-sm { font-variant-numeric: tabular-nums; }
+
+/* 状态样式由 theme.css 全局定义；嵌在面板内的空态用 .bare 变体去框线。 */
+
 .packets-page {
   padding: 26px 28px 24px; min-width: 0; margin: 0 auto;
   height: 100%; display: flex; flex-direction: column;
@@ -332,7 +358,8 @@ if(props.embedded && items.value[0])openPacket(items.value[0])
   flex: 1; min-height: 0;
   display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);
   grid-template-rows: var(--packet-list-height) 10px minmax(230px, 34vh);
-  border:1px solid var(--line); border-radius:var(--radius); overflow:hidden;
+  border:1px solid var(--line); border-radius:12px; overflow:hidden;
+  box-shadow: var(--panel-shadow);
 }
 .packets-page:not(.embedded) .pane-list { grid-column:1/-1; border-right:0; border-bottom:1px solid var(--line); }
 @media (max-width:760px) {
@@ -371,12 +398,12 @@ if(props.embedded && items.value[0])openPacket(items.value[0])
 .pkt-tbl th {
   position: sticky; top: 0; z-index: 2;
   background: var(--panel-2); color: var(--text-3);
-  font-size: 11.5px; font-weight: 600; text-align: left;
-  padding: 6px 8px; border-bottom: 1px solid var(--border);
+  font-size: var(--fs-xs, 11px); font-weight: 600; text-align: left;
+  padding: 9px 8px; border-bottom: 1px solid var(--border);
   white-space: nowrap;
 }
 .pkt-tbl td {
-  padding: 5px 8px; border-bottom: 1px solid var(--border);
+  padding: 9px 8px; border-bottom: 1px solid var(--border);
   color: var(--text-2);
 }
 .pkt-tbl tbody tr { cursor: pointer; }
