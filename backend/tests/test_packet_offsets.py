@@ -58,11 +58,18 @@ def test_read_pcap_frame_rejects_pcapng_by_magic():
         pcapng.unlink()
 
 
-def test_extract_raw_packet_at_falls_back_without_offset():
+def test_extract_raw_packet_at_falls_back_without_offset(monkeypatch):
     """没有偏移信息时必须回退到既有全量路径，而不是返回空。"""
-    # 未配置 tshark 时抛 CaptureError，说明确实走了回退分支
-    with pytest.raises(capture.CaptureError):
-        capture.extract_raw_packet_at(str(PCAP), 1, 0, 0)
+    called = {}
+
+    def fake_extract(path, number):
+        called['args'] = (path, number)
+        return b'\x00' * 4
+
+    monkeypatch.setattr(capture, 'extract_raw_packet', fake_extract)
+    data = capture.extract_raw_packet_at('x.pcap', 7, 0, 0)
+    assert data == b'\x00' * 4
+    assert called['args'] == ('x.pcap', 7)
 
 
 def test_iter_packets_exposes_offset_fields():
