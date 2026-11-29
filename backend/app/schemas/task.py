@@ -192,6 +192,8 @@ class StreamOut(ORMBase):
 
 class StreamList(BaseModel):
     total: int
+    page: int = 1
+    page_size: int = 50
     items: list[StreamOut]
 
 
