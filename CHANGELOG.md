@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- v1.5 视觉降噪与前端底座：品牌红收敛到 Logo 与唯一主 CTA，常规数据/交互/焦点统一精密钢蓝，新增 `--color-*` 语义令牌并保留旧令牌别名；修正 `--space-7/8` 阶梯倒挂，深色 Bento 面板改用 7% 白线 + 两档灰阶。
+- 全局 CSS 入口 4 → 3，`desktop-workspace.css` 合并进 `theme.css`，`insight.css` 下沉到视图 scoped 样式，`verdict.css`/`workstation.css` 按使用方 scoped 加载；字体栈只由 `tokens.css` 导出。
+- 新增 `useShortcuts`（Esc 分层关闭、`[`/`]`、Ctrl+1~5、`/`、J/K、Enter 跳转、`?` 速查）；ConfirmDialog 统一为 `role="dialog"` 并置于 AI 抽屉之上；底部状态栏加入快捷键入口。
+- 新增 `scripts/capture-uiux.mjs` 与隔离合成数据种子，覆盖工作台/总览/SIP 双主题截图、横向溢出、红色 CTA 计数与键盘行为断言；修复结果页固定导航 12px 横向溢出。
+
 - 前端视觉重写（分支 `rem/ux-visual-redesign`）：洞察页 verdict hero + 根因链 stepper + 5 阶段速览收进首屏第一视觉单元，工作台只留一行结论条加跳转、诊断页顶部收敛为计数条加链回洞察（F1 落地）；视觉系统重做 token（字阶 / 间距 / 阴影，明暗双主题，状态色语义不变）、App 外壳（设置入口只留顶栏）、共享空 / 加载 / 错误态；AI 会诊入口改成“请专家看一眼”，会诊状态芯片挂在结论区，无 Key 不卡人；只改 `frontend/`，无新依赖，首屏 105.0 / 110 KB，前端测试 150 项通过。未做：阶段内真实包数进度（需后端下发已处理包数）、深色主题逐屏目视与对比度审计。
 - 合并 main（12 提交，至 1e4f3c1）：合入 SIP-004/SIP-006/SDP-002 规则重校准、根因链共享渲染、阶段状态语义统一、link verdict、SIP-001 短抓包防护、黑屏诊断补全、工作台共享指标阈值、指标判定语义集中化等；4 文件 6 处冲突已解（取消任务补队列撤队、删除任务合入清理中登记与审计、Packet 索引两边全留、根因链改走共享 RootCauseChain 组件），两边改动均保留；洞察页以 :deep 样式复刻 stepper 呈现，insight.css 里孤儿的 .ins-rc-chain/.ins-rc-stepper/.ins-rc-node/.ins-rc-next 规则已清理。
 - 新增「智能洞察」页：一眼结论、根因链与 5 阶段结论集中展示，可直接进入证据页或发起 AI 会诊。

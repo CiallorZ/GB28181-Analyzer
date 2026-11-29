@@ -1,0 +1,385 @@
+#!/usr/bin/env node
+/**
+ * Dual-theme visual regression for the three v1.5 anchor views.
+ *
+ * Starts a seeded, throw-away backend (scripts/ui-demo-seed.py), serves the
+ * production build with `vite preview`, and drives headless Edge over CDP to
+ * capture workbench / results / sip in light and dark at 1440x900.
+ *
+ * No third-party browser dependency: Node >= 22 built-in WebSocket + fetch.
+ *
+ * Usage:
+ *   node scripts/capture-uiux.mjs --python backend/.venv/Scripts/python.exe
+ *   node scripts/capture-uiux.mjs --skip-build
+ */
+import { spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const FRONTEND = join(ROOT, 'frontend')
+const OUT = join(ROOT, 'docs', 'screenshots', 'uiux', 'v15')
+const API_PORT = 8788
+const PREVIEW_PORT = 4173
+const CDP_PORT = 9333
+const DATA_DIR = join(ROOT, 'build', 'ui-demo')
+
+const args = process.argv.slice(2)
+const skipBuild = args.includes('--skip-build')
+const extra = args.includes('--extra')
+const pythonArg = args[args.indexOf('--python') + 1]
+const PYTHON = pythonArg && !pythonArg.startsWith('--')
+  ? resolve(ROOT, pythonArg)
+  : (existsSync(join(ROOT, 'backend', '.venv', 'Scripts', 'python.exe'))
+    ? join(ROOT, 'backend', '.venv', 'Scripts', 'python.exe')
+    : 'python')
+const EDGE = [
+  process.env.EDGE_PATH,
+  'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+  'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe'
+].filter(Boolean).find(existsSync)
+
+const children = []
+
+function run(command, options = {}) {
+  const child = spawn(command, options.args || [], {
+    cwd: options.cwd || ROOT,
+    env: options.env || process.env,
+    stdio: options.stdio || 'ignore',
+    windowsHide: true,
+    shell: process.platform === 'win32' && /\.(cmd|bat)$/i.test(command)
+  })
+  children.push(child)
+  return child
+}
+
+function runCommand(command, options) {
+  const child = run(command, options)
+  return new Promise((resolvePromise, reject) => {
+    child.on('error', reject)
+    child.on('exit', (code) => code === 0 ? resolvePromise() : reject(new Error(`${command} exited ${code}`)))
+  })
+}
+
+async function waitFor(url, label, timeout = 45000) {
+  const deadline = Date.now() + timeout
+  while (Date.now() < deadline) {
+    try {
+      const response = await fetch(url)
+      if (response.ok) return
+    } catch { /* not ready */ }
+    await new Promise((r) => setTimeout(r, 250))
+  }
+  throw new Error(`${label} did not become ready: ${url}`)
+}
+
+async function stopTree(child) {
+  if (!child || child.killed) return
+  if (process.platform === 'win32') {
+    await new Promise((resolvePromise) => {
+      const killer = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
+      killer.on('exit', resolvePromise)
+      killer.on('error', resolvePromise)
+    })
+    return
+  }
+  child.kill('SIGTERM')
+}
+
+class Cdp {
+  constructor(ws) {
+    this.ws = ws
+    this.next = 1
+    this.pending = new Map()
+    this.events = new Map()
+    ws.addEventListener('message', (event) => {
+      const data = JSON.parse(event.data)
+      if (data.id && this.pending.has(data.id)) {
+        const { resolve: done, reject } = this.pending.get(data.id)
+        this.pending.delete(data.id)
+        data.error ? reject(new Error(data.error.message)) : done(data.result)
+        return
+      }
+      if (data.method) {
+        const queue = this.events.get(data.method) || []
+        queue.splice(0).forEach((resolve) => resolve(data.params))
+      }
+    })
+  }
+
+  send(method, params = {}) {
+    const id = this.next++
+    return new Promise((resolvePromise, reject) => {
+      this.pending.set(id, { resolve: resolvePromise, reject })
+      this.ws.send(JSON.stringify({ id, method, params }))
+    })
+  }
+
+  waitEvent(method, timeout = 15000) {
+    return new Promise((resolvePromise, reject) => {
+      const queue = this.events.get(method) || []
+      queue.push(resolvePromise)
+      this.events.set(method, queue)
+      setTimeout(() => {
+        const pending = this.events.get(method) || []
+        this.events.set(method, pending.filter((entry) => entry !== resolvePromise))
+        reject(new Error(`timeout waiting for ${method}`))
+      }, timeout).unref?.()
+    })
+  }
+}
+
+async function connectCdp() {
+  const version = await (await fetch(`http://127.0.0.1:${CDP_PORT}/json/version`)).json()
+  const ws = new WebSocket(version.webSocketDebuggerUrl)
+  await new Promise((resolvePromise, reject) => {
+    ws.addEventListener('open', resolvePromise, { once: true })
+    ws.addEventListener('error', reject, { once: true })
+  })
+  return new Cdp(ws)
+}
+
+async function openTarget(cdp) {
+  const response = await fetch(`http://127.0.0.1:${CDP_PORT}/json/new?about:blank`, { method: 'PUT' })
+  const target = await response.json()
+  const ws = new WebSocket(target.webSocketDebuggerUrl)
+  await new Promise((resolvePromise, reject) => {
+    ws.addEventListener('open', resolvePromise, { once: true })
+    ws.addEventListener('error', reject, { once: true })
+  })
+  return new Cdp(ws)
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+async function evaluate(cdp, expression) {
+  const result = await cdp.send('Runtime.evaluate', {
+    expression, returnByValue: true, awaitPromise: true
+  })
+  if (result.exceptionDetails) {
+    const detail = result.exceptionDetails.exception?.description
+      || result.exceptionDetails.text
+      || 'evaluation failed'
+    throw new Error(detail + ' :: ' + expression.slice(0, 120))
+  }
+  return result.result?.value
+}
+
+async function waitForSelector(cdp, selector, timeout = 20000) {
+  const deadline = Date.now() + timeout
+  while (Date.now() < deadline) {
+    const found = await evaluate(cdp, `Boolean(document.querySelector(${JSON.stringify(selector)}))`)
+    if (found) return
+    await sleep(200)
+  }
+  throw new Error(`selector not found: ${selector}`)
+}
+
+async function navigate(cdp, url) {
+  const loaded = cdp.waitEvent('Page.loadEventFired')
+  await cdp.send('Page.navigate', { url })
+  await loaded
+}
+
+
+async function press(cdp, key, options = {}) {
+  await evaluate(cdp, `document.body.dispatchEvent(new KeyboardEvent('keydown', ${JSON.stringify({
+    key, bubbles: true, ctrlKey: Boolean(options.ctrlKey)
+  })}))`)
+  await sleep(180)
+}
+
+async function verifyBehaviour(cdp, origin, taskId) {
+  const checks = []
+  const record = (name, pass, detail) => {
+    checks.push({ name, pass, detail })
+    console.log(`  ${pass ? 'PASS' : 'FAIL'} ${name}${detail ? ' — ' + detail : ''}`)
+    if (!pass) throw new Error('behaviour check failed: ' + name)
+  }
+
+  await navigate(cdp, origin + '/tasks')
+  await waitForSelector(cdp, '.task-list table')
+  await evaluate(cdp, "document.querySelector('.btn-mini.danger').click()")
+  await waitForSelector(cdp, '.cd-dialog')
+  const dialog = await evaluate(cdp, `({
+    role: document.querySelector('.cd-dialog').getAttribute('role'),
+    modal: document.querySelector('.cd-dialog').getAttribute('aria-modal'),
+    focused: document.activeElement?.className,
+    text: document.querySelector('.cd-dialog').innerText.slice(0, 40)
+  })`)
+  record('ConfirmDialog role/aria-modal', dialog.role === 'dialog' && dialog.modal === 'true', JSON.stringify(dialog))
+  record('ConfirmDialog initial focus on cancel', String(dialog.focused).includes('btn'), dialog.focused)
+  await press(cdp, 'Escape')
+  await sleep(450)
+  record('Esc closes ConfirmDialog', await evaluate(cdp, "!document.querySelector('.cd-dialog')"))
+
+  await navigate(cdp, origin + `/sip?task=${taskId}`)
+  await waitForSelector(cdp, '.side .sess')
+  await press(cdp, '?')
+  await waitForSelector(cdp, '.cheat-panel')
+  record('? opens shortcut sheet', await evaluate(cdp, "document.querySelector('.cheat-panel').getAttribute('aria-modal') === 'true'"))
+  await press(cdp, 'Escape')
+  await sleep(450)
+  record('Esc closes shortcut sheet', await evaluate(cdp, "!document.querySelector('.cheat-panel')"))
+
+  await press(cdp, '/')
+  record('/ focuses filter', await evaluate(cdp, "document.activeElement?.hasAttribute('data-shortcut-search') === true"), await evaluate(cdp, 'document.activeElement?.placeholder || ""'))
+  await press(cdp, '[')
+  record('[ collapses sidebar', await evaluate(cdp, "document.querySelector('.app').classList.contains('compact')"))
+  await press(cdp, ']')
+
+  await evaluate(cdp, "document.querySelector('tbody [data-shortcut-row]').click()")
+  await evaluate(cdp, `document.querySelector('tbody [data-shortcut-row]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))`)
+  await sleep(500)
+  record('Enter jumps to raw packet', await evaluate(cdp, "location.pathname === '/packets'"), await evaluate(cdp, 'location.search'))
+
+  await navigate(cdp, origin + `/sip?task=${taskId}`)
+  await waitForSelector(cdp, '.side .sess')
+  await press(cdp, '1', { ctrlKey: true })
+  await sleep(500)
+  record('Ctrl+1 opens overview', await evaluate(cdp, "location.pathname === '/tasks/" + taskId + "'"), await evaluate(cdp, 'location.pathname'))
+
+  return checks
+}
+
+async function main() {
+  if (!EDGE) throw new Error('Microsoft Edge not found. Set EDGE_PATH.')
+  await mkdir(OUT, { recursive: true })
+  await rm(DATA_DIR, { recursive: true, force: true })
+
+  if (!skipBuild) {
+    console.log('Building frontend…')
+    const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm'
+    await runCommand(npm, { args: ['run', 'build'], cwd: FRONTEND })
+  }
+
+  console.log('Seeding demo database…')
+  const seed = await new Promise((resolvePromise, reject) => {
+    const child = run(PYTHON, { args: [join(ROOT, 'scripts', 'ui-demo-seed.py'), '--data-dir', DATA_DIR], cwd: ROOT, stdio: 'pipe' })
+    let out = ''
+    child.stdout?.on('data', (chunk) => { out += chunk })
+    child.on('error', reject)
+    child.on('exit', (code) => code === 0 ? resolvePromise(out) : reject(new Error(`seed exited ${code}`)))
+  })
+  const taskId = JSON.parse(seed.trim().split('\n').at(-1)).task_id
+
+  const backendEnv = {
+    ...process.env,
+    DATA_DIR,
+    DATABASE_URL: 'sqlite:///' + join(DATA_DIR, 'ui-demo.db').replaceAll('\\', '/'),
+    ALLOWED_HOSTS: '127.0.0.1,localhost',
+    KEEP_TASKS: '50', KEEP_DAYS: '0', DISK_BUDGET_MB: '100000'
+  }
+  console.log('Starting analysis service…')
+  run(PYTHON, {
+    args: ['-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', String(API_PORT)],
+    cwd: join(ROOT, 'backend'), env: backendEnv
+  })
+  await waitFor(`http://127.0.0.1:${API_PORT}/api/v1/health`, 'backend')
+
+  const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm'
+  console.log('Starting preview server…')
+  run(npm, {
+    args: ['run', 'preview', '--', '--host', '127.0.0.1', '--port', String(PREVIEW_PORT), '--strictPort'],
+    cwd: FRONTEND
+  })
+  await waitFor(`http://127.0.0.1:${PREVIEW_PORT}/`, 'vite preview')
+
+  const profile = await mkdtemp(join(tmpdir(), 'gba-uiux-'))
+  console.log('Launching headless Edge…')
+  run(EDGE, {
+    args: [
+      '--headless=new', `--remote-debugging-port=${CDP_PORT}`, '--remote-allow-origins=*',
+      `--user-data-dir=${profile}`, '--no-first-run', '--disable-gpu',
+      '--hide-scrollbars', '--force-device-scale-factor=1', 'about:blank'
+    ]
+  })
+  await waitFor(`http://127.0.0.1:${CDP_PORT}/json/version`, 'Edge CDP')
+
+  const cdp = await openTarget(await connectCdp())
+  await cdp.send('Page.enable')
+  await cdp.send('Runtime.enable')
+  await cdp.send('Emulation.setDeviceMetricsOverride', {
+    width: 1440, height: 900, deviceScaleFactor: 1, mobile: false
+  })
+
+  const origin = `http://127.0.0.1:${PREVIEW_PORT}`
+  await navigate(cdp, origin + '/')
+  const shots = [
+    { name: 'workbench', path: '/', task: false, wait: '.capture-home' },
+    { name: 'results', path: `/tasks/${taskId}`, task: true, wait: '.station' },
+    { name: 'sip', path: `/sip?task=${taskId}`, task: true, wait: '.side .sess, .ladder-svg' },
+    ...(extra ? [
+      { name: 'insight', path: `/insight?task=${taskId}`, task: true, wait: '.insight-page .ins-stage' },
+      { name: 'diagnostics', path: `/diagnostics?task=${taskId}`, task: true, wait: '.findings-layout .diag-card' },
+      { name: 'media', path: `/media?task=${taskId}`, task: true, wait: '.page' },
+      { name: 'tasks', path: '/tasks', task: false, wait: '.task-list table' }
+    ] : [])
+  ]
+  const report = []
+
+  for (const shot of shots) {
+    for (const theme of ['light', 'dark']) {
+      await navigate(cdp, origin + '/')
+      await evaluate(cdp, `
+        localStorage.setItem('appearance', ${JSON.stringify(theme)});
+        ${shot.task
+          ? `localStorage.setItem('currentTaskId', ${JSON.stringify(String(taskId))});`
+          : `localStorage.removeItem('currentTaskId');`}
+        true
+      `)
+      await navigate(cdp, origin + shot.path)
+      await waitForSelector(cdp, shot.wait)
+      await sleep(1400)
+      const metrics = await evaluate(cdp, `({
+        scrollWidth: document.documentElement.scrollWidth,
+        clientWidth: document.documentElement.clientWidth,
+        theme: document.documentElement.dataset.theme,
+        redButtons: [...document.querySelectorAll('.btn')].filter(b =>
+          getComputedStyle(b).backgroundColor === 'rgb(214, 35, 42)').length,
+        innerWidth: window.innerWidth,
+        layout: (() => {
+          const rect = (sel) => {
+            const el = document.querySelector(sel)
+            if (!el) return null
+            const r = el.getBoundingClientRect(), cs = getComputedStyle(el)
+            return { left: Math.round(r.left), right: Math.round(r.right), width: Math.round(r.width), pad: cs.paddingInline, margin: cs.marginInline }
+          }
+          return { main: rect('.main'), page: rect('.route-surface > .page'), spy: rect('.spy') }
+        })(),
+        offenders: [...document.querySelectorAll('body *')]
+          .filter(el => el.getBoundingClientRect().right > window.innerWidth + 1)
+          .slice(0, 4)
+          .map(el => {
+            const r = el.getBoundingClientRect()
+            return { sel: el.tagName.toLowerCase() + '.' + [...el.classList].slice(0, 2).join('.'), left: Math.round(r.left), right: Math.round(r.right), width: Math.round(r.width) }
+          })
+      })`)
+      const capture = await cdp.send('Page.captureScreenshot', { format: 'png', fromSurface: true })
+      const file = join(OUT, `${shot.name}-${theme}.png`)
+      await writeFile(file, Buffer.from(capture.data, 'base64'))
+      const overflow = metrics.scrollWidth > metrics.clientWidth + 1
+      report.push({ view: shot.name, theme, file: file.replace(ROOT + '\\', '').replaceAll('\\', '/'), overflow, ...metrics })
+      if (overflow) console.log('    layout', JSON.stringify(metrics.layout), 'inner', metrics.innerWidth, 'client', metrics.clientWidth)
+      console.log(`  ${shot.name}-${theme}.png  overflow=${overflow}  theme=${metrics.theme}  redButtons=${metrics.redButtons}${overflow ? '  offenders=' + JSON.stringify(metrics.offenders) : ''}`)
+    }
+  }
+
+  console.log('Checking keyboard behaviour…')
+  const behaviour = await verifyBehaviour(cdp, origin, taskId)
+  await writeFile(join(OUT, 'capture-report.json'), JSON.stringify({ screenshots: report, behaviour }, null, 2))
+  if (report.some((entry) => entry.overflow)) {
+    throw new Error('horizontal overflow detected: ' + report.filter((e) => e.overflow).map((e) => `${e.view}-${e.theme}`).join(', '))
+  }
+  console.log('Screenshots written to', OUT.replace(ROOT + '\\', ''))
+}
+
+main().catch((error) => {
+  console.error(error.message)
+  process.exitCode = 1
+}).finally(async () => {
+  for (const child of children.reverse()) await stopTree(child)
+})

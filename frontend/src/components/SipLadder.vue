@@ -231,11 +231,11 @@ function styleOf(m) {
     const meth = m.method || 'REQ'
     if (meth === 'INVITE') return { color: 'var(--info)', label: 'INVITE', marker: 'arwReq' }
     if (meth === 'BYE') return { color: 'var(--text-2)', label: 'BYE', marker: 'arwProv' }
-    if (meth === 'ACK') return { color: 'var(--ok)', label: 'ACK', marker: 'arwOk' }
+    if (meth === 'ACK') return { color: 'var(--color-data-primary)', label: 'ACK', marker: 'arwOk' }
     return { color: 'var(--info)', label: meth, marker: 'arwReq' }
   }
   const code = String(m.status_code || '')
-  if (code.startsWith('2')) return { color: 'var(--ok)', label: code + (code === '200' ? ' OK' : ''), marker: 'arwOk' }
+  if (code.startsWith('2')) return { color: 'var(--color-data-primary)', label: code + (code === '200' ? ' OK' : ''), marker: 'arwOk' }
   if (code.startsWith('1')) return { color: 'var(--text-4)', label: ({ 100: '100 Trying', 180: '180 Ringing' })[code] || code, marker: 'arwProv' }
   // 失败行不只靠红色区分：标签文字里直接写“失败”，颜色只是辅助。
   return { color: 'var(--critical)', label: (code || 'ERR') + ' 失败', marker: 'arwErr' }
@@ -260,7 +260,7 @@ function buildSvg(msgs, start, interactive) {
       <path d="M0,0 L10,5 L0,10 z" fill="var(--info)"/></marker>
     <marker id="arwOk" viewBox="0 0 10 10" refX="9" refY="5"
       markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-      <path d="M0,0 L10,5 L0,10 z" fill="var(--ok)"/></marker>
+      <path d="M0,0 L10,5 L0,10 z" fill="var(--color-data-primary)"/></marker>
     <marker id="arwErr" viewBox="0 0 10 10" refX="9" refY="5"
       markerWidth="6" markerHeight="6" orient="auto-start-reverse">
       <path d="M0,0 L10,5 L0,10 z" fill="var(--critical)"/></marker>
@@ -331,7 +331,7 @@ function buildSvg(msgs, start, interactive) {
     // 国标命令
     if (m.gb_command) {
       out.push(`<rect x="4" y="${y - 8}" width="72" height="15" rx="3"
-        fill="var(--brand)" opacity=".14"/>`)
+        fill="var(--color-data-primary)" opacity=".14"/>`)
       out.push(`<text x="40" y="${y + 3}" text-anchor="middle"
         fill="var(--brand-lt)" font-size="8.5" font-family="monospace">${
           esc(m.gb_command)}</text>`)
@@ -539,7 +539,7 @@ function onWheel(e) {
 }
 .ladder-scroll > div { min-width: 460px; }
 .ladder-tip { display: none; }
-.ladder-scroll :deep(.hit:focus-visible) { outline: 2px solid var(--brand); outline-offset: -2px; }
+.ladder-scroll :deep(.hit:focus-visible) { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 .ladder-scroll :deep(.hit:hover) { fill: var(--surface-3); fill-opacity: .28; }
 @media (max-width: 680px) {
   .ladder-tip {

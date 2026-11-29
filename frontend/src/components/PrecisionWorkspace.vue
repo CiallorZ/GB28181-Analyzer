@@ -545,5 +545,5 @@ watch(filtered, (items) => {
     </footer>
   </div>
 </template>
-<style src="../styles/workstation.css"></style>
-<style src="../styles/verdict.css"></style>
+<style scoped src="../styles/workstation.css"></style>
+<style scoped src="../styles/verdict.css"></style>

@@ -30,7 +30,10 @@ const selectedMsg = ref(null)
 const ladderPageSize = 120
 const loading = ref(false)
 let selectionRequest = 0
-onUnmounted(() => { selectionRequest++ })
+onUnmounted(() => {
+  selectionRequest++
+  window.removeEventListener('workspace-shortcut-enter', onShortcutEnter)
+})
 
 async function loadSessions() {
   if (!store.currentTaskId || sessionsLoading.value) return
@@ -138,7 +141,15 @@ function goPacket(id) {
   router.push({ name: 'packets', query: { task: store.currentTaskId, number: id } })
 }
 
-onMounted(loadSessions)
+// Enter on a packet row or SIP ladder node jumps straight to the raw frame.
+function onShortcutEnter() {
+  if (selectedMsg.value?.packet_id) goPacket(selectedMsg.value.packet_id)
+}
+
+onMounted(() => {
+  loadSessions()
+  window.addEventListener('workspace-shortcut-enter', onShortcutEnter)
+})
 </script>
 
 <template>
@@ -163,7 +174,7 @@ onMounted(loadSessions)
           <option value="">全部方法</option>
           <option v-for="m in methods" :key="m" :value="m">{{ m }}</option>
         </select>
-        <input v-model="filterCallId" class="inp sm" style="width:190px"
+        <input v-model="filterCallId" class="inp sm" data-shortcut-search style="width:190px"
                placeholder="Call-ID 过滤" />
       </template>
     </PageNav>
@@ -192,9 +203,10 @@ onMounted(loadSessions)
           会话
           <span class="cnt">{{ sessionTotal }}</span>
         </div>
-        <div class="side-body">
+        <div class="side-body" data-shortcut-list data-shortcut-native-enter>
           <div v-for="s in sessions" :key="s.id"
                class="sess" :class="{ on: selected === s.id }"
+               data-shortcut-row
                role="button" tabindex="0" :aria-pressed="selected === s.id"
                @click="selectSession(s.id)" @keydown.enter.prevent="selectSession(s.id)" @keydown.space.prevent="selectSession(s.id)">
             <div class="se-top">
@@ -259,7 +271,7 @@ onMounted(loadSessions)
             <span class="spacer"></span>
             <span class="legend">
               <i style="background:var(--info)"></i>请求
-              <i style="background:var(--ok)"></i>2xx
+              <i style="background:var(--color-data-primary)"></i>2xx
               <i style="background:var(--text-4)"></i>1xx
               <i style="background:var(--critical)"></i>错误
             </span>
@@ -354,8 +366,9 @@ onMounted(loadSessions)
                   <th>CSeq</th><th>国标</th><th>报文</th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody data-shortcut-list>
                 <tr v-for="m in filtered" :key="m.id"
+                    data-shortcut-row
                     :class="{ active: selectedMsg?.id === m.id }"
                     tabindex="0" :aria-selected="selectedMsg?.id === m.id"
                     @click="onPick(m)" @keydown.enter.prevent="onPick(m)" @keydown.space.prevent="onPick(m)">
@@ -440,10 +453,10 @@ onMounted(loadSessions)
 .sess:hover { background: var(--surface-2); }
 .sess.on {
   background: var(--brand-soft);
-  border-left: 2px solid var(--brand);
+  border-left: 2px solid var(--color-data-primary);
   padding-left: 11px;
 }
-.sess:focus-visible { outline:2px solid var(--brand); outline-offset:-2px; }
+.sess:focus-visible { outline:2px solid var(--focus-ring); outline-offset:-2px; }
 .se-top {
   display: flex; align-items: center; justify-content: space-between;
   margin-bottom: 3px;
@@ -481,7 +494,7 @@ onMounted(loadSessions)
   transition: all .2s;
 }
 .ph.info .ph-dot { background: var(--info); box-shadow: 0 0 0 1.5px var(--info); }
-.ph.ok .ph-dot { background: var(--ok); box-shadow: 0 0 0 1.5px var(--ok); }
+.ph.ok .ph-dot { background: var(--color-data-primary); box-shadow: 0 0 0 1.5px var(--color-data-primary); }
 .ph.warn .ph-dot { background: var(--warning); box-shadow: 0 0 0 1.5px var(--warning); }
 .ph.prov .ph-dot { background: var(--text-3); box-shadow: 0 0 0 1.5px var(--text-3); }
 

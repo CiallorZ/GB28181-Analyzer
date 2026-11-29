@@ -1654,8 +1654,10 @@ watch(openSections, () => nextTick(renderCharts), { deep: true })
   background: color-mix(in srgb, var(--bg) 88%, transparent);
   backdrop-filter: blur(12px);
   border-bottom: 1px solid var(--line);
-  margin: -26px -28px 22px;
-  padding: 0 28px;
+  /* .page.workstation uses 16px side padding; cancel exactly that so the
+     sticky section nav reaches the main column edge without overflowing. */
+  margin: -26px -16px 22px;
+  padding: 0 16px;
 }
 .page :is(section[id^="sec-"]) { scroll-margin-top: calc(var(--app-header-height) + 58px); }
 .spy-in {
@@ -1679,7 +1681,7 @@ watch(openSections, () => nextTick(renderCharts), { deep: true })
 .spy-btn.on::after {
   content: ''; position: absolute;
   left: 14px; right: 14px; bottom: -1px; height: 2px;
-  background: var(--brand);
+  background: var(--color-data-primary);
 }
 .spy-file { color: var(--text-4); max-width: 280px; margin-right: 10px; }
 @media (max-width: 1080px) {

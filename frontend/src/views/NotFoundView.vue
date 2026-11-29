@@ -32,7 +32,7 @@ h1 { font-size: var(--fs-title, 19px); margin: 16px 0 8px; }
 .path { display: block; margin-top: 8px; font-size: var(--fs-sm, 12px); word-break: break-all; }
 .btn {
   display: inline-block; padding: 8px 20px; border-radius: var(--radius-sm);
-  background: var(--brand); color: #fff; font-size: 14px;
+  background: var(--color-action-bg); color: #fff; font-size: 14px;
 }
 .btn:hover { text-decoration: none; }
 .ghost-btn {

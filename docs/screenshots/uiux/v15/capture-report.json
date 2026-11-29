@@ -1,0 +1,227 @@
+{
+  "screenshots": [
+    {
+      "view": "workbench",
+      "theme": "light",
+      "file": "docs/screenshots/uiux/v15/workbench-light.png",
+      "overflow": false,
+      "scrollWidth": 1440,
+      "clientWidth": 1440,
+      "redButtons": 1,
+      "innerWidth": 1440,
+      "layout": {
+        "main": {
+          "left": 184,
+          "right": 1440,
+          "width": 1256,
+          "pad": "0px",
+          "margin": "0px"
+        },
+        "page": {
+          "left": 184,
+          "right": 1440,
+          "width": 1256,
+          "pad": "28px",
+          "margin": "0px"
+        },
+        "spy": null
+      },
+      "offenders": []
+    },
+    {
+      "view": "workbench",
+      "theme": "dark",
+      "file": "docs/screenshots/uiux/v15/workbench-dark.png",
+      "overflow": false,
+      "scrollWidth": 1440,
+      "clientWidth": 1440,
+      "redButtons": 1,
+      "innerWidth": 1440,
+      "layout": {
+        "main": {
+          "left": 184,
+          "right": 1440,
+          "width": 1256,
+          "pad": "0px",
+          "margin": "0px"
+        },
+        "page": {
+          "left": 184,
+          "right": 1440,
+          "width": 1256,
+          "pad": "28px",
+          "margin": "0px"
+        },
+        "spy": null
+      },
+      "offenders": []
+    },
+    {
+      "view": "results",
+      "theme": "light",
+      "file": "docs/screenshots/uiux/v15/results-light.png",
+      "overflow": false,
+      "scrollWidth": 1440,
+      "clientWidth": 1440,
+      "redButtons": 0,
+      "innerWidth": 1440,
+      "layout": {
+        "main": {
+          "left": 184,
+          "right": 1440,
+          "width": 1256,
+          "pad": "0px",
+          "margin": "0px"
+        },
+        "page": {
+          "left": 184,
+          "right": 1440,
+          "width": 1256,
+          "pad": "16px",
+          "margin": "0px"
+        },
+        "spy": {
+          "left": 184,
+          "right": 1440,
+          "width": 1256,
+          "pad": "16px",
+          "margin": "-16px"
+        }
+      },
+      "offenders": []
+    },
+    {
+      "view": "results",
+      "theme": "dark",
+      "file": "docs/screenshots/uiux/v15/results-dark.png",
+      "overflow": false,
+      "scrollWidth": 1440,
+      "clientWidth": 1440,
+      "redButtons": 0,
+      "innerWidth": 1440,
+      "layout": {
+        "main": {
+          "left": 184,
+          "right": 1440,
+          "width": 1256,
+          "pad": "0px",
+          "margin": "0px"
+        },
+        "page": {
+          "left": 184,
+          "right": 1440,
+          "width": 1256,
+          "pad": "16px",
+          "margin": "0px"
+        },
+        "spy": {
+          "left": 184,
+          "right": 1440,
+          "width": 1256,
+          "pad": "16px",
+          "margin": "-16px"
+        }
+      },
+      "offenders": []
+    },
+    {
+      "view": "sip",
+      "theme": "light",
+      "file": "docs/screenshots/uiux/v15/sip-light.png",
+      "overflow": false,
+      "scrollWidth": 1440,
+      "clientWidth": 1440,
+      "redButtons": 0,
+      "innerWidth": 1440,
+      "layout": {
+        "main": {
+          "left": 184,
+          "right": 1440,
+          "width": 1256,
+          "pad": "0px",
+          "margin": "0px"
+        },
+        "page": {
+          "left": 184,
+          "right": 1440,
+          "width": 1256,
+          "pad": "28px",
+          "margin": "0px"
+        },
+        "spy": null
+      },
+      "offenders": []
+    },
+    {
+      "view": "sip",
+      "theme": "dark",
+      "file": "docs/screenshots/uiux/v15/sip-dark.png",
+      "overflow": false,
+      "scrollWidth": 1440,
+      "clientWidth": 1440,
+      "redButtons": 0,
+      "innerWidth": 1440,
+      "layout": {
+        "main": {
+          "left": 184,
+          "right": 1440,
+          "width": 1256,
+          "pad": "0px",
+          "margin": "0px"
+        },
+        "page": {
+          "left": 184,
+          "right": 1440,
+          "width": 1256,
+          "pad": "28px",
+          "margin": "0px"
+        },
+        "spy": null
+      },
+      "offenders": []
+    }
+  ],
+  "behaviour": [
+    {
+      "name": "ConfirmDialog role/aria-modal",
+      "pass": true,
+      "detail": "{\"role\":\"dialog\",\"modal\":\"true\",\"focused\":\"btn\",\"text\":\"删除任务\\n\\n确定删除任务「园区东门-点播黑屏复现.pcapng」？文件与分析结果\"}"
+    },
+    {
+      "name": "ConfirmDialog initial focus on cancel",
+      "pass": true,
+      "detail": "btn"
+    },
+    {
+      "name": "Esc closes ConfirmDialog",
+      "pass": true
+    },
+    {
+      "name": "? opens shortcut sheet",
+      "pass": true
+    },
+    {
+      "name": "Esc closes shortcut sheet",
+      "pass": true
+    },
+    {
+      "name": "/ focuses filter",
+      "pass": true,
+      "detail": "Call-ID 过滤"
+    },
+    {
+      "name": "[ collapses sidebar",
+      "pass": true
+    },
+    {
+      "name": "Enter jumps to raw packet",
+      "pass": true,
+      "detail": "?task=1&number=1"
+    },
+    {
+      "name": "Ctrl+1 opens overview",
+      "pass": true,
+      "detail": "/tasks/1"
+    }
+  ]
+}

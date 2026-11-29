@@ -834,7 +834,7 @@ onUnmounted(() => {
 .investigation-ai-button:hover { background: color-mix(in srgb, var(--ds-lt) 17%, var(--surface)); }
 .investigation-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(265px, 1fr); gap: 16px; margin-bottom: 20px; align-items: start; }
 .investigation-trace, .investigation-inspector { min-width: 0; }
-.investigation-trace .card-head { flex-wrap: wrap; border-top: 3px solid var(--brand); }
+.investigation-trace .card-head { flex-wrap: wrap; border-top: 3px solid var(--color-data-primary); }
 .investigation-trace .card-head > svg, .investigation-inspector .card-head > svg { color:var(--brand-lt); }
 @media (prefers-reduced-motion:no-preference) {
   .investigation-ai-button { transition:background-color var(--dur) var(--ease); }

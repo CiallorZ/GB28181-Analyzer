@@ -191,11 +191,11 @@ function identifiers(values) {
 .comparison { display:grid; grid-template-columns:minmax(0,1fr); gap:16px; }
 h1,h2,h3 { margin:0; }
 h2 { font-size:var(--fs-title, 19px); } h3 { font-size:var(--fs-h, 15px); }
-.side { font:600 17px var(--font-mono); border-inline-start:3px solid var(--brand); padding-inline-start:10px; }
+.side { font:600 17px var(--font-mono); border-inline-start:3px solid var(--color-data-primary); padding-inline-start:10px; }
 .card { overflow-wrap:anywhere; }
 .card p { margin:9px 0; }
 .meta,small { color:var(--text-3); }
-[aria-pressed=true] { border-color:var(--brand); color:var(--brand-lt); background:var(--brand-soft); }
+[aria-pressed=true] { border-color:var(--color-data-primary); color:var(--brand-lt); background:var(--brand-soft); }
 .scroll { overflow:auto; }
 table { min-width:460px; }
 th,td { text-align:left; }

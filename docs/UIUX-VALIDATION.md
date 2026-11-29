@@ -81,6 +81,52 @@
 - 重新分析包含 102,784 帧的压力 PCAPNG，单次耗时 21.37 秒，并核对第 100,000 帧跨页定位。运行资源与历史测量不同，因此只记录本次耗时。
 - 首屏同步 JS 104.5 KB，预算为 110 KB。前端 60 项测试、lint 与构建通过。当前 Windows 原生 ZIP 已验证解包、启动、抓包分析、导出与关闭，作为本地发布候选。真实 DeepSeek 流式响应、目标设备的实时采集和干净 Windows 环境验收仍是发布前检查项。
 
+## v1.5 视觉降噪与前端底座
+
+### 色彩语义
+
+| 语义角色 | 浅色 | 深色 | 用途 |
+| --- | --- | --- | --- |
+| `--color-brand` | `#D6232A` | `#D6232A` | 品牌标识与全页唯一主行动按钮 |
+| `--color-data-primary` | `#2563EB` | `#60A5FA` | 常规数据折线、选中/激活态、输入聚焦、focus-visible |
+| `--color-status-error` | `#DC2626` | `#F87171` | 丢包、黑屏、信令失败等真实异常 |
+| `--color-status-warn` | `#D97706` | `#FBBF24` | 预警、需关注 |
+| `--color-status-ok` | `#216846` | `#85CDAA` | 规则确认的正常状态 |
+
+旧令牌 `--brand`、`--critical`、`--warning`、`--ok`、`--flow`、`--chart-primary` 保留为语义令牌别名。`--warning` 在浅色使用可读的 `#B45309` 文本变体，`--color-status-warn` 保留琥珀强调色，避免 11–12px 文本对比度不足。工作台只保留 1 个红色主 CTA（导入抓包），总览/SIP 页红色按钮计数为 0；品牌 Logo 与塔形装饰 SVG 仍使用品牌红。SIP 200 OK/ACK、媒体趋势、选中会话与导航激活统一钢蓝；真实失败响应与丢弃诊断仍为告警红。
+
+### 样式真源
+
+- 全局 CSS 入口 4 → 3：`tokens.css`（设计令牌）、`goodui.css`（字体与材料/密度原子）、`theme.css`（骨架、基础原子与共享组件覆盖）。
+- `desktop-workspace.css` 合并进 `theme.css`；`insight.css` 下沉为 `InsightView.vue` 的 `<style scoped>`；`verdict.css`、`workstation.css` 以 `<style scoped src>` 加载到实际使用它们的视图/组件，跨子组件规则改用 `:deep()`，不再全局污染。
+- 字体栈只在 `tokens.css` 声明；`goodui.css` 只保留离线 `@font-face`。
+- 修正间距倒挂：原 `--space-7: 40px`、`--space-8: 32px` 改为 `--space-7: 28px`、`--space-8: 32px`，保留 `--space-9: 48px`，1–9 档严格递增且均为 4px 倍数。未把 `--space-8` 抬到 40px，避免全站留白整体漂移。
+- 深色非激活 Bento 面板边框改为 7% 白色，层级由 `--surface: #1f2023` / `--surface-2: #26272b` 两档灰阶承担；结论 Banner、根因链仍以 3px 语义色左边框作为视觉锚点。
+- 顺带修复结果页固定导航 `.spy` 的 12px 横向溢出（负边距与 `.page.workstation` 的 16px 内边距不匹配）。
+
+### 键盘与无障碍
+
+- 新增 `frontend/src/utils/useShortcuts.js`：Esc 逐层关闭（ConfirmDialog → AI 抽屉 → 快捷键浮层）、`[`/`]` 折叠导航、Ctrl+1~5 切换总览/SIP/媒体/原始报文/双包对比、`/` 聚焦搜索、J/K 与 ↑/↓ 列表步进、Enter 从诊断/SIP 节点跳转报文、`?` 打开速查浮层。输入框、文本域与 contenteditable 聚焦时不触发除 Esc 外的单键快捷键。
+- 复用主干已有的 `ConfirmDialog.vue`：`role` 从 `alertdialog` 统一为 `dialog`，并置于 AI 抽屉之上；ESC 只取消最上层，焦点进入取消按钮、关闭后归还触发元素。AI 抽屉接入同一模态栈，Esc 顺序为“先确认框、再抽屉、最后速查浮层”。
+- 全站 `:focus-visible` 统一 2px 钢蓝轮廓；`:focus:not(:focus-visible)` 清除鼠标点击残留轮廓。底部 28px 状态栏右侧新增 `? 快捷键` 入口。
+
+### 双主题回归
+
+```bash
+frontend$ npm run build
+node scripts/capture-uiux.mjs --skip-build --python backend/.venv/Scripts/python.exe
+```
+
+脚本创建隔离的 `build/ui-demo/` 数据目录，用合成任务启动真实后端与 `vite preview`，通过无第三方依赖的 Edge CDP 截图，并自动检查横向溢出、主题与红色按钮数量；随后执行键盘行为断言（确认框角色/初始焦点/Esc、速查浮层、`/`、`[`、Enter 跳转、Ctrl+1）。
+
+产物：[工作台浅色](screenshots/uiux/v15/workbench-light.png) / [深色](screenshots/uiux/v15/workbench-dark.png)、[任务总览浅色](screenshots/uiux/v15/results-light.png) / [深色](screenshots/uiux/v15/results-dark.png)、[SIP 浅色](screenshots/uiux/v15/sip-light.png) / [深色](screenshots/uiux/v15/sip-dark.png)、[采集报告](screenshots/uiux/v15/capture-report.json)。1440×900 下三个视图均无横向溢出，浅/深主题标记正确，红色 CTA 计数为 1/0/0。
+
+### 本轮自动化结果
+
+- 后端：`python -m pytest backend/tests -q` → **489 passed, 8 skipped**（跳过项需要 TShark / FFmpeg / POSIX 权限语义）。
+- 前端：`npm run lint`、`npm test` **180 passed**（19 个测试文件）、`npm run build`、`npm run budget` 通过。首屏同步 JS **107.8 KB**，预算 110 KB；同环境重建 `origin/main` 为 **105.4 KB**，增量 **+2.4 KB（+2.3%）**。
+- 新增/调整测试：语义令牌与全局 CSS 入口（`semanticTokens.test.js`）、快捷键与模态栈（`shortcuts.test.js`）、确认框 role 与 Esc 分层；同步更新视觉系统间距与命中区断言。
+
 ## 待补验收
 - AI 联网提交、流式报告与停止生成需要已配置的服务及明确的发送确认。本次只验证了本地界面和现有自动化测试。
 - 未操作真实网卡采集、批量删除本地业务数据，也未执行逐组件对比度审计。

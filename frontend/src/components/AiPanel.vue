@@ -12,6 +12,7 @@ import AiConsultStatusChip from './AiConsultStatusChip.vue'
 import InterfaceState from './InterfaceState.vue'
 import { feedback } from '../stores/interface'
 import { useTaskStore } from '../stores/task'
+import { registerModal } from '../utils/modalStack'
 import { renderMd } from '../utils/markdown'
 import { AI_STEPS, resolvePhase, resolveConsultStatus, stepIndexFor } from '../utils/aiStages'
 
@@ -135,7 +136,8 @@ const taskName = computed(() => store.task?.file?.filename || store.task?.name |
 const close = () => emit('update:open', false)
 
 function onDrawerKeydown(event) {
-  if (event.key === 'Escape') { event.preventDefault(); close(); return }
+  // Escape is owned by the global shortcut layer's modal stack so a
+  // ConfirmDialog opened above the drawer closes first.
   if (event.key !== 'Tab') return
   const controls = [...(drawerRef.value?.querySelectorAll('button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), a[href], [tabindex="0"]') || [])]
     .filter(element => element.getClientRects().length)
@@ -432,22 +434,30 @@ function unlockPageScroll() {
   document.documentElement.style.overflow = previousOverflow
 }
 
+let unregisterModal = null
 watch(() => props.open, async (v) => {
   if (!v) {
     unlockPageScroll()
+    unregisterModal?.()
+    unregisterModal = null
     previousFocus?.focus?.()
     previousFocus = null
     return
   }
   if (!report.value && !running.value && !previewOpen.value) expert.value = requestedExpert.value
   previousFocus = document.activeElement
+  unregisterModal = registerModal(close)
   lockPageScroll()
   await nextTick()
   drawerRef.value?.focus()
   view.value = 'flow'
   await loadCfg()
 }, { immediate: true })
-onUnmounted(() => { if (props.open) unlockPageScroll() })
+onUnmounted(() => {
+  if (props.open) unlockPageScroll()
+  unregisterModal?.()
+  unregisterModal = null
+})
 
 onUnmounted(unlockPageScroll)
 </script>
@@ -798,7 +808,7 @@ onUnmounted(unlockPageScroll)
 }
 .ai-icon-btn:hover { background: var(--surface-3); color: var(--text); }
 .ai-icon-btn :deep(svg) { width: 15px; height: 15px; }
-.ai-icon-btn:focus-visible { outline: 2px solid var(--ds); outline-offset: 1px; }
+.ai-icon-btn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 
 /* ===== 阶段 ===== */
 .ai-steps {

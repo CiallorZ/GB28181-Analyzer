@@ -197,7 +197,7 @@ if(props.embedded && items.value[0])openPacket(items.value[0])
       :sub="`任务 #${store.currentTaskId || '未选择'} · 共 ${total} 条报文`"
       :crumbs="[{label:'工作台', to:'/'}, {label:'原始报文'}]">
       <template #actions>
-        <input v-model="ipFilter" class="inp sm" style="width:120px" placeholder="IP 过滤" @keyup.enter="page=1; load()" />
+        <input v-model="ipFilter" class="inp sm" data-shortcut-search style="width:120px" placeholder="IP 过滤" @keyup.enter="page=1; load()" />
         <input v-model="portFilter" class="inp sm" style="width:72px" placeholder="端口" @keyup.enter="page=1; load()" />
         <input v-model="protoFilter" class="inp sm" style="width:72px" placeholder="协议" @keyup.enter="page=1; load()" />
         <input v-model="callIdFilter" class="inp sm" style="width:150px" placeholder="Call-ID" @keyup.enter="page=1; load()" />
@@ -205,7 +205,7 @@ if(props.embedded && items.value[0])openPacket(items.value[0])
       </template>
     </PageNav>
 
-    <form v-if="embedded" class="packet-filters" @submit.prevent="page=1;load()"><input class="inp sm" v-model="ipFilter" placeholder="源或目的 IP" aria-label="IP 过滤"><input class="inp sm" v-model="protoFilter" placeholder="协议" aria-label="协议过滤"><button>查询</button><small v-if="range">捕获时间选区已应用</small></form>
+    <form v-if="embedded" class="packet-filters" @submit.prevent="page=1;load()"><input class="inp sm" data-shortcut-search v-model="ipFilter" placeholder="源或目的 IP" aria-label="IP 过滤"><input class="inp sm" v-model="protoFilter" placeholder="协议" aria-label="协议过滤"><button>查询</button><small v-if="range">捕获时间选区已应用</small></form>
     <div v-if="err" role="alert" class="err-box flat">{{ err }}
       <button v-if="locateFailed" class="btn sm" type="button" @click="locateFailed = false; err = ''; page = 1; load()">回到列表</button>
     </div>
@@ -238,8 +238,9 @@ if(props.embedded && items.value[0])openPacket(items.value[0])
             <thead>
               <tr><th :aria-sort="descending ? 'descending' : 'ascending'"><button aria-label="切换报文号排序" @click="descending=!descending;page=1;load()">序号 {{descending?'↓':'↑'}}</button></th><th>时间</th><th>源</th><th>目的</th><th>协议</th><th>长度</th><th>信息</th></tr>
             </thead>
-            <tbody v-if="!listLoading" class="page-content-in">
+            <tbody v-if="!listLoading" class="page-content-in" data-shortcut-list data-shortcut-native-enter>
               <tr v-for="p in visiblePackets" :key="p.id"
+                  data-shortcut-row
                   :class="{ active: selectedId === p.id }"
                   tabindex="0" :aria-selected="selectedId === p.id"
                   @click="openPacket(p)" @keydown.enter.prevent="openPacket(p)" @keydown.space.prevent="openPacket(p)">
@@ -382,7 +383,7 @@ if(props.embedded && items.value[0])openPacket(items.value[0])
   border-bottom: 1px solid var(--line-2);
   font-size: 13px; font-weight: 650; flex: none;
 }
-.pane-head::before { content:''; width:3px; height:14px; background:var(--brand); border-radius:2px; }
+.pane-head::before { content:''; width:3px; height:14px; background:var(--color-data-primary); border-radius:2px; }
 .pane-body { flex: 1; overflow: auto; min-height: 0; }
 .pane-body.scroll { padding: 10px 12px; }
 
@@ -409,8 +410,8 @@ if(props.embedded && items.value[0])openPacket(items.value[0])
 .pkt-tbl tbody tr { cursor: pointer; }
 .pkt-tbl tbody tr:hover { background: var(--surface-2); }
 .pkt-tbl tbody tr.active { background: var(--surface-3); }
-.pkt-tbl tbody tr.active td:first-child { box-shadow: inset 3px 0 0 var(--brand); }
-.pkt-tbl tbody tr:focus-visible { outline:2px solid var(--brand); outline-offset:-2px; }
+.pkt-tbl tbody tr.active td:first-child { box-shadow: inset 3px 0 0 var(--color-data-primary); }
+.pkt-tbl tbody tr:focus-visible { outline:2px solid var(--focus-ring); outline-offset:-2px; }
 .pkt-tbl td.num { text-align: right; font-variant-numeric: tabular-nums; }
 
 

@@ -3,12 +3,6 @@
 /* Shared sizing/type tokens (--app-header-height, --radius-*, --font-*,
    --dur-*, --space-*) are defined once in tokens.css. */
 
-:root {
-  --ease: cubic-bezier(.22, .8, .3, 1);
-  --ease-out: cubic-bezier(.16, 1, .3, 1);
-  --ease-in-out: cubic-bezier(.4, 0, .2, 1);
-}
-
 /* ============================================================
    深色（默认）
    ============================================================ */
@@ -55,7 +49,7 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-a { color: var(--brand-lt); text-decoration: none; }
+a { color: var(--color-data-primary); text-decoration: none; }
 a:hover { text-decoration: underline; text-underline-offset: 2px; }
 
 code, .mono {
@@ -70,6 +64,10 @@ code, .mono {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
+/* Pointer interactions should not leave a focus ring behind. */
+:where(a, button, input, select, textarea, summary, [tabindex]):focus:not(:focus-visible) {
+  outline: none;
+}
 
 /* ============================================================
    兼容别名（旧页面变量名 → 现有令牌）
@@ -80,7 +78,7 @@ code, .mono {
   --panel-3: var(--surface-3);
   --border: var(--line-2);
   --border-2: var(--line-strong);
-  --accent: var(--brand);
+  --accent: var(--color-data-primary);
   --accent-bg: var(--brand-soft);
   --critical-bg: var(--critical-soft);
   --warning-bg: var(--warning-soft);
@@ -170,7 +168,7 @@ code, .mono {
   font-size: var(--fs-h); font-weight: 650;
   color: var(--text);
 }
-.card-head::before { content: ''; width: 3px; height: 14px; flex: none; border-radius: 2px; background: var(--brand); }
+.card-head::before { content: ''; width: 3px; height: 14px; flex: none; border-radius: 2px; background: var(--color-data-primary); }
 .card-body { padding: 16px; }
 .card-body.tight { padding: 0; }
 
@@ -201,7 +199,7 @@ code, .mono {
   left: -1px; top: 15px; bottom: 15px; width: 2px;
   background: transparent;
 }
-.kpi.brand::before { background: var(--brand); }
+.kpi.brand::before { background: var(--color-data-primary); }
 .kpi.ok::before { background: var(--ok); }
 .kpi.warning::before { background: var(--warning); }
 .kpi.critical::before { background: var(--critical); }
@@ -325,14 +323,25 @@ code, .mono {
 
 /* ---- 类型 ---- */
 .btn.primary {
-  background: var(--brand-dk);
-  border-color: var(--brand-dk);
+  background: var(--color-action-bg);
+  border-color: var(--color-action-bg);
   color: #fff;
   font-weight: 600;
 }
 .btn.primary:hover:not(:disabled) {
-  background: var(--brand);
-  border-color: var(--brand);
+  background: var(--color-action-bg-hover);
+  border-color: var(--color-action-bg-hover);
+  color: #fff;
+}
+.btn.brand {
+  background: var(--color-brand);
+  border-color: var(--color-brand);
+  color: #fff;
+  font-weight: 600;
+}
+.btn.brand:hover:not(:disabled) {
+  background: var(--color-brand-hover);
+  border-color: var(--color-brand-hover);
   color: #fff;
 }
 
@@ -776,8 +785,6 @@ details[open] > summary + * { animation:page-content-in var(--dur) var(--ease-ou
   --color-text-primary: var(--text);
   --color-text-secondary: var(--text-2);
   --color-text-muted: var(--text-4);
-  --color-brand: var(--brand);
-  --color-brand-hover: var(--brand-lt);
   --color-info: var(--info);
   --color-success: var(--ok);
   --color-warning: var(--warning);
@@ -786,4 +793,158 @@ details[open] > summary + * { animation:page-content-in var(--dur) var(--ease-ou
   --color-ai: var(--ds);
   --radius-md: var(--radius);
   font-variant-numeric: tabular-nums;
+}
+
+/* ============================================================
+   工作区骨架与共享组件覆盖（原 desktop-workspace.css）
+   ============================================================ */
+body { background: var(--bg); }
+.route-surface > .page,
+.route-surface > .packets-page {
+  padding-inline: clamp(12px, 2vw, 28px);
+}
+.main .page h1 { font-size: var(--fs-display); line-height: 1.25; font-weight: 600; }
+.main .sec { border-radius: var(--radius-lg); border-color: var(--line); box-shadow: var(--panel-shadow); }
+.main .tbl { font-size: var(--fs-body); font-variant-numeric: tabular-nums; }
+.main .tbl th { background: var(--surface-2); }
+.main .tbl tbody tr:nth-child(even):not(.active):not(.selected):not(:hover) {
+  background-color: var(--bg-table-stripe);
+}
+.main input:not([type="checkbox"], [type="radio"], [type="range"]),
+.main select,
+.main textarea { border-radius: var(--radius-sm); }
+/* Keep toolbars compact while giving primary and icon actions a stable target. */
+.btn { min-height: var(--control-height); }
+.btn.sm, .btn-mini { min-height: var(--control-height-sm); }
+.btn.xs { min-height: 28px; }
+.btn.lg { min-height: 40px; }
+.btn.icon { aspect-ratio: 1; }
+/* Generic focus-visible rule lives in theme.css (uses --focus-ring). */
+@media (pointer: coarse) {
+  .btn:not(.xs), .btn-mini { min-height: 36px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { scroll-behavior: auto !important; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .app :is(.btn,.upload-button,.sample-button,.banner-ai,.ai-focus,.nav-setting) {
+    transition: translate 140ms var(--ease), box-shadow 160ms var(--ease), background-color 160ms var(--ease), border-color 160ms var(--ease);
+  }
+  @media (hover:hover) {
+    .app :is(.btn,.upload-button,.sample-button,.banner-ai,.ai-focus):enabled:hover {
+      translate:0 -1px; box-shadow:0 3px 9px rgb(0 0 0 / 14%);
+    }
+  }
+  .app :is(.btn,.upload-button,.sample-button,.banner-ai,.ai-focus):enabled:active {
+    translate:0 1px; box-shadow:none;
+  }
+}
+
+/* The content canvas, instrument panels and reading surfaces share one elevation scale.
+   Flat surfaces only: no decorative gradients. */
+.app .main { background: var(--bg); }
+.route-surface :is(.card,.sec,.instrument,.pane,.panel,.storage-card) { border: 1px solid var(--line); border-radius: var(--radius-lg); box-shadow: var(--panel-shadow); }
+.route-surface :is(.card-head,.pane-head,.sec-head,.side-head,.instrument > header) {
+  background: var(--surface); font-weight: 650;
+}
+.route-surface .kpi { border-radius:var(--radius); box-shadow:var(--panel-shadow); }
+.route-surface .kpi-value { font-variant-numeric:tabular-nums; letter-spacing:-.035em; }
+.route-surface :is(.tbl,.pkt-tbl) th { font-size:12px; color:var(--text-2); font-weight:650; }
+.route-surface :is(.tbl,.pkt-tbl) td { border-bottom-color:color-mix(in srgb,var(--line) 75%,transparent); }
+.route-surface :is(.pkt-tbl tr.active,.tbl tr.selected) > td:first-child { box-shadow:inset 3px 0 var(--color-data-primary); }
+@media(prefers-reduced-motion:no-preference) {
+  .route-surface :is(.tbl,.pkt-tbl) tr,.route-surface :is(.sess,.settings-tab,.spy-btn) { transition:background-color 120ms ease,color 120ms ease; }
+  .route-surface .plot polyline { stroke-dasharray:1; stroke-dashoffset:0; animation:volume-trace 420ms var(--ease-out) backwards; }
+  @keyframes volume-trace { from {stroke-dashoffset:1} to {stroke-dashoffset:0} }
+}
+
+/* Project-owned Swiss preset, using the same semantic roles as goodui blocks. */
+:root[data-material="swiss"] {
+  --radius-xs:4px; --radius-sm:6px; --radius:9px; --radius-lg:12px; --radius-xl:16px;
+  --primary:var(--color-data-primary); --primary-foreground:white;
+  --card:var(--surface); --card-foreground:var(--text);
+  --muted:var(--surface-2); --muted-foreground:var(--text-3);
+  --panel-shadow:0 1px 2px color-mix(in srgb,var(--text) 5%,transparent);
+}
+:root[data-material="swiss"] .app .main { background:var(--bg); }
+:root[data-material="swiss"] .sidebar { background:var(--surface); }
+:root[data-material="swiss"] :is(.card,.sec,.panel,.pane,.instrument,.ai-drawer) { color:var(--card-foreground); }
+:root[data-material="swiss"] .route-surface :is(.card-head,.pane-head,.sec-head,.instrument > header) {
+  background:var(--card); border-bottom:1px solid var(--line); font-family:var(--font-heading); font-weight:650;
+}
+:root[data-material="swiss"] .route-surface :is(.tbl,.pkt-tbl) th { background:var(--muted); color:var(--muted-foreground); }
+:root[data-material="swiss"] :is(.btn.primary,.ai-run .btn.primary,.pv-acts .btn.primary) {
+  background:var(--color-action-bg); border-color:var(--color-action-bg); color:#fff;
+  box-shadow:inset 0 1px rgb(255 255 255 / 12%);
+}
+:root[data-material="swiss"] .btn.primary:enabled:hover { background:var(--color-action-bg-hover); }
+:root[data-material="swiss"] .btn.brand {
+  background:var(--color-brand); border-color:var(--color-brand); color:#fff;
+}
+:root[data-material="swiss"] .btn.brand:enabled:hover { background:var(--color-brand-hover); }
+:root[data-material="swiss"] .pnav-title { border:0; padding:0; }
+:root[data-material="swiss"] .pnav-title .t { font-family:var(--font-heading); letter-spacing:-.035em; }
+:root[data-material="swiss"] .capture-home .mast { background:var(--card); border:1px solid var(--line); border-top:3px solid var(--primary); }
+:root[data-material="swiss"] .capture-home .mast::before { background-size:auto 110%; }
+:root[data-material="swiss"] .metric-card { background:var(--muted); }
+:root[data-material="swiss"] .metric-card header svg { box-sizing:content-box; padding:5px; background:var(--card); border:1px solid var(--line); border-radius:6px; }
+:root[data-material="swiss"] .badge { font-weight:600; border-radius:5px; }
+:root[data-material="swiss"] .ai-head { background:var(--card); border-top:3px solid var(--ds); }
+:root[data-material="swiss"] .ai-steps { background:var(--muted); }
+
+:root[data-material="swiss"] .capture-home .mast,
+:root[data-material="swiss"] .ai-head {
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--card);
+}
+:root[data-material="swiss"] .metric-card {
+  border-radius: 12px;
+  background: var(--muted);
+}
+:root[data-material="swiss"] .btn { border-radius: 9px; }
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-material="swiss"] .btn { transition: transform 150ms ease-out, background-color 150ms ease-out; }
+  :root[data-material="swiss"] .btn:enabled:active { transform: scale(.98); }
+}
+
+/* Give the capture entry a clear hierarchy in both appearance modes. */
+:root[data-material="swiss"] .capture-home .mast {
+  padding:clamp(18px, 2.8vw, 34px);
+  background:var(--card);
+}
+:root[data-material="swiss"] .capture-home .mast h1 {
+  font-size:clamp(27px, 3vw, 42px);
+  letter-spacing:-.045em;
+}
+:root[data-material="swiss"] .capture-home .signal-preview {
+  background:var(--muted);
+}
+:root[data-material="swiss"] .capture-home .intake-intro .btn {
+  min-height:42px;
+  padding-inline:18px;
+}
+:root[data-material="swiss"] .findings-layout .rule-group {
+  border-radius:12px;
+  overflow:hidden;
+}
+:root[data-material="swiss"] .findings-layout .diag-head[aria-expanded="true"] {
+  background:var(--bg-selected);
+  box-shadow:inset 3px 0 var(--primary);
+}
+:root[data-material="swiss"] .consult-grid .ai-block {
+  border-radius:12px;
+}
+:root[data-material="swiss"] .signal-preview li {
+  font-variant-numeric:tabular-nums;
+  letter-spacing:.035em;
+}
+:root[data-material="swiss"] :is(.diag-head,.intake-intro .btn):focus-visible {
+  outline:2px solid var(--focus-ring);
+  outline-offset:-2px;
+}
+:root[data-material="swiss"] .signal-endpoints {
+  color:var(--text-3);
+  font-size:.85em;
 }

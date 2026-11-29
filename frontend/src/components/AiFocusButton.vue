@@ -43,7 +43,7 @@ const store = useTaskStore()
 }
 .ai-focus:hover { filter: brightness(1.08); translate: 0 -1px; }
 .ai-focus:active { translate: 0; }
-.ai-focus:focus-visible { outline: 2px solid var(--ds-lt); outline-offset: 2px; }
+.ai-focus:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .ai-focus-mark {
   flex: none;
   display: grid;
