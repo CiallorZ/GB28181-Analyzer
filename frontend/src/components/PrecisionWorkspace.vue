@@ -307,7 +307,7 @@ watch(filtered, (items) => {
             </div>
             <div class="finding-actions">
               <button v-if="first" @click="evidenceOf(first, $event.currentTarget)">查看证据 ›</button>
-              <router-link v-else-if="diagnosticTotal" to="/diagnostics">查看全部诊断 ›</router-link>
+              <router-link v-else-if="diagnosticTotal" :to="{ name: 'diagnostics', query: { task: store.currentTaskId } }">查看全部诊断 ›</router-link>
               <button type="button" class="finding-ai" data-cue="confirm" @click="store.openAiPanel()">
                 <img src="/brand/deepseek.svg" alt="" />DeepSeek 会诊
               </button>
@@ -333,7 +333,7 @@ watch(filtered, (items) => {
             ><select v-model="method" aria-label="消息过滤">
               <option value="">全部消息</option>
               <option v-for="m in new Set(sip.map(kind))" :key="m">{{ m }}</option></select
-            ><router-link :to="sessionId ? '/sessions/' + sessionId : '/sip'">详情 ↗</router-link>
+            ><router-link :to="sessionId ? { name: 'session-detail', params: { id: sessionId }, query: { task: store.currentTaskId } } : { name: 'sip', query: { task: store.currentTaskId } }">详情 ↗</router-link>
           </header>
           <div v-if="busy || sipError" class="vacant">{{ sipError || '正在读取信令…' }}</div>
           <SipLadder v-else-if="messages.length" :messages="messages" :context-messages="sip" @select="selected = $event" />
@@ -364,7 +364,7 @@ watch(filtered, (items) => {
               <option v-for="s in streams" :value="s.id" :key="s.id">
                 #{{ s.id }} · {{ s.ssrc ?? '未知 SSRC' }}
               </option></select
-            ><router-link to="/media">详情 ↗</router-link>
+            ><router-link :to="{ name: 'media', query: { task: store.currentTaskId } }">详情 ↗</router-link>
           </header>
           <MetricScope
             :metrics="chartMetrics"
@@ -433,7 +433,7 @@ watch(filtered, (items) => {
               <option v-for="k in ['confirmed', 'suspected', 'insufficient']" :key="k" :value="k">
                 {{ names[k] }}
               </option></select
-            ><router-link to="/diagnostics">全部 ↗</router-link>
+            ><router-link :to="{ name: 'diagnostics', query: { task: store.currentTaskId } }">全部 ↗</router-link>
           </header>
           <div v-if="event" ref="evidencePanel" v-panel-change="event.id" class="inspect" role="region" aria-label="诊断证据" tabindex="-1" @keydown.esc.stop="closeEvidence">
             <button @click="closeEvidence">关闭证据</button><b>{{ event.rule_id }} · {{ event.title }}</b
@@ -441,7 +441,7 @@ watch(filtered, (items) => {
             <pre>{{ JSON.stringify(event.evidence, null, 2) }}</pre>
             <span v-for="c in event.possible_causes" :key="c">待验证 · {{ c }}</span
             ><span v-for="c in event.recommendations" :key="c">{{ c }}</span
-            ><router-link v-if="event.session_id" :to="'/sessions/' + event.session_id"
+            ><router-link v-if="event.session_id" :to="{ name: 'session-detail', params: { id: event.session_id }, query: { task: store.currentTaskId } }"
               >会话 #{{ event.session_id }}</router-link
             ><span v-if="event.stream_id">流 #{{ event.stream_id }}</span
             ><router-link v-for="n in event.related_packet_ids" :key="n" :to="pkt(n)"
@@ -481,7 +481,7 @@ watch(filtered, (items) => {
         <section class="instrument wide analyzer-packets">
           <header>
             <h2>原始报文</h2>
-            <router-link to="/packets">完整查看器 ↗</router-link>
+            <router-link :to="{ name: 'packets', query: { task: store.currentTaskId } }">完整查看器 ↗</router-link>
           </header>
           <PacketsView embedded :seed="packets" :seed-total="packetTotal" :range="interval" />
         </section>

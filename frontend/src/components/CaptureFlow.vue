@@ -1,4 +1,7 @@
 <script setup>
+import { useTaskStore } from '../stores/task'
+
+const store = useTaskStore()
 defineProps({ stages: { type: Array, required: true }, filename: String, hasSessions: Boolean })
 const emit = defineEmits(['navigate'])
 </script>
@@ -10,7 +13,7 @@ const emit = defineEmits(['navigate'])
         <span class="source"><img src="/brand/analyzer.svg" alt="" width="22" height="22">抓包证据链</span>
         <h2 id="flow-title">{{ filename }}</h2>
       </div>
-      <router-link v-if="hasSessions" class="signal-link" to="/sip">查看信令交互 <span aria-hidden="true"><AppIcon name="open" /></span></router-link>
+      <router-link v-if="hasSessions" class="signal-link" :to="{ name: 'sip', query: { task: store.currentTaskId } }">查看信令交互 <span aria-hidden="true"><AppIcon name="open" /></span></router-link>
     </header>
     <ol class="flow-stages">
       <li v-for="stage in stages" :key="stage.key" :class="stage.tone">

@@ -10,6 +10,8 @@ const store = useTaskStore()
 const props = defineProps({
   busy: Boolean,
   progress: { type: Number, default: 0 },
+  // 哈希阶段独立进度（null = 不显示；仅当 client.js 支持 onHashProgress 回调时赋值）
+  hashProgress: { type: Number, default: null },
   error: { type: String, default: '' }
 })
 const emit = defineEmits(['file', 'sample', 'recorded'])
@@ -167,6 +169,8 @@ function drop(event) {
           <p role="status">{{recordMsg}}</p></details>
 
         <progress v-if="busy" :value="progress" max="100" aria-label="抓包导入进度"/>
+        <p v-if="hashProgress != null" class="hash-progress" role="status">正在计算文件校验和（SHA-256） {{ hashProgress }}%</p>
+        <progress v-if="hashProgress != null" :value="hashProgress" max="100" aria-label="校验和计算进度"/>
         <p v-if="error" role="alert" class="err-box">{{ error }}</p>
       </section>
     </div>
@@ -224,6 +228,7 @@ small,.axis { color:var(--text-3); font-size:12px; }
 .plot { margin-top:18px; flex:1; display:flex; flex-direction:column; }
 .plot svg { width:100%; min-height:115px; flex:1; }
 .actions { display:grid; align-content:start; gap:7px; }
+.hash-progress { font-size: 12px; color: var(--text-3); margin: 2px 0 0; }
 .actions .btn { width:100%; justify-content:center; }
 .actions .ai-entry { color:var(--ds-lt); background:var(--ds-soft); border-color:var(--ds-line); }
 .live { font-size:12px; color:var(--text-2); }

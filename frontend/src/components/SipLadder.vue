@@ -42,6 +42,16 @@ export function navFocusIndex(current, key, count) {
 </script>
 
 <script setup>
+/**
+ * SIP 时序图（分页渲染）。
+ *
+ * 超大抓包完整虚拟化后续方案（本次未做，工作量大）：时序图目前按 pageSize
+ * 分页、每页全量渲染 SVG 行；虚拟化需按滚动位置只渲染可见窗口行——把
+ * pageMessages 改为基于 scrollTop 的窗口切片（overscan 上下各一屏），行高
+ * density 固定可算偏移，选中/回放跨窗口时再按需跳页；导出 SVG 仍走全量
+ * buildSvg。分页是当前可接受的折中，大任务建议先用 SipView 的过滤预设
+ * 缩小范围再看时序。
+ */
 import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 
 import { usePacketReplay } from '../utils/usePacketReplay'
@@ -117,6 +127,14 @@ function goPage(next) {
   page.value = p
   const scroll = svgContainer.value?.closest('.ladder-scroll')
   if (scroll) scroll.scrollTop = 0
+}
+
+const jumpPage = ref('')
+function jumpToPage() {
+  const n = Number(jumpPage.value)
+  if (!Number.isFinite(n)) return
+  goPage(Math.floor(n))
+  jumpPage.value = ''
 }
 
 const flight = computed(() => {
@@ -352,6 +370,14 @@ async function onSvgKey(e) {
     svgContainer.value?.querySelector(`.hit[data-idx="${idx}"]`)?.focus()
     return
   }
+  // PageUp/PageDown 翻页（焦点留在时序图内）。
+  if (e.key === 'PageUp' || e.key === 'PageDown') {
+    e.preventDefault()
+    goPage(page.value + (e.key === 'PageDown' ? 1 : -1))
+    await nextTick()
+    svgContainer.value?.querySelector('.hit[tabindex="0"]')?.focus()
+    return
+  }
   const local = navFocusIndex(idx - pageStart.value, e.key, pageMessages.value.length)
   if (local < 0) return
   e.preventDefault()
@@ -401,6 +427,10 @@ function onWheel(e) {
       <button class="btn-mini" :disabled="page <= 1" @click="goPage(page - 1)">上一页</button>
       <span class="lt-hint" aria-live="polite">第 {{ page }} / {{ totalPages }} 页 · 共 {{ messages.length }} 条</span>
       <button class="btn-mini" :disabled="page >= totalPages" @click="goPage(page + 1)">下一页</button>
+      <label class="lt-jump">跳到第
+        <input v-model="jumpPage" class="inp sm" style="width:52px" inputmode="numeric" aria-label="跳到指定页" @keyup.enter="jumpToPage" />
+        页</label>
+      <button class="btn-mini" @click="jumpToPage">跳转</button>
     </div>
 
     <div ref="viewport" class="ladder-scroll">
@@ -464,6 +494,7 @@ function onWheel(e) {
   border-bottom: 1px solid var(--line);
 }
 .lt-hint { font-size: 11.5px; color: var(--text-4); }
+.lt-jump { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--text-4); }
 .lt-zoom {
   font-size: 11.5px; color: var(--text-3);
   min-width: 38px; text-align: center;

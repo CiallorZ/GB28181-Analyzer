@@ -485,7 +485,7 @@ onUnmounted(unlockPageScroll)
               </div>
 
               <div class="ai-field">
-                <label for="ai-key">API Key</label>
+                <label for="ai-key">DeepSeek 密钥</label>
                 <input
                   id="ai-key"
                   v-model="keyInput"

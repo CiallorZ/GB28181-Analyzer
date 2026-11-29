@@ -22,8 +22,10 @@ const router = useRouter()
 const items = computed(() => {
   if (props.crumbs.length) {
     const taskId = router.currentRoute.value.query.task
-    if (taskId && props.crumbs.length === 2) {
-      return [props.crumbs[0], { label: '任务 #' + taskId, to: '/tasks/' + taskId }, props.crumbs[1]]
+    // 只要链接带 ?task 就注入“任务 #id”，不限面包屑段数；非法 id 由路由
+    // 守卫先行拦截，这里再防一次，避免渲染出“任务 #abc”。
+    if (taskId && /^\d+$/.test(String(taskId)) && props.crumbs.length >= 2) {
+      return [props.crumbs[0], { label: '任务 #' + taskId, to: '/tasks/' + taskId }, ...props.crumbs.slice(1)]
     }
     return props.crumbs
   }

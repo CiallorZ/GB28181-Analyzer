@@ -7,7 +7,9 @@
 import { ref, computed, watch } from 'vue'
 
 const props = defineProps({
-  stream: { type: Object, required: true }
+  stream: { type: Object, required: true },
+  // 播放位置按任务+流存 localStorage；未传时任务部分记为 unknown。
+  taskId: { type: [Number, String], default: null }
 })
 
 const playing = ref(false)
@@ -83,10 +85,35 @@ function play() {
   loaded.value = false
 }
 
+// 播放位置按任务+流持久化，刷新后恢复（距结尾 2 秒内视为播完，不恢复）。
+const posKey = computed(() => `gb28181-video-pos:${props.taskId ?? 'unknown'}:${props.stream.id}`)
+function readSavedPos() {
+  try {
+    const v = Number(localStorage.getItem(posKey.value))
+    return Number.isFinite(v) && v > 0 ? v : 0
+  } catch { return 0 }
+}
+function savePos() {
+  const v = videoEl.value
+  if (!v || !Number.isFinite(v.currentTime)) return
+  try { localStorage.setItem(posKey.value, String(Math.floor(v.currentTime))) } catch { /* 忽略存储失败 */ }
+}
+let lastSavedAt = 0
+function onTimeUpdate() {
+  const now = Date.now()
+  if (now - lastSavedAt < 2000) return
+  lastSavedAt = now
+  savePos()
+}
+
 function onLoaded() {
   loaded.value = true
   const v = videoEl.value
-  if (v) v.play().catch(() => {})
+  if (v) {
+    const saved = readSavedPos()
+    if (saved > 0 && v.duration && saved < v.duration - 2) v.currentTime = saved
+    v.play().catch(() => {})
+  }
 }
 
 function onError() {
@@ -123,7 +150,8 @@ watch(() => props.stream.id, () => {
         <video v-if="playing" ref="videoEl" class="vp-video"
                :src="videoUrl" :poster="posterUrl"
                controls playsinline
-               @loadeddata="onLoaded" @error="onError"></video>
+               @loadeddata="onLoaded" @error="onError"
+               @timeupdate="onTimeUpdate" @pause="savePos"></video>
 
         <div v-else class="vp-cover" role="button" tabindex="0" aria-label="播放重建视频" @click="play" @keydown.enter.prevent="play" @keydown.space.prevent="play">
           <img :src="posterUrl" alt="" class="vp-poster"
