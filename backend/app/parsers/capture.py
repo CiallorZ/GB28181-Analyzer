@@ -16,9 +16,11 @@ SIP/SDP/RTP/PS 全部由本项目自研解析器处理，tshark 只负责：
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import queue
 import re
+import struct
 import subprocess
 import tempfile
 import threading
@@ -29,6 +31,8 @@ from datetime import datetime
 
 from ..core import analysis_control, toolchain
 from . import rtp_analyzer
+
+log = logging.getLogger('gb28181.capture')
 
 # tshark 字段模式下 payload 通常是连续十六进制；仅在遇到异常格式时才回退到正则清理。
 _HEX_CLEAN_RE = re.compile(r'[^0-9a-fA-F]')
@@ -224,6 +228,44 @@ PACKET_FIELDS = [
     'frame.protocols',
 ]
 
+# 帧在文件中的偏移与捕获长度：落库后查看单条报文可以直接 seek，
+# 不必为了一个报文重扫整个抓包。放在 SIP 字段之后追加，避免打乱
+# _load_sip 依赖的字段下标。
+OFFSET_FIELDS = ['frame.file_offset', 'frame.cap_len']
+
+# 不同 tshark 版本的字段集并不一致（例如部分 Linux 构建不提供
+# frame.file_offset）。请求不存在的字段会让 tshark 直接报错退出，
+# 因此这里先探测一次并缓存结果；不支持就退回到无偏移的旧路径。
+_offset_fields_cache: list | None = None
+
+
+def _supported_offset_fields() -> list:
+    global _offset_fields_cache
+    if _offset_fields_cache is not None:
+        return _offset_fields_cache
+    supported = []
+    if TSHARK:
+        try:
+            probe = _run([TSHARK, '-G', 'fields'], 60, '读取 tshark 字段表')
+            text = probe.stdout or ''
+            available = set()
+            for line in text.splitlines():
+                parts = line.split('\t')
+                # tshark -G fields 的列位在不同版本间有差异
+                # （类型标记 / 缩写 / 字段名的顺序不完全一致），
+                # 因此按「字段名精确出现在前几列」判断，兼容两种排布。
+                if len(parts) < 2:
+                    continue
+                for name in OFFSET_FIELDS:
+                    if name in parts[1:3]:
+                        available.add(name)
+            if all(f in available for f in OFFSET_FIELDS):
+                supported = list(OFFSET_FIELDS)
+        except Exception:
+            supported = []
+    _offset_fields_cache = supported
+    return supported
+
 # 地址和端口直接复用报文索引字段。部分 TShark 版本收到重复的 -e
 # 时只填最后一列，会把前面索引列的 IP 和端口留空。
 SIP_FIELDS = [
@@ -322,57 +364,86 @@ def iter_packets(path: str, display_filter: str | None = None,
     if not TSHARK:
         raise CaptureError('未找到 tshark')
 
-    fields = PACKET_FIELDS + (SIP_FIELDS if include_sip else [])
-    cmd = [TSHARK, '-r', path, '-T', 'fields',
-           '-E', 'separator=\x1f', '-E', 'occurrence=f']
-    if display_filter:
-        cmd += ['-Y', display_filter]
-    for f in fields:
-        cmd += ['-e', f]
+    offset_fields = _supported_offset_fields()
 
-    count = 0
-    with closing(_tshark_lines(cmd)) as lines:
-        for line in lines:
-            parts = line.rstrip('\r\n').split('\x1f')
-            while len(parts) < len(fields):
-                parts.append('')
-            (num, ts, ln, ip_src, ip_dst, v6_src, v6_dst,
-             t_sport, t_dport, u_sport, u_dport, protos) = parts[:12]
+    def _read(with_offsets):
+        """读取报文索引；with_offsets=False 时不请求偏移字段。"""
+        fields = (PACKET_FIELDS + (SIP_FIELDS if include_sip else [])
+                  + (offset_fields if with_offsets else []))
+        cmd = [TSHARK, '-r', path, '-T', 'fields',
+               '-E', 'separator=\x1f', '-E', 'occurrence=f']
+        if display_filter:
+            cmd += ['-Y', display_filter]
+        for f in fields:
+            cmd += ['-e', f]
 
-            if not num:
-                continue
-            transport = ''
-            if t_sport or t_dport:
-                transport = 'TCP'
-            elif u_sport or u_dport:
-                transport = 'UDP'
+        count = 0
+        with closing(_tshark_lines(cmd)) as lines:
+            for line in lines:
+                parts = line.rstrip('\r\n').split('\x1f')
+                while len(parts) < len(fields):
+                    parts.append('')
+                (num, ts, ln, ip_src, ip_dst, v6_src, v6_dst,
+                 t_sport, t_dport, u_sport, u_dport, protos) = parts[:12]
 
-            def _int(v):
-                try:
-                    return int(v)
-                except (TypeError, ValueError):
-                    return None
+                if not num:
+                    continue
+                transport = ''
+                if t_sport or t_dport:
+                    transport = 'TCP'
+                elif u_sport or u_dport:
+                    transport = 'UDP'
 
-            item = {
-                'number': _int(num),
-                'ts': float(ts) if ts else None,
-                'src_ip': ip_src or v6_src or None,
-                'dst_ip': ip_dst or v6_dst or None,
-                'src_port': _int(t_sport) or _int(u_sport),
-                'dst_port': _int(t_dport) or _int(u_dport),
-                'transport': transport,
-                'length': _int(ln) or 0,
-                'protocols': protos or '',
-            }
-            if include_sip:
-                sip = parts[12:]
-                if any(sip):
-                    item['sip'] = (num, ts, ip_src, u_sport, t_sport,
-                                   ip_dst, u_dport, t_dport, *sip)
+                def _int(v):
+                    try:
+                        return int(v)
+                    except (TypeError, ValueError):
+                        return None
+
+                item = {
+                    'number': _int(num),
+                    'ts': float(ts) if ts else None,
+                    'src_ip': ip_src or v6_src or None,
+                    'dst_ip': ip_dst or v6_dst or None,
+                    'src_port': _int(t_sport) or _int(u_sport),
+                    'dst_port': _int(t_dport) or _int(u_dport),
+                    'transport': transport,
+                    'length': _int(ln) or 0,
+                    'protocols': protos or '',
+                }
+                if include_sip:
+                    sip = parts[12:12 + len(SIP_FIELDS)]
+                    if any(sip):
+                        item['sip'] = (num, ts, ip_src, u_sport, t_sport,
+                                       ip_dst, u_dport, t_dport, *sip)
+                # 偏移字段在最末尾；该 tshark 不支持时留 0 表示"未知"，
+                # 调用方会回退到全量扫描。
+                if with_offsets and offset_fields:
+                    offset_idx = len(fields) - len(offset_fields)
+                    item['file_offset'] = _int(parts[offset_idx]) or 0
+                    item['raw_length'] = _int(parts[offset_idx + 1]) or 0
+                else:
+                    item['file_offset'] = 0
+                    item['raw_length'] = 0
+                yield item
+                count += 1
+                if limit and count >= limit:
+                    break
+
+    # 探测可能误判（例如某些构建的字段表与实际不一致），因此再加一道兜底：
+    # 带偏移字段的读取失败时，降级为不带偏移重跑一次，并永久关闭偏移支持。
+    global _offset_fields_cache
+    try:
+        for item in _read(bool(offset_fields)):
             yield item
-            count += 1
-            if limit and count >= limit:
-                break
+        return
+    except CaptureError:
+        if not offset_fields:
+            raise
+        log.warning('tshark 不支持帧偏移字段，降级为不带偏移的读取')
+    _offset_fields_cache = []
+    for item in _read(False):
+        yield item
 
 
 # ---------------------------------------------------------------
@@ -552,6 +623,44 @@ def extract_udp_rtp_and_rtcp(path: str) -> tuple[list, list]:
 def extract_udp_rtp(path: str) -> list:
     """抽取 UDP 承载的 RTP（兼容旧调用，RTCP 由新接口单独返回）"""
     return extract_udp_rtp_and_rtcp(path)[0]
+
+
+def _read_pcap_frame(path: str, offset: int, length: int) -> bytes | None:
+    """按文件偏移直接读取一帧原始字节（经典 pcap 格式）。
+
+    经典 pcap 的结构固定：16 字节全局头，之后每帧是 16 字节包头 + 载荷。
+    因此给定 frame.file_offset 可以直接 seek 取回整帧，无需重扫整个文件。
+    pcapng 的块结构不固定，这里不解析，由调用方回退到全量扫描。
+    """
+    if offset <= 0 or length <= 0:
+        return None
+    try:
+        with open(path, 'rb') as fh:
+            magic = fh.read(4)
+            if magic not in (b'\xd4\xc3\xb2\xa1', b'\xa1\xb2\xc3\xd4',
+                             b'\x4d\x3c\xb2\xa1', b'\xa1\xb2\x3c\x4d'):
+                return None  # pcapng 或未知格式
+            fh.seek(offset)
+            header = fh.read(16)
+            if len(header) < 16:
+                return None
+            incl_len = struct.unpack('<I' if magic in (b'\xd4\xc3\xb2\xa1', b'\x4d\x3c\xb2\xa1')
+                                     else '>I', header[8:12])[0]
+            if incl_len <= 0 or incl_len > length + 4096:
+                return None
+            return fh.read(incl_len)
+    except OSError:
+        return None
+
+
+def extract_raw_packet_at(path: str, number: int, file_offset: int = 0,
+                          raw_length: int = 0) -> bytes | None:
+    """优先按已知偏移直接读取单帧原始字节；不可用时回退到全量扫描。"""
+    if file_offset and raw_length:
+        data = _read_pcap_frame(path, file_offset, raw_length)
+        if data:
+            return data
+    return extract_raw_packet(path, number)
 
 
 def extract_raw_packet(path: str, number: int) -> bytes | None:

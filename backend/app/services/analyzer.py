@@ -37,6 +37,7 @@ from ..models.entities import (
 from ..parsers import (capture, rtcp_analyzer, rtp_analyzer, session_builder,
                        sip_parser)
 from . import diagnosis as diag_engine
+from . import errors
 from . import root_cause
 
 log = logging.getLogger('gb28181.analyzer')
@@ -96,14 +97,16 @@ def run_analysis(db: Session, task_id: int):
     # 再因为文件不存在而失败 —— 用户手上就什么都不剩了。
     files = task.files
     if not files:
-        _mark_failed(db, task_id, '任务没有关联抓包文件', '解析失败')
+        _mark_failed(db, task_id, '任务没有关联抓包文件', '解析失败',
+                     errors.SOURCE_MISSING)
         raise capture.CaptureError('任务没有关联抓包文件')
     missing = [cf.filename for cf in files
                if not cf.stored_path or not os.path.isfile(cf.stored_path)]
     if missing:
         msg = ('源文件已不存在（可能被保留策略清理）：%s'
                % '、'.join(missing))
-        _mark_failed(db, task_id, msg, '源文件缺失')
+        _mark_failed(db, task_id, msg, '源文件缺失',
+                     errors.SOURCE_MISSING)
         raise capture.CaptureError(msg)
 
     analysis_control.checkpoint()
@@ -130,12 +133,14 @@ def run_analysis(db: Session, task_id: int):
         return
     except capture.CaptureError as e:
         db.rollback()
-        _mark_failed(db, task_id, str(e), '解析失败')
+        _mark_failed(db, task_id, str(e), '解析失败',
+                     errors.classify_message(str(e)))
         raise
     except Exception as e:
         db.rollback()
         log.exception('任务 #%s 分析异常', task_id)
-        _mark_failed(db, task_id, '%s: %s' % (type(e).__name__, e), '分析异常')
+        _mark_failed(db, task_id, '%s: %s' % (type(e).__name__, e), '分析异常',
+                     errors.INTERNAL_ERROR)
         raise
 
     if not _update_active(db, task_id, status=TaskStatus.COMPLETED,
@@ -150,12 +155,14 @@ def run_analysis(db: Session, task_id: int):
         log.exception('保留策略清理失败（不影响分析结果）')
 
 
-def _mark_failed(db: Session, task_id: int, message: str, stage: str):
+def _mark_failed(db: Session, task_id: int, message: str, stage: str,
+                 error_code: str | None = None):
     """保留并发取消的终态。"""
     try:
         db.rollback()
         _update_active(db, task_id, status=TaskStatus.FAILED,
-                       error_message=message, stage=stage)
+                       error_message=message, stage=stage,
+                       error_code=error_code or errors.INTERNAL_ERROR)
     except Exception:
         log.exception('写入任务 #%s 失败状态时出错', task_id)
 
@@ -246,6 +253,9 @@ def _run(db: Session, task: AnalysisTask):
             'source_port': p['src_port'], 'destination_port': p['dst_port'],
             'transport': transport, 'protocol': proto,
             'length': p['length'], 'summary': _packet_summary(p, proto),
+            # 帧偏移与长度：报文查看据此直接定位，不必重扫整个抓包。
+            'file_offset': p.get('file_offset') or 0,
+            'raw_length': p.get('raw_length') or 0,
         })
         if len(batch) >= 2000:
             analysis_control.checkpoint()

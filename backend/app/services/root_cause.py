@@ -13,13 +13,17 @@ from __future__ import annotations
 
 from enum import Enum
 
+from . import rule_meta
+
 CONFIRMED = 'confirmed'
 SUSPECTED = 'suspected'
 INSUFFICIENT = 'insufficient'
 
-_NEGOTIATION_RULES = frozenset({'SDP-002', 'SDP-003'})
-_QUALITY_RULES = frozenset({'MED-002', 'MED-003', 'MED-009'})
-_CODEC_RULES = frozenset({'MED-008'})
+# 规则与失败环节的对应关系来自 rule_meta（单一事实来源），
+# 这里只声明各环节关心的细分族，避免各处维护同一份规则清单。
+_NEGOTIATION_FAMILIES = frozenset({'mismatch', 'ssrc'})
+_QUALITY_FAMILIES = frozenset({'gap', 'jitter', 'peer_loss'})
+_CODEC_FAMILIES = frozenset({'decode'})
 
 _LABELS = {
     'signaling': '信令事务未完成',
@@ -241,7 +245,8 @@ def build_root_cause(diagnostics, sessions, streams, stats, limits) -> dict:
                                      for d in diags)]
     if no_media_sessions:
         for session in no_media_sessions:
-            mismatches = [d for d in diags if _rule(d) in _NEGOTIATION_RULES
+            mismatches = [d for d in diags
+                          if rule_meta.family_of(_rule(d)) in _NEGOTIATION_FAMILIES
                           and _confirmed(d) and _matches(d, session)]
             if not mismatches:
                 continue
@@ -265,7 +270,8 @@ def build_root_cause(diagnostics, sessions, streams, stats, limits) -> dict:
     # 4. 媒体质量：只采用已确认的丢包/抖动诊断。
     if stream_list:
         quality = [d for d in diags
-                   if _rule(d) in _QUALITY_RULES and _confirmed(d)]
+                   if rule_meta.family_of(_rule(d)) in _QUALITY_FAMILIES
+                   and _confirmed(d)]
         if quality:
             by_id = {_text(_field(s, 'id')): s for s in stream_list}
             primary = by_id.get(_text(_field(quality[0], 'stream_id')))
@@ -279,7 +285,8 @@ def build_root_cause(diagnostics, sessions, streams, stats, limits) -> dict:
                 '按诊断证据定位丢包/抖动位置，必要时在接收端补抓包')
 
         # 5. 编码：重建失败只说明"抓到的码流不可用"，工具环境也可能有影响。
-        codec_diags = [d for d in diags if _rule(d) in _CODEC_RULES]
+        codec_diags = [d for d in diags
+                        if rule_meta.family_of(_rule(d)) in _CODEC_FAMILIES]
         bad_streams = [s for s in stream_list if _rebuild_failed(s)]
         if codec_diags or bad_streams:
             stream = bad_streams[0] if bad_streams else stream_list[0]

@@ -798,8 +798,10 @@ watch(openSections, () => nextTick(renderCharts), { deep: true })
       <div class="err-box">
         <strong>分析失败</strong>
         <div class="mt-10">{{ task.error_message || '未知错误' }}</div>
+        <p v-if="task.error_hint" class="mt-10 err-hint">{{ task.error_hint }}</p>
       </div>
-      <button class="btn mt-14" @click="reset">重新上传</button>
+      <button v-if="task.error_retryable !== false" class="btn mt-14" @click="reset">重新上传</button>
+      <button v-else class="btn mt-14" @click="reset">重新开始</button>
     </div>
 
     <!-- ==================== 已取消 ==================== -->

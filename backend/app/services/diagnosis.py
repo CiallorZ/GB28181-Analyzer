@@ -11,11 +11,15 @@
 """
 from __future__ import annotations
 
+import ast
 from collections import defaultdict
 from dataclasses import dataclass, field
 from enum import Enum
 from ipaddress import ip_address
+from pathlib import Path
 from statistics import median
+
+from . import rule_meta
 
 # 严重级别
 CRITICAL = 'critical'
@@ -51,33 +55,71 @@ class Diagnostic:
 # ---------------------------------------------------------------
 # 规则定义（便于后续配置化）
 # ---------------------------------------------------------------
-RULES = {
-    'SIP-001': 'INVITE 超时无响应',
-    'SIP-002': 'REGISTER 超时无响应',
-    'SIP-003': 'SIP 失败响应',
-    'SIP-004': 'SIP 异常重传',
-    'SIP-005': '请求与响应无法关联',
-    'SIP-006': 'SIP 消息结构异常',
-    'SIP-007': '会话非正常结束',
-    'SIP-008': 'BYE 结束异常',
-    'SDP-001': 'SDP 媒体地址异常',
-    'SDP-002': 'SDP 协商与实际媒体不匹配',
-    'SDP-003': 'SSRC 不一致',
-    'SDP-004': 'SDP 结构异常',
-    'MED-001': '信令成功但未发现 RTP',
-    'MED-002': 'RTP 序号缺口',
-    'MED-003': 'RTP 抖动异常',
-    'MED-004': '媒体长时间静默',
-    'MED-005': 'RTP 时间戳异常',
-    'MED-006': '媒体码率异常下降',
-    'MED-007': 'BYE 后仍有媒体传输',
-    'MED-008': '抓到 RTP 但无法解码',
-    'MED-009': 'RTCP 报告对端丢包偏高',
-    'MED-010': '关键帧间隔异常',
-    'CAP-001': '抓包不完整',
-}
+# 规则清单与元数据统一由 rule_meta 提供（单一事实来源）
+# ---------------------------------------------------------------
+RULES = dict(rule_meta.RULE_NAMES)
 
-RULE_IMPLEMENTED = frozenset(RULES)
+# 「已实现」只能包含检测代码真的能产出的规则。
+#
+# 之前的写法是 frozenset(RULES)：把「规则名清单」直接当成「实现清单」。
+# 于是新增一条规则名、还没写检测逻辑时，/api/rules 依然报 implemented=true，
+# 用户会把「没报错」误读成「没问题」—— 这个字段存在的唯一意义就没了。
+#
+# 现在的推导方式：扫描本模块源码，取出所有 Diagnostic(rule_id='XXX')
+# 构造调用里的规则 ID —— 那正是检测代码能产出的全部规则。
+# 规则 ID 出现在别处（例如 _VERDICT_FOCUS 的展示映射）不算数。
+#
+# 源码读不到时（PyInstaller 打包后 __file__ 指向的路径不存在）
+# 退回下面的显式清单；它与扫描结果的一致性由 tests/test_rule_catalog.py
+# 断言，两边不会各说各话。
+_RULE_IMPLEMENTED_FALLBACK = frozenset({
+    'SIP-001', 'SIP-002', 'SIP-003', 'SIP-004', 'SIP-005', 'SIP-006',
+    'SIP-007', 'SIP-008',
+    'SDP-001', 'SDP-002', 'SDP-003', 'SDP-004',
+    'MED-001', 'MED-002', 'MED-003', 'MED-004', 'MED-005', 'MED-006',
+    'MED-007', 'MED-008', 'MED-009', 'MED-010',
+    'CAP-001',
+})
+
+
+def _emitted_rule_ids() -> frozenset:
+    """扫描本模块源码，找出检测代码真正能产出的规则 ID。
+
+    只认 Diagnostic(rule_id='XXX') 这类构造调用：规则 ID 出现在别的
+    位置（展示映射、注释里的举例）并不代表存在检测逻辑。
+    """
+    try:
+        source = Path(__file__).read_text(encoding='utf-8')
+    except OSError:
+        return frozenset()
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return frozenset()
+    ids = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if not (isinstance(func, ast.Name) and func.id == 'Diagnostic'):
+            continue
+        for kw in node.keywords:
+            if kw.arg != 'rule_id':
+                continue
+            value = kw.value
+            if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                ids.add(value.value)
+    return frozenset(ids)
+
+
+# 检测代码能产出的规则 = 源码里 Diagnostic(rule_id=...) 的集合
+RULE_IMPLEMENTED = _emitted_rule_ids() or _RULE_IMPLEMENTED_FALLBACK
+
+# 明确登记「有名字、暂时没有检测逻辑」的占位规则。
+# 目前为空：rule_meta.RULE_NAMES 里的每条规则都有对应的检测代码。
+# 以后只加规则名不写检测逻辑的规则会自动落到 implemented=false，
+# 并需要在这里登记一笔，避免「静默未实现」。
+RULE_PLACEHOLDERS = frozenset()
 
 
 def rule_catalog() -> list[dict]:
@@ -181,8 +223,9 @@ _VERDICT_GENERIC_ACTION = {
 }
 
 # 分阶段结论：规则 ID -> 分析阶段（顺序固定，便于展示与引用）
-_MEDIA_STAGE_RULES = frozenset('MED-%03d' % n for n in (1, 2, 3, 4, 5, 6, 7, 9))
-_CODEC_STAGE_RULES = frozenset(('MED-008', 'MED-010'))
+# 阶段的唯一来源是 rule_meta：这里只保留展示用的顺序与文案。
+_MEDIA_STAGE_RULES = frozenset(rule_meta.rules_in_stage('media'))
+_CODEC_STAGE_RULES = frozenset(rule_meta.rules_in_stage('codec'))
 # 未映射到已知阶段的规则 ID 统一归入"其他"，避免 verdict blocked 但阶段全 ok。
 _STAGE_KNOWN_RULES = (
     lambda rid: rid.startswith('SIP-'),

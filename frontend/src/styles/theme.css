@@ -610,6 +610,13 @@ select.inp { cursor: pointer; }
   border: 0; border-left: 2px solid var(--critical);
   border-radius: 0; padding: 10px 12px; font-size: 12.5px;
 }
+/* 面向用户的处置建议：比错误正文更轻，避免和错误本身抢注意力。 */
+.err-hint {
+  color: var(--text-2);
+  font-size: 12.5px;
+  border-top: 1px solid color-mix(in srgb,var(--critical) 22%,transparent);
+  padding-top: 8px;
+}
 .warn-box {
   background: var(--warning-soft);
   border: 1px solid color-mix(in srgb,var(--warning) 28%,transparent);
