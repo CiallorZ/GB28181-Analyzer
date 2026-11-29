@@ -80,7 +80,9 @@ def desktop_smoke(root):
             time.sleep(0.2)
         assert handles, 'Desktop workbench window missing'
         with urllib.request.urlopen(base + '/api/v1/comparisons', timeout=5) as response:
-            assert json.load(response) == {'total': 0, 'items': []}
+            comparisons = json.load(response)
+            assert comparisons['total'] == 0 and comparisons['items'] == [], comparisons
+            assert comparisons['page'] == 1 and comparisons['page_size'] == 20, comparisons
         with urllib.request.urlopen(base + '/compare', timeout=5) as response:
             assert 'GB28181 Analyzer' in response.read().decode()
         # A visible HWND may precede the WebView2 event loop being ready.
