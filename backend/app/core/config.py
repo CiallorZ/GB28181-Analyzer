@@ -77,6 +77,10 @@ class Settings:
     KEEP_DAYS: int = int(_env('KEEP_DAYS', '7'))
     # 磁盘占用上限（MB），超过则按最旧优先清理
     DISK_BUDGET_MB: int = int(_env('DISK_BUDGET_MB', '2048'))
+    # 健康检查的磁盘剩余告警阈值（MB）：剩余空间低于该值即 degraded，而不是
+    # 等到彻底写满（0 MB）才告警。默认 100 MB，可用环境变量 DISK_FREE_WARN_MB
+    # 覆盖；health 接口会同时回显该阈值（disk_free_warn_mb）与降级原因。
+    DISK_FREE_WARN_MB: int = int(_env('DISK_FREE_WARN_MB', '100'))
     # 是否保留上传的原始 pcap（关掉可省大量空间，但不能重新分析）
     KEEP_UPLOADS: bool = _env('KEEP_UPLOADS', '1') == '1'
 
