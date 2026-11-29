@@ -1,6 +1,6 @@
 <script setup>
 import { ref, watch, computed } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api/client'
 import AiFocusButton from '../components/AiFocusButton.vue'
 import MetricCard from '../components/MetricCard.vue'
@@ -13,6 +13,8 @@ const items = ref([])
 const ruleStats = ref(null)
 const rules = ref([])
 const sevFilter = ref('')
+// 规则筛选与 URL 同步：结论页、链路判定的规则 ID 可以直接链到这里，
+// 让「结论 -> 证据」这一步不需要用户再手动筛一遍。
 const ruleFilter = ref('')
 const err = ref('')
 const expanded = ref({})
@@ -121,6 +123,19 @@ function goPacket(taskId, num) {
 }
 
 watch([() => store.currentTaskId, sevFilter, ruleFilter], () => load(), { immediate: true })
+
+// 从地址栏带入规则过滤（?rule=MED-001），并把后续筛选写回地址栏，
+// 这样刷新和复制链接都能保持同样的证据视图。
+const route = useRoute()
+watch(() => route.query.rule, value => {
+  const next = typeof value === 'string' ? value : ''
+  if (next !== ruleFilter.value) ruleFilter.value = next
+}, { immediate: true })
+watch(ruleFilter, value => {
+  const current = typeof route.query.rule === 'string' ? route.query.rule : ''
+  if (value === current) return
+  router.replace({ query: value ? { ...route.query, rule: value } : { ...route.query, rule: undefined } })
+})
 </script>
 
 <template>

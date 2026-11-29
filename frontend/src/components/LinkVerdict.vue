@@ -11,6 +11,9 @@
  */
 import { computed } from 'vue'
 import AppIcon from './AppIcon.vue'
+import { useTaskStore } from '../stores/task'
+
+const store = useTaskStore()
 
 const props = defineProps({
   stages: { type: Array, default: () => [] },
@@ -48,7 +51,7 @@ const links = computed(() => {
       name: stage?.label || LINK_LABEL[key],
       state,
       summary: stage?.summary || '未观察到该环节数据',
-      evidence: (stage?.rule_ids || []).join(' · '),
+      ruleIds: Array.isArray(stage?.rule_ids) ? stage.rule_ids.filter(Boolean) : [],
       derived: !stage
     }
   })
@@ -97,7 +100,11 @@ const confidenceLabel = computed(() => ({
           </span>
         </div>
         <p class="chain-link-sum">{{ l.summary }}</p>
-        <p v-if="l.evidence" class="chain-link-ev">{{ l.evidence }}</p>
+        <p v-if="l.ruleIds.length" class="chain-link-ev">
+          <router-link v-for="rid in l.ruleIds" :key="rid" class="chain-link-rule"
+            :to="{ name: 'diagnostics', query: { task: store.currentTaskId, rule: rid } }"
+            :title="`查看 ${rid} 的证据`">{{ rid }}</router-link>
+        </p>
         <p v-else class="chain-link-ev chain-link-none">—</p>
       </li>
     </ol>
@@ -249,6 +256,16 @@ const confidenceLabel = computed(() => ({
   overflow-wrap: anywhere;
 }
 .chain-link-none { color: var(--text-4); }
+.chain-link-rule {
+  display: inline-block;
+  margin-right: 8px;
+  font-family: var(--font-data);
+  font-size: 11px;
+  color: var(--brand-lt);
+  text-decoration: none;
+  border-bottom: 1px solid currentColor;
+}
+.chain-link-rule:hover { color: var(--brand); }
 
 /* ---------- 根因链与下一步检查 ---------- */
 .chain-detail {
