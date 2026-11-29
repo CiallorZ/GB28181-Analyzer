@@ -160,7 +160,12 @@ def smoke(archive, browser_only=False, run_analysis=False):
             )
             try:
                 health = expect_ready(base, process)
-                assert health['status'] == 'ok' and health['version'] == version
+                assert health['version'] == version, health
+                if health['dependencies']['tshark']:
+                    assert health['status'] == 'ok', health
+                else:
+                    assert health['status'] == 'degraded', health
+                    assert health['degraded_reasons'] == ['tshark 缺失'], health
                 duplicate = subprocess.run(
                     [exe, '--no-browser', '--port', str(free_port()), '--data-dir', root / 'data'],
                     capture_output=True, text=True, timeout=10, check=False,
