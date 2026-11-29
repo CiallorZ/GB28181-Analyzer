@@ -6,6 +6,7 @@ import PaneDivider from '../components/PaneDivider.vue'
 import PageNav from '../components/PageNav.vue'
 import { useTaskStore } from '../stores/task'
 import { scrollTopForIndex, virtualWindow } from '../utils/virtualList'
+import { pageForPacketNumber } from '../utils/packetPaging'
 
 const listHeight = ref(300)
 const props=defineProps({embedded:Boolean,seed:Array,seedTotal:Number,range:Array})
@@ -207,10 +208,18 @@ const hexRows = computed(() => {
 function fmtTime(t) { return t != null ? t.toFixed(3) : '—' }
 
 let packetLookup = 0
+function targetPageForNumber(num) {
+  const filtered = Boolean(ipFilter.value || portFilter.value
+    || protoFilter.value || callIdFilter.value || props.range?.length)
+  return pageForPacketNumber(num, {
+    total: total.value, pageSize, descending: descending.value, filtered
+  })
+}
+
 async function locatePacket(value) {
   const num = Number(value)
   const taskId = store.currentTaskId
-  const seq = ++packetLookup
+  let seq = ++packetLookup
   linkedPacket.value = null
   ++detailSeq
   detailLoading.value = false
@@ -220,32 +229,34 @@ async function locatePacket(value) {
   detail.value = null
   selectedId.value = null
   try {
-    const hit = items.value.find(p => p.packet_number === num)
-    const result = hit ? null : await api.packets(taskId, {
-      page: 1, page_size: 1, number_from: num, number_to: num
-    })
-    if (seq !== packetLookup || taskId !== store.currentTaskId) return
-    const packet = hit || result.items[0]
+    let packet = items.value.find(p => p.packet_number === num)
     if (!packet) {
-      err.value = `未找到报文 #${num}`
-      locateFailed.value = true
-      return
+      // 目标不在当前页：先把目标所在页加载进来，保持窗口与索引一致。
+      const targetPage = targetPageForNumber(num)
+      if (targetPage && targetPage !== page.value) {
+        page.value = targetPage
+        await load()
+        if (taskId !== store.currentTaskId) return
+        seq = ++packetLookup
+        packet = items.value.find(p => p.packet_number === num)
+      }
     }
-    if (!hit) linkedPacket.value = packet
-    await openPacket(packet)
-    await nextTick()
+    if (!packet) {
+      const result = await api.packets(taskId, {
+        page: 1, page_size: 1, number_from: num, number_to: num
+      })
+      if (seq !== packetLookup || taskId !== store.currentTaskId) return
+      packet = result.items[0]
+      if (!packet) {
+        err.value = `未找到报文 #${num}`
+        locateFailed.value = true
+        return
+      }
+      // 筛选/时间选区无法反推页码时，单条定位仍可用，但会放在列表首部。
+      linkedPacket.value = packet
+    }
     const index = visiblePackets.value.findIndex(row => row.id === packet.id)
-    const nextTop = scrollTopForIndex(
-      index < 0 ? 0 : index, scrollTop.value, viewportHeight.value, ROW_HEIGHT)
-    scrollTop.value = nextTop
-    if (listViewport.value) listViewport.value.scrollTop = nextTop
-    if (index >= 0) {
-      await nextTick()
-      const row = listViewport.value?.querySelector(
-        `[data-packet-id="${packet.id}"]`)
-      row?.focus()
-      row?.scrollIntoView({ block: 'nearest' })
-    }
+    await focusPacketAt(index >= 0 ? index : 0)
   } catch (e) {
     if (seq === packetLookup) err.value = e.message
   }
