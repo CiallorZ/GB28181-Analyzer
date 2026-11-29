@@ -18,6 +18,7 @@ import json
 import os
 import struct
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -93,7 +94,11 @@ def main() -> None:
     parser.add_argument('--max-seconds', type=float, default=0)
     args = parser.parse_args()
     OUT.parent.mkdir(parents=True, exist_ok=True)
-    pcap = OUT.parent / f'bench-{args.size_mb}mb.pcap'
+    # Ubuntu 版 tshark 受 AppArmor 限制，只能读取 /tmp 下的抓包；放到系统
+    # 临时目录既兼容该限制，也避免把 100 MB 中间文件留在工作区。
+    tmp_root = '/tmp' if os.name == 'posix' and os.path.isdir('/tmp') else None
+    bench_dir = Path(tempfile.mkdtemp(prefix='gb28181-bench-', dir=tmp_root))
+    pcap = bench_dir / f'bench-{args.size_mb}mb.pcap'
     os.environ.setdefault('DATA_DIR', str(OUT.parent / 'bench-data'))
     os.environ.setdefault('DATABASE_URL',
                           'sqlite:///' + (OUT.parent / 'bench-data' / 'bench.db').as_posix())
@@ -130,6 +135,7 @@ def main() -> None:
     print(json.dumps(result, ensure_ascii=False, indent=2))
     if not args.keep:
         pcap.unlink(missing_ok=True)
+        bench_dir.rmdir()
 
     extract = result['extract']
     if args.require_extract and extract.get('status') != 'ok':
