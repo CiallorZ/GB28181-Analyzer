@@ -55,7 +55,50 @@ export function chartTsForFrame(index, stream, frame) {
 }
 
 export function seekForChartTime(index, stream, chartTs) {
-  return seekForCapture(index, relativeCaptureTs(index, stream, chartTs))
+  const result = resolveChartTime(index, stream, chartTs)
+  return result.status === 'ok'
+    ? { frame: result.frame, time: result.time, relative: result.relative }
+    : null
+}
+
+/**
+ * 解析曲线时间对应的帧。截断索引只覆盖前 N 帧：超出末帧覆盖范围时
+ * 返回 out_of_range，绝不把末帧当作当前帧静默吸附。
+ */
+export function resolveChartTime(index, stream, chartTs) {
+  const frames = framesOf(index)
+  const relative = relativeCaptureTs(index, stream, chartTs)
+  if (!frames.length) return { status: 'no_index', relative }
+  if (!Number.isFinite(relative)) return { status: 'no_index', relative }
+  const last = frames[frames.length - 1]
+  if (index?.truncated && relative > last.capture_ts + 0.5) {
+    return { status: 'out_of_range', relative, covered_until: last.capture_ts }
+  }
+  const frame = nearestFrameByCapture(index, relative)
+  if (!frame) return { status: 'no_index', relative }
+  if (frame.video_ts == null) return { status: 'no_video', relative, frame }
+  return {
+    status: 'ok', frame, time: frame.video_ts, relative,
+    truncated: Boolean(index?.truncated)
+  }
+}
+
+/** 折线/曲线点击落在两采样点之间时，吸附到最近的采样 x。 */
+export function nearestSample(points, ts) {
+  if (!Array.isArray(points) || !points.length) return null
+  if (ts === null || ts === undefined || !Number.isFinite(Number(ts))) return null
+  let best = null
+  let bestDelta = Infinity
+  for (const point of points) {
+    const x = Array.isArray(point) ? Number(point[0]) : Number(point)
+    if (!Number.isFinite(x)) continue
+    const delta = Math.abs(x - Number(ts))
+    if (delta < bestDelta) {
+      bestDelta = delta
+      best = point
+    }
+  }
+  return best
 }
 
 export function seekForCapture(index, captureTs) {

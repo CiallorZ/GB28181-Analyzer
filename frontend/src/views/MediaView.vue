@@ -11,8 +11,8 @@ import VideoPlayer from '../components/VideoPlayer.vue'
 import { useTaskStore } from '../stores/task'
 import { cachedLoad, cacheKey, set, taskRevision } from '../utils/taskCache'
 import {
-  captureForVideo, chartTsForFrame, frameIndexSummary, seekForChartTime,
-  streamOrigin
+  captureForVideo, chartTsForFrame, frameIndexSummary, nearestSample,
+  resolveChartTime, seekForChartTime
 } from '../utils/frameIndex'
 
 const store = useTaskStore()
@@ -39,7 +39,25 @@ function seriesStreams() {
   return streams.value.filter(stream => (stream[activeMetric.value] || []).length)
 }
 
-function onChartClick(params) {
+function chartTsFromParams(params, chart) {
+  const value = Array.isArray(params.value) ? params.value[0] : params.value
+  if (value !== null && value !== undefined && Number.isFinite(Number(value))) {
+    return Number(value)
+  }
+  // 折线线段事件可能不带 value（只给系列信息）；用点击像素反算 x。
+  const event = params.event || {}
+  if (!chart || !Number.isFinite(event.offsetX)) return null
+  try {
+    const point = chart.convertFromPixel(
+      { gridIndex: 0 }, [event.offsetX, event.offsetY ?? 0])
+    const x = Array.isArray(point) ? point[0] : point
+    return Number.isFinite(Number(x)) ? Number(x) : null
+  } catch {
+    return null
+  }
+}
+
+function onChartClick(params, chart) {
   if (activeMetric.value === 'gap') return
   // 命中区散点与折线同名（后缀仅用于区分），按名称回查流，避免
   // seriesIndex 因“折线 + 命中区”配对而错位。
@@ -47,26 +65,43 @@ function onChartClick(params) {
   const stream = streams.value.find(item => streamSeriesName(item) === name)
     || seriesStreams()[Math.floor(Number(params.seriesIndex) / 2)]
   if (!stream) return
-  const value = Array.isArray(params.value) ? params.value[0] : params.value
-  const chartTs = Number(value)
-  if (!Number.isFinite(chartTs)) return
+  let chartTs = chartTsFromParams(params, chart)
+  if (chartTs == null) return
+  // 点击落在两采样点之间时吸附到最近采样，仍然给出可定位的时间。
+  const sample = nearestSample(stream[activeMetric.value], chartTs)
+  if (sample) chartTs = Array.isArray(sample) ? Number(sample[0]) : Number(sample)
   const index = stream.extra?.frame_index
-  const relative = chartTs - streamOrigin(index, stream)
+  const result = resolveChartTime(index, stream, chartTs)
+  if (result.status === 'out_of_range') {
+    // 截断索引覆盖不到这里：不标联动线，也不把末帧当作当前帧。
+    previewId.value = stream.id
+    link.value = { streamId: stream.id, chartTs: null, relativeTs: result.relative }
+    videoSeek.value = null
+    linkStatus.value = `曲线 ${chartTs.toFixed(3)}s（流内 ${result.relative.toFixed(3)}s）`
+      + ` · 无法精确定位：帧索引已截断，仅覆盖前 ${index?.frames?.length || 0} 帧`
+    render()
+    return
+  }
   previewId.value = stream.id
-  link.value = { streamId: stream.id, chartTs, relativeTs: relative }
+  link.value = { streamId: stream.id, chartTs, relativeTs: result.relative }
   const seek = seekForChartTime(index, stream, chartTs)
   if (!stream.has_rebuilt_video) {
     videoSeek.value = null
-    linkStatus.value = `曲线 ${chartTs.toFixed(3)}s（流内 ${relative.toFixed(3)}s）· 该流没有重建视频，只高亮曲线时间点`
+    linkStatus.value = `曲线 ${chartTs.toFixed(3)}s（流内 ${result.relative.toFixed(3)}s）· 该流没有重建视频，只高亮曲线时间点`
   } else if (seek) {
     videoSeek.value = { time: seek.time, nonce: Date.now() }
-    linkStatus.value = `曲线 ${chartTs.toFixed(3)}s（流内 ${relative.toFixed(3)}s）→ 视频 ${seek.time.toFixed(3)}s`
-    if (index?.truncated) linkStatus.value += ' · 帧索引已截断'
+    linkStatus.value = `曲线 ${chartTs.toFixed(3)}s（流内 ${seek.relative.toFixed(3)}s）→ 视频 ${seek.time.toFixed(3)}s`
+  } else if (result.status === 'no_video') {
+    videoSeek.value = null
+    linkStatus.value = '该帧没有视频时间映射，无法定位画面'
   } else {
     videoSeek.value = null
     linkStatus.value = index?.frames?.length
       ? '该帧没有视频时间映射，无法定位画面'
       : '该流没有帧索引（旧任务需重新分析），只高亮曲线'
+  }
+  if (seek && index?.truncated) {
+    linkStatus.value += ` · 帧索引已截断（仅覆盖前 ${index.frames.length} 帧）`
   }
   render()
 }
@@ -106,7 +141,7 @@ async function chart(id, opt) {
   if (charts[id]?.getDom() !== el) {
     charts[id]?.dispose()
     charts[id] = echarts.init(el)
-    charts[id].on('click', onChartClick)
+    charts[id].on('click', params => onChartClick(params, charts[id]))
   }
   charts[id].setOption({ animation: false, ...opt }, true)
 }

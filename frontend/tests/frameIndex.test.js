@@ -2,8 +2,8 @@
 import { describe, expect, it } from 'vitest'
 import {
   captureForVideo, chartTsForFrame, frameIndexSummary, nearestFrameByCapture,
-  nearestFrameByVideo, relativeCaptureTs, seekForCapture, seekForChartTime,
-  streamOrigin
+  nearestFrameByVideo, nearestSample, relativeCaptureTs, resolveChartTime,
+  seekForCapture, seekForChartTime, streamOrigin
 } from '../src/utils/frameIndex'
 
 const index = {
@@ -38,6 +38,38 @@ describe('frame index linkage', () => {
     expect(seekForChartTime(shifted, stream, 42.58)).toMatchObject({ time: 0.08 })
     expect(chartTsForFrame(shifted, stream, index.frames[3])).toBe(44.0)
     expect(seekForChartTime(index, { start_time: 0 }, 0.08)?.time).toBe(0.08)
+  })
+
+  it('snaps a click between two samples to the nearest sample', () => {
+    const points = [[10.0, 100], [10.4, 120], [11.0, 90]]
+    expect(nearestSample(points, 10.15)).toEqual([10.0, 100])
+    expect(nearestSample(points, 10.3)).toEqual([10.4, 120])
+    expect(nearestSample(points, 99)).toEqual([11.0, 90])
+    expect(nearestSample([], 1)).toBeNull()
+    expect(nearestSample(points, null)).toBeNull()
+  })
+
+  it('refuses to snap past a truncated index', () => {
+    const truncated = {
+      ...index, truncated: true, stream_start: 0,
+      frames: index.frames.slice(0, 3)  // 覆盖到 0.08s
+    }
+    const stream = { start_time: 0 }
+    expect(resolveChartTime(truncated, stream, 0.04)).toMatchObject({
+      status: 'ok', truncated: true, time: 0.04
+    })
+    expect(resolveChartTime(truncated, stream, 30)).toMatchObject({
+      status: 'out_of_range', covered_until: 0.08
+    })
+    expect(seekForChartTime(truncated, stream, 30)).toBeNull()
+  })
+
+  it('reports no index and no video mapping separately', () => {
+    expect(resolveChartTime(null, { start_time: 0 }, 1).status).toBe('no_index')
+    const noVideo = {
+      frames: [{ frame: 0, capture_ts: 1.0, video_ts: null }]
+    }
+    expect(resolveChartTime(noVideo, { start_time: 0 }, 1).status).toBe('no_video')
   })
 
   it('degrades gracefully without an index', () => {
