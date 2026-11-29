@@ -18,6 +18,12 @@
 - 第二轮 code review 发版拦截修复：docker-compose.yml 与 Dockerfile 给后端显式配 `ALLOWED_HOSTS=backend,localhost,127.0.0.1`，`docker compose up` 不再被启动守卫拒绝；Origin 比对改为只比 scheme + 主机名、忽略端口（修掉 nginx `$host` 不带端口与浏览器 Origin 带端口的旧隐患，跨站防护未降级）；设置页审计区改走 `/api/v1/tasks/storage/audit`，失败显示明确文案不再静默隐藏；工作台“重新分析”补自定义确认与行级 busy 态；5 处后端测试按新行为更新断言（health 不再回显路径、对比列表响应加 `page/page_size`、时间倒置 422→400、转发头仅白名单内信任），并新增启动守卫与 Origin 端口用例；会话诊断与任务媒体取前 200 条并注明总数；`CaptureEvidence` 错误展示走统一错误体；`ConfirmDialog` 补焦点陷阱（ESC 只关最上层）；SipView 折叠 key 改 Call-ID + CSeq；`ALLOWED_HOSTS` 校验改为含 `*` 即拦；`audit.log` 加 5 MiB × 3 轮转；单任务删除写审计；health 磁盘告警阈值改为剩余 < 100 MB 即 degraded；`getMaxUploadMb` 缓存 5 分钟过期；purge 预告名单变化时再次提示；`ConfirmDialog` / `getMaxUploadMb` / `translateValidationDetail` 补前端单测。
 - 已知未做（后续任务）：SIP 时序完整虚拟化（先用过滤预设缩小范围）；SIP/RTP 全量物化改流式分批提交（已做 `_load_sip` 分批 flush 与 `sip_rows` 及时释放）；任务缓存版本号仍取 `completed_at`（后端暂无 `revision` 字段，重分析不更新该字段时旧缓存可能误命中）。后端测试已按新行为更新、未在本机执行（无 pytest/fastapi/tshark），发布前须在 Windows 开发机跑全量 pytest；Docker 实跑启动守卫未验证（无 Docker 环境）。
 
+## [1.4.4]
+
+- 工作台首屏提供可暂停、可逐条查看的 SIP / RTP 点播演示，最近任务前置。
+- 会话页并排显示信令时序与报文检查器，支持按会话和帧号定位。DeepSeek 会诊沿用蓝色标识。
+- 修正 SSRC 诊断跨会话引用和关键帧告警误报重建失败的问题。
+
 ## [1.4.3]
 
 - 诊断详情随所选事件更新，区分已观测证据、可能原因与处置建议。

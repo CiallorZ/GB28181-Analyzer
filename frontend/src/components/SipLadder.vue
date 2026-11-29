@@ -66,6 +66,7 @@ import { usePacketReplay } from '../utils/usePacketReplay'
 const props = defineProps({
   messages: { type: Array, default: () => [] },
   contextMessages: Array,
+  selectedFrame: Number,
   pageSize: { type: Number, default: 120 }
 })
 const emit = defineEmits(['select'])
@@ -112,6 +113,14 @@ watch(() => props.messages, (next, prev) => {
   select(selected.value)
   page.value = keep < 0 ? 1 : pageForIndex(keep, size.value)
 })
+watch([() => props.messages, () => props.selectedFrame], ([messages, frame]) => {
+  if (!frame) return
+  const position = messages.findIndex(message => message.packet_id === frame)
+  if (position < 0 || position === selected.value) return
+  selected.value = position
+  select(position)
+  page.value = pageForIndex(position, size.value)
+}, { immediate: true })
 // 原地增删（引用不变）或窗口尺寸变化时仍需夹紧页码，并尽量保留选中项。
 watch([() => props.messages?.length || 0, size], ([len]) => {
   if (selected.value != null && selected.value < len) {

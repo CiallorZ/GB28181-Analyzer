@@ -387,3 +387,20 @@ def test_summary_attaches_root_cause_additively():
     assert_shape(rc)
     assert rc['failure_stage'] == 'media_path'
     assert '10.0.0.1:9000' in ' '.join(rc['chain'])
+
+
+def test_ssrc_root_uses_matching_session():
+    finding = diag('SDP-005', session_id=2)
+    first = sess(id=1, negotiated_ip='192.0.2.1')
+    second = sess(id=2, negotiated_ip='192.0.2.2')
+    result = build([finding], [first, second], [])
+    assert 'SDP 协商 192.0.2.2:8808' in result['chain']
+    assert 'SDP 协商 192.0.2.1:8808' not in result['chain']
+
+
+def test_keyframe_warning_does_not_invent_rebuild_failure():
+    finding = diag('MED-010', stream_id=11, title='关键帧间隔异常')
+    result = build([finding], [sess()], [stream(rebuilt_ok=True)])
+    assert '关键帧间隔异常' in result['chain']
+    assert '视频重建失败' not in result['chain']
+    assert result['label'] == '编码与画面需复核'

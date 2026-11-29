@@ -1095,6 +1095,7 @@ def _stream_dict(r: MediaStream) -> dict:
         'has_video': r.has_video,
         'loss_confidence': (r.extra or {}).get('loss_confidence'),
         'ts_anomalies': (r.extra or {}).get('ts_anomalies'),
+        'rebuilt_ok': True if r.rebuilt_path else None,
         'rebuild_error': r.rebuild_error,
         'source_port': r.source_port, 'destination_port': r.destination_port,
         'source_ip': r.source_ip, 'destination_ip': r.destination_ip,

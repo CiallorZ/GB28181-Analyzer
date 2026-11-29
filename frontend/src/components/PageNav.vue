@@ -24,7 +24,8 @@ const items = computed(() => {
     const taskId = router.currentRoute.value.query.task
     // 只要链接带 ?task 就注入“任务 #id”，不限面包屑段数；非法 id 由路由
     // 守卫先行拦截，这里再防一次，避免渲染出“任务 #abc”。
-    if (taskId && /^\d+$/.test(String(taskId)) && props.crumbs.length >= 2) {
+    if (taskId && /^\d+$/.test(String(taskId)) && props.crumbs.length >= 2
+        && !props.crumbs.some(crumb => crumb.to === '/tasks/' + taskId)) {
       return [props.crumbs[0], { label: '任务 #' + taskId, to: '/tasks/' + taskId }, ...props.crumbs.slice(1)]
     }
     return props.crumbs
@@ -43,7 +44,7 @@ const items = computed(() => {
         <router-link v-if="c.to && i < items.length - 1" :to="c.to" class="crumb">
           {{ c.label }}
         </router-link>
-        <span v-else class="crumb cur">{{ c.label }}</span>
+        <span v-else class="crumb cur" aria-current="page">{{ c.label }}</span>
         <span v-if="i < items.length - 1" class="sep">/</span>
       </template>
     </nav>
@@ -70,7 +71,7 @@ const items = computed(() => {
   flex-wrap: wrap;
 }
 .crumbs {
-  display: flex; align-items: center; gap: 6px;
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
   font-size: var(--fs-sm);
 }
 .crumb {
@@ -82,7 +83,7 @@ a.crumb:hover { color: var(--text); text-decoration: none; }
 .sep { color: var(--text-4); font-size: 10px; }
 
 .heading { min-width: 0; flex: 1 1 250px; }
-.pnav-title { margin-top: var(--space-2); padding-inline-start: var(--space-3); border-inline-start: 3px solid var(--brand); }
+.pnav-title { margin-top: var(--space-2); }
 .pnav-title .t {
   font-family: var(--font-heading);
   font-size: var(--fs-display); font-weight: 700;

@@ -31,10 +31,10 @@ const store = useTaskStore()
   gap: 10px;
   min-height: 44px;
   padding: 6px 14px 6px 8px;
-  border: 1px solid var(--status-ai);
+  border: 1px solid var(--ds-line);
   border-radius: 12px;
-  background: var(--status-ai);
-  color: var(--bg);
+  background: var(--ds-soft);
+  color: var(--ds-lt);
   font: inherit;
   text-align: left;
   cursor: pointer;
@@ -43,7 +43,7 @@ const store = useTaskStore()
 }
 .ai-focus:hover { filter: brightness(1.08); translate: 0 -1px; }
 .ai-focus:active { translate: 0; }
-.ai-focus:focus-visible { outline: 2px solid var(--status-ai); outline-offset: 2px; }
+.ai-focus:focus-visible { outline: 2px solid var(--ds-lt); outline-offset: 2px; }
 .ai-focus-mark {
   flex: none;
   display: grid;

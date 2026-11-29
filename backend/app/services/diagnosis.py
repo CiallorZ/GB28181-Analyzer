@@ -446,7 +446,7 @@ def build_verdict(diagnostics, sessions, streams, stats, limits) -> dict:
     elif status == 'observation':
         headline = '仅有观察项或证据不足，暂不能判定根因'
     elif lead_rule == 'MED-001':
-        headline = '点播未建立媒体链路：信令成功但抓包点未捕获 RTP'
+        headline = '信令成功，本抓包点未观察到匹配 RTP'
         if needs_caution:
             headline += '，仍需复核媒体路径'
     else:

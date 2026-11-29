@@ -49,16 +49,23 @@ def test_multichunk_resume_keeps_uploaded_prefix(client, db):
     assert stored.checksum == hashlib.sha256(first + last).hexdigest()
 
 
-def test_report_blocks_and_export(client, make_task, tmp_path, monkeypatch):
+def test_rtcp_report_blocks(client, make_task, tmp_path, monkeypatch):
     path = tmp_path / 'evidence.pcap'
     path.touch()
     task = make_task(path=str(path), status=TaskStatus.COMPLETED)
     base = f'/api/v1/tasks/{task.id}'
     monkeypatch.setattr(evidence, 'tshark', lambda args: '15\t0x1,0x2\t0,64\t0,4\t4,10\t\n')
-    reports = client.get(base + '/rtcp').json()
+    payload = client.get(base + '/rtcp').json()
+    assert payload['skipped'] == 0
+    reports = payload['reports']
     assert [r['loss'] for r in reports] == [0, 25]
     assert reports[1]['delay'] is None
     assert client.get(base + '/topology').json() == []
+
+
+def test_report_exports_html_and_csv(client, make_task):
+    task = make_task(status=TaskStatus.COMPLETED)
+    base = f'/api/v1/tasks/{task.id}'
     assert '<table>' in client.get(base + '/report?format=html').text
     assert client.get(base + '/report?format=csv').content.startswith(b'\xef\xbb\xbf')
 

@@ -156,14 +156,14 @@ def test_same_origin_and_cors_origin_post_allowed(client):
 
 def test_forwarded_host_trusted_only_when_whitelisted(client, monkeypatch):
     """P2-20：转发头只在直连来源进 TRUSTED_PROXIES 白名单时才被信任。
-    默认白名单为空，TestClient 直连 testserver 不在白名单内，转发头被忽略，
-    Origin 与直连 Host 不一致 → 403；把 testserver 加进白名单后 → 200。"""
+    默认白名单为空，测试客户端的回环地址不在白名单内，转发头被忽略。
+    Origin 与直连 Host 不一致时返回 403，加入回环地址后返回 200。"""
     headers = {'Origin': 'https://analyzer.example.com',
                'X-Forwarded-Host': 'analyzer.example.com',
                'X-Forwarded-Proto': 'https'}
     r = client.post('/api/v1/tasks/storage/purge?keep=1000', headers=headers)
     assert r.status_code == 403
-    monkeypatch.setattr(settings, 'TRUSTED_PROXIES', ['testserver'])
+    monkeypatch.setattr(settings, 'TRUSTED_PROXIES', ['127.0.0.1'])
     r = client.post('/api/v1/tasks/storage/purge?keep=1000', headers=headers)
     assert r.status_code == 200
 

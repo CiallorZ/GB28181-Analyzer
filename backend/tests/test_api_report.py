@@ -128,7 +128,7 @@ def test_report_rejects_unknown_format(client, db, make_task):
     task = make_task()
     _seed(db, task)
     assert client.get('/api/v1/tasks/%d/report?format=pdf'
-                      % task.id).status_code == 400
+                      % task.id).status_code == 422
 
 
 def test_report_localizes_insufficient_evidence(client, db, make_task):

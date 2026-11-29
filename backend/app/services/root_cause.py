@@ -292,15 +292,14 @@ def build_root_cause(diagnostics, sessions, streams, stats, limits) -> dict:
     ssrc_mismatch = [d for d in diags
                      if _rule(d) == 'SDP-005' and _confirmed(d)]
     if ssrc_mismatch:
-        session = session_list[0] if session_list else None
-        steps = []
-        if session is not None:
-            steps.extend([_signal_step(session), _sdp_step(session)])
-        for d in ssrc_mismatch[:2]:
-            steps.extend(_mismatch_steps(d))
+        diagnostic = ssrc_mismatch[0]
+        session_id = _field(diagnostic, 'session_id')
+        session = next((s for s in session_list if session_id is not None
+                        and _text(_field(s, 'id')) == _text(session_id)), None)
+        steps = [_signal_step(session), _sdp_step(session)] if session is not None else []
+        steps.extend(_mismatch_steps(diagnostic))
         return _result(
-            'negotiation', CONFIRMED, steps,
-            [_rule(d) for d in ssrc_mismatch],
+            'negotiation', CONFIRMED, steps, [_rule(diagnostic)],
             '核对协商地址/SSRC 与实际媒体端点，确认播放器匹配字段')
 
     if no_media_sessions:
@@ -335,21 +334,32 @@ def build_root_cause(diagnostics, sessions, streams, stats, limits) -> dict:
                         if rule_meta.family_of(_rule(d)) in _CODEC_FAMILIES]
         bad_streams = [s for s in stream_list if _rebuild_failed(s)]
         if codec_diags or bad_streams:
-            stream = bad_streams[0] if bad_streams else stream_list[0]
-            steps = [_stream_step(stream), '视频重建失败']
-            error = _text(_field(stream, 'rebuild_error'))
-            if error:
-                steps.append(error[:60])
+            stream = bad_streams[0] if bad_streams else next(
+                (s for s in stream_list if _text(_field(s, 'id')) ==
+                 _text(_field(codec_diags[0], 'stream_id'))), None)
+            stream_id = _text(_field(stream, 'id'))
+            related = [d for d in codec_diags if stream_id and
+                       _text(_field(d, 'stream_id')) == stream_id]
+            if stream is None:
+                related = codec_diags[:1]
+            steps = [_stream_step(stream)] if stream is not None else []
+            failed = stream is not None and _rebuild_failed(stream)
+            if failed:
+                steps.append('视频重建失败')
+                error = _text(_field(stream, 'rebuild_error'))
+                if error:
+                    steps.append(error[:60])
             codec = _text(_field(stream, 'codec'))
-            if codec:
+            if failed and codec:
                 steps.append('编码 %s' % codec)
-            steps.extend(_title(d) for d in codec_diags)
-            confidence = (CONFIRMED if any(_confirmed(d) for d in codec_diags)
-                          else SUSPECTED)
-            return _result(
-                'codec', confidence, steps,
-                [_rule(d) for d in codec_diags],
-                '检查重建错误与抓包起点，确认编码格式和参数集是否完整')
+            steps.extend(_title(d) for d in related)
+            confidence = CONFIRMED if any(_confirmed(d) for d in related) else SUSPECTED
+            result = _result(
+                'codec', confidence, steps, [_rule(d) for d in related],
+                '核对该流的关键帧、编码参数和重建记录')
+            if not failed:
+                result['label'] = ('疑似' if confidence == SUSPECTED else '') + '编码与画面需复核'
+            return result
 
     # 6. 没有可判定的问题：只有"完全没有任何诊断"且正向端到端证据齐备时，
     #    才能说"确认无问题"。只要诊断存在（即使是 info/insufficient），

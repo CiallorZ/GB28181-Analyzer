@@ -1,5 +1,5 @@
 <script setup>
-import { ref, onMounted, onUnmounted, computed, nextTick } from 'vue'
+import { ref, onMounted, onUnmounted, computed, nextTick, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { loadECharts } from '../utils/chartLoader'
 import { chartBase as baseOption, chartPalette } from '../utils/chartTheme'
@@ -34,7 +34,41 @@ const diagnosticsTotal = ref(0) // 会话诊断总数（接口返回的 total）
 const diagnosticsTruncated = computed(() => diagnosticsTotal.value > diagnostics.value.length)
 const loading = ref(true)
 const err = ref('')
-const selectedMsg = ref(null)
+const selectedFrame = computed(() => Number(route.query.frame) || undefined)
+const selectedMsg = computed(() => {
+  const frame = selectedFrame.value
+  return sip.value.find(message => message.packet_id === frame) || (frame ? null : sip.value[0])
+})
+const taskSessions = ref([])
+const sessionPage = ref(1)
+const sessionsTotal = ref(0)
+const sessionsError = ref('')
+const sessionsLoading = ref(false)
+async function loadSessionChoices(page = 1) {
+  sessionsLoading.value = true
+  sessionsError.value = ''
+  try {
+    const response = await api.sessions(session.value.task_id, { page, page_size: 50 })
+    if (!active) return
+    taskSessions.value = response.items
+    sessionsTotal.value = response.total
+    sessionPage.value = page
+  } catch (error) {
+    sessionsError.value = error.message
+  } finally {
+    sessionsLoading.value = false
+  }
+}
+const priorityFinding = computed(() => {
+  const severity = { critical: 0, warning: 1, info: 2 }
+  return [...diagnostics.value].sort((a, b) =>
+    (severity[a.severity] ?? 3) - (severity[b.severity] ?? 3))[0]
+})
+function changeSession(event) {
+  router.push({ name: 'session-detail', params: { id: event.target.value },
+    query: { task: session.value.task_id } })
+}
+watch(session, value => { if (value) loadSessionChoices() })
 const filterMethod = ref('')
 const filterCallId = ref('')
 
@@ -220,7 +254,7 @@ const methods = computed(() => {
 })
 
 function selectMsg(m) {
-  selectedMsg.value = m
+  router.replace({ query: { ...route.query, frame: m.packet_id } })
 }
 
 function gotoPacket(packetId) {
@@ -274,6 +308,103 @@ onUnmounted(() => {
     </div>
 
     <template v-if="session">
+      <section class="investigation-summary" aria-labelledby="investigation-title">
+        <div>
+          <div class="session-picker">
+            <label for="investigation-session">切换会话</label>
+            <select id="investigation-session" :value="sid" :disabled="sessionsLoading" @change="changeSession">
+              <option v-if="!taskSessions.some(item => item.id === sid)" :value="sid">会话 #{{ sid }}</option>
+              <option v-for="item in taskSessions" :key="item.id" :value="item.id">
+                #{{ item.id }} · {{ item.device_id || '未知设备' }}
+              </option>
+            </select>
+            <button v-if="sessionPage > 1" class="btn-mini" :disabled="sessionsLoading" @click="loadSessionChoices(sessionPage - 1)">上一页</button>
+            <button v-if="sessionPage * 50 < sessionsTotal" class="btn-mini" :disabled="sessionsLoading" @click="loadSessionChoices(sessionPage + 1)">下一页</button>
+          </div>
+          <p v-if="sessionsError" role="status">{{ sessionsError }} <button class="btn-mini" @click="loadSessionChoices(sessionPage)">重试</button></p>
+          <p v-if="priorityFinding" class="investigation-evidence">
+            {{ { confirmed: '已确认', suspected: '疑似', insufficient: '证据不足' }[priorityFinding.evidence_level] }}
+            · {{ priorityFinding.rule_id }}
+          </p>
+          <h2 id="investigation-title">{{ priorityFinding?.title || '会话调查' }}</h2>
+          <p>{{ priorityFinding?.description || (panelErrors.diagnostics ? '诊断暂不可用，可先复核会话时序。' : '从时序中选择一条 SIP 消息，查看相关字段和原始报文。') }}</p>
+          <p v-if="priorityFinding?.recommendations?.length">{{ priorityFinding.recommendations[0] }}</p>
+          <button v-if="priorityFinding?.related_packet_ids?.length" class="btn-mini"
+                  @click="gotoPacket(priorityFinding.related_packet_ids[0])">
+            <AppIcon name="open" /> 查看证据 #{{ priorityFinding.related_packet_ids[0] }}
+          </button>
+        </div>
+        <aside class="investigation-ai">
+          <button class="investigation-ai-button" @click="store.openAiPanel('sip')">
+            <img src="/brand/deepseek.svg" alt="" /> DeepSeek 专家会诊
+          </button>
+          <p>按任务复核信令和媒体。发送前可预览并确认摘要。</p>
+        </aside>
+      </section>
+      <div class="investigation-grid">
+<!-- SIP 时序图 -->
+      <div class="card investigation-trace">
+        <div class="card-head">
+          <AppIcon name="signal" /> SIP 信令时序
+          <span class="count-badge">{{ filteredSip.length }} 条</span>
+          <span class="spacer"></span>
+          <select v-model="filterMethod" class="mini-select">
+            <option value="">全部方法</option>
+            <option v-for="m in methods" :key="m" :value="m">{{ m }}</option>
+          </select>
+          <input v-model="filterCallId" class="mini-input" placeholder="Call-ID 过滤" />
+          <button v-if="panelErrors.sip" class="btn-mini" @click="retryPanel('sip')">重试</button>
+          <button class="btn-mini" @click="downloadSvg">导出 SVG</button>
+        </div>
+        <div v-if="panelErrors.sip" class="err-box flat" role="alert">
+          该板块加载失败{{ panelErrors.sip ? `：${panelErrors.sip}` : '' }}
+        </div>
+        <div v-else v-panel-change="filterMethod" class="card-body timeline-body">
+          <SipLadder ref="ladder" :messages="filteredSip" :selected-frame="selectedFrame" @select="selectMsg" />
+        </div>
+      </div>
+<!-- 选中消息详情 -->
+      <div v-if="selectedMsg" class="card investigation-inspector">
+        <div class="card-head">
+          <AppIcon name="file" /> 报文检查器 · #{{ selectedMsg.packet_id }}
+          <span class="spacer"></span>
+          <button class="btn-mini" @click="gotoPacket(selectedMsg.packet_id)">在报文中查看</button>
+        </div>
+        <div :key="selectedMsg.packet_id" class="card-body">
+          <div class="msg-grid">
+            <div><span>方法</span><b class="mono">{{ selectedMsg.is_request ? selectedMsg.method : selectedMsg.status_code }}</b></div>
+            <div><span>Call-ID</span><b class="mono truncate">{{ selectedMsg.call_id || '—' }}</b></div>
+            <div><span>From Tag</span><b class="mono">{{ selectedMsg.from_tag || '—' }}</b></div>
+            <div><span>To Tag</span><b class="mono">{{ selectedMsg.to_tag || '—' }}</b></div>
+            <div><span>CSeq</span><b class="mono">{{ selectedMsg.cseq || '—' }}</b></div>
+            <div><span>源</span><b class="mono">{{ selectedMsg.source_ip }}:{{ selectedMsg.source_port }}</b></div>
+            <div><span>目的</span><b class="mono">{{ selectedMsg.destination_ip }}:{{ selectedMsg.destination_port }}</b></div>
+            <div><span>国标命令</span><b>{{ selectedMsg.gb_command || '—' }}</b></div>
+          </div>
+          <div v-if="selectedMsg.sdp" class="sdp-block">
+            <div class="diag-label">SDP</div>
+            <div class="sdp-grid">
+              <div><span>连接地址</span><b class="mono">{{ selectedMsg.sdp.connection_address || '—' }}</b></div>
+              <div><span>媒体</span><b class="mono">
+                {{ (selectedMsg.sdp.media || []).map(m => `${m.type}/${m.port}/${m.protocol}`).join(', ') || '—' }}
+              </b></div>
+              <div><span>setup</span><b class="mono">{{ selectedMsg.sdp.setup || '—' }}</b></div>
+              <div><span>y= SSRC</span><b class="mono">{{ selectedMsg.sdp.y_ssrc || '—' }}</b></div>
+              <div><span>方向</span><b>{{ selectedMsg.sdp.stream_mode || '—' }}</b></div>
+            </div>
+          </div>
+          <div v-if="selectedMsg.body_preview" class="body-block">
+            <div class="diag-label">正文</div>
+            <pre class="body-pre">{{ selectedMsg.body_preview }}</pre>
+          </div>
+        </div>
+      </div>
+        <aside v-else class="card investigation-inspector">
+          <div class="card-head">报文检查器</div>
+          <div class="card-body">请选择一条可用的 SIP 消息。</div>
+        </aside>
+      </div>
+
       <!-- 会话摘要 -->
       <div class="kpis k8 mb-16">
         <div class="kpi">
@@ -401,28 +532,6 @@ onUnmounted(() => {
           <p class="state-detail">该会话没有带时间戳的信令或媒体事件，可查看下方时序图。</p>
         </div>
       </section>
-
-      <!-- SIP 时序图 -->
-      <div class="card mb-16">
-        <div class="card-head">
-          SIP 信令时序
-          <span class="count-badge">{{ filteredSip.length }} 条</span>
-          <span class="spacer"></span>
-          <select v-model="filterMethod" class="mini-select">
-            <option value="">全部方法</option>
-            <option v-for="m in methods" :key="m" :value="m">{{ m }}</option>
-          </select>
-          <input v-model="filterCallId" class="mini-input" placeholder="Call-ID 过滤" />
-          <button v-if="panelErrors.sip" class="btn-mini" @click="retryPanel('sip')">重试</button>
-          <button class="btn-mini" @click="downloadSvg">导出 SVG</button>
-        </div>
-        <div v-if="panelErrors.sip" class="err-box flat" role="alert">
-          该板块加载失败{{ panelErrors.sip ? `：${panelErrors.sip}` : '' }}
-        </div>
-        <div v-else v-panel-change="filterMethod" class="card-body timeline-body">
-          <SipLadder ref="ladder" :messages="filteredSip" @select="selectMsg" />
-        </div>
-      </div>
 
       <!-- 媒体指标 -->
       <div class="grid-2 mb-16">
@@ -567,43 +676,6 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <!-- 选中消息详情 -->
-      <div v-if="selectedMsg" class="card">
-        <div class="card-head">
-          报文详情 · #{{ selectedMsg.packet_id }}
-          <span class="spacer"></span>
-          <button class="btn-mini" @click="gotoPacket(selectedMsg.packet_id)">在报文中查看</button>
-          <button class="btn-mini" @click="selectedMsg = null">关闭</button>
-        </div>
-        <div class="card-body">
-          <div class="msg-grid">
-            <div><span>方法</span><b class="mono">{{ selectedMsg.method || selectedMsg.status_code }}</b></div>
-            <div><span>Call-ID</span><b class="mono truncate">{{ selectedMsg.call_id || '—' }}</b></div>
-            <div><span>From Tag</span><b class="mono">{{ selectedMsg.from_tag || '—' }}</b></div>
-            <div><span>To Tag</span><b class="mono">{{ selectedMsg.to_tag || '—' }}</b></div>
-            <div><span>CSeq</span><b class="mono">{{ selectedMsg.cseq || '—' }}</b></div>
-            <div><span>源</span><b class="mono">{{ selectedMsg.source_ip }}:{{ selectedMsg.source_port }}</b></div>
-            <div><span>目的</span><b class="mono">{{ selectedMsg.destination_ip }}:{{ selectedMsg.destination_port }}</b></div>
-            <div><span>国标命令</span><b>{{ selectedMsg.gb_command || '—' }}</b></div>
-          </div>
-          <div v-if="selectedMsg.sdp" class="sdp-block">
-            <div class="diag-label">SDP</div>
-            <div class="sdp-grid">
-              <div><span>连接地址</span><b class="mono">{{ selectedMsg.sdp.connection_address || '—' }}</b></div>
-              <div><span>媒体</span><b class="mono">
-                {{ (selectedMsg.sdp.media || []).map(m => `${m.type}/${m.port}/${m.protocol}`).join(', ') || '—' }}
-              </b></div>
-              <div><span>setup</span><b class="mono">{{ selectedMsg.sdp.setup || '—' }}</b></div>
-              <div><span>y= SSRC</span><b class="mono">{{ selectedMsg.sdp.y_ssrc || '—' }}</b></div>
-              <div><span>方向</span><b>{{ selectedMsg.sdp.stream_mode || '—' }}</b></div>
-            </div>
-          </div>
-          <div v-if="selectedMsg.body_preview" class="body-block">
-            <div class="diag-label">正文</div>
-            <pre class="body-pre">{{ selectedMsg.body_preview }}</pre>
-          </div>
-        </div>
-      </div>
     </template>
 
     <div v-else-if="loading" class="loading-state" role="status">
@@ -739,4 +811,40 @@ onUnmounted(() => {
 
  .sdp-block { background:var(--surface-2); border:1px solid var(--line); border-radius:var(--radius); padding:var(--space-3); }
 .sdp-grid b { overflow-wrap:anywhere; }
+</style>
+
+<style scoped>
+.investigation-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 230px;
+  gap: 24px;
+  align-items: center;
+  padding: 20px 0;
+  margin-bottom: 20px;
+  border-block: 1px solid var(--line);
+}
+.investigation-summary h2 { margin: 4px 0; font-size: clamp(22px, 2.5vw, 32px); }
+.investigation-summary p { margin: 6px 0; }
+.session-picker { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 14px; }
+.session-picker select { max-width: 100%; color: inherit; background: var(--surface); border: 1px solid var(--line); padding: 6px; }
+.investigation-evidence { font-weight: 650; }
+.investigation-ai { border-inline-start: 1px solid var(--line); padding-inline-start: 18px; font-size: 13px; }
+.investigation-ai-button { background: var(--ds-soft); color: var(--ds-lt); border: 1px solid var(--ds-line); border-radius: 5px; padding: 9px 14px; font: inherit; font-weight: 700; cursor: pointer; }
+.investigation-ai-button img { width: 18px; height: 18px; vertical-align: middle; margin-inline-end: 4px; }
+.investigation-ai-button:hover { background: color-mix(in srgb, var(--ds-lt) 17%, var(--surface)); }
+.investigation-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(265px, 1fr); gap: 16px; margin-bottom: 20px; align-items: start; }
+.investigation-trace, .investigation-inspector { min-width: 0; }
+.investigation-trace .card-head { flex-wrap: wrap; border-top: 3px solid var(--brand); }
+.investigation-trace .card-head > svg, .investigation-inspector .card-head > svg { color:var(--brand-lt); }
+@media (prefers-reduced-motion:no-preference) {
+  .investigation-ai-button { transition:background-color var(--dur) var(--ease); }
+  .investigation-inspector .card-body { animation:investigation-enter .24s var(--ease-out); }
+  @keyframes investigation-enter { from { opacity:.55; transform:translateY(3px); } }
+}
+.investigation-inspector .msg-grid { grid-template-columns: minmax(0, 1fr); }
+.investigation-inspector .sdp-grid { grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 900px) {
+  .investigation-summary, .investigation-grid { grid-template-columns: minmax(0, 1fr); }
+  .investigation-ai { border-inline-start: 0; padding-inline-start: 0; }
+}
 </style>
