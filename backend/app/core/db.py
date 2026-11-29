@@ -3,6 +3,7 @@
 """数据库会话管理"""
 from __future__ import annotations
 
+import logging
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -11,21 +12,50 @@ import sqlite3
 from sqlalchemy import (Boolean, Float, Integer, String, Text, create_engine,
                         event, inspect, text)
 from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import QueuePool
 
 from ..models.entities import Base
 from .config import settings
+
+log = logging.getLogger('gb28181.db')
+
+# P2-17：'database is locked' 计数（日志里可查，供 /health 之外的排障用）。
+db_locked_count = 0
 
 connect_args = {}
 if settings.DATABASE_URL.startswith('sqlite'):
     # SQLite 允许多线程访问，配合 WAL 提升并发写入
     connect_args = {'check_same_thread': False, 'timeout': 30}
 
+# P2-17 连接池选型（显式配置，不改并发模型）：
+# 单文件 SQLite + WAL，写操作同一时刻只能一个连接持有写锁；连接数无界
+# 只会让更多线程在 30s 超时里排队抢锁。QueuePool(pool_size=5,
+# max_overflow=0) 把并发连接数封顶在 5（HTTP 线程 + 分析线程 + 后台
+# 任务够用），超出的请求在池里排队而不是新建连接去抢写锁；
+# pool_pre_ping 剔除失效连接。PG 沿用同一池配置（默认 QueuePool 语义）。
 engine = create_engine(
     settings.DATABASE_URL,
     connect_args=connect_args,
+    poolclass=QueuePool,
+    pool_size=5,
+    max_overflow=0,
     pool_pre_ping=True,
     echo=False,
 )
+
+
+@event.listens_for(engine, 'handle_error')
+def _count_db_locked(context):
+    """捕获 'database is locked'：记警告日志 + 计数，不改写重试逻辑。"""
+    global db_locked_count
+    try:
+        msg = str(context.original_exception or context.sqlalchemy_exception or '')
+    except Exception:
+        return
+    if 'database is locked' in msg:
+        db_locked_count += 1
+        log.warning('数据库写锁冲突（database is locked），累计 %d 次：%s',
+                    db_locked_count, msg[:200])
 
 if settings.DATABASE_URL.startswith('sqlite'):
     @event.listens_for(engine, 'connect')
@@ -46,8 +76,13 @@ def ensure_columns() -> list[str]:
     The project keeps its single-file deployment model. This is not a full
     migration tool: it never drops or rewrites data, and skips required
     columns and JSON/date types where a safe default cannot be inferred.
+
+    注意（P2-24）：PostgreSQL 下本函数与 backup_before_upgrade 直接短路
+    返回——PG 路径未验证，不要把它当作已验证的 PG 迁移；生产切 PG 前
+    须先在 PG 上实测建表与增量列。
     """
     if not settings.DATABASE_URL.startswith('sqlite'):
+        # PG 短路：未验证，见上文 docstring。
         return []
     changed = []
     with engine.begin() as connection:
@@ -66,9 +101,13 @@ def ensure_columns() -> list[str]:
                     default = column.default.arg
                 if not isinstance(column.type, (Boolean, Integer, Float, String, Text)):
                     # Only fill simple scalar columns; never guess JSON or dates.
+                    log.warning('迁移跳过 %s.%s：不支持的类型 %s（JSON/日期等不自动补列）',
+                                table.name, column.name, type(column.type).__name__)
                     continue
                 if not nullable and default is None:
                     # Never guess a value for a required field.
+                    log.warning('迁移跳过 %s.%s：非空列且无默认值，无法安全补列',
+                                table.name, column.name)
                     continue
                 sql = 'ALTER TABLE "%s" ADD COLUMN "%s" %s' % (
                     table.name, column.name,

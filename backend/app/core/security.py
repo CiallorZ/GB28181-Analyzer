@@ -91,6 +91,21 @@ def default_allowed_hosts(bind_host: str) -> list[str]:
     return ['*']
 
 
+def is_external_listen(bind_host: str) -> bool:
+    """HOST 是否为非回环监听（对外暴露）。"""
+    return not is_loopback(bind_host)
+
+
+def forwarded_headers_trusted(client_host: str | None,
+                              trusted_proxies: list[str]) -> bool:
+    """只有直连来源在 TRUSTED_PROXIES 白名单内时，才信任其转发的
+    X-Forwarded-Host / X-Forwarded-Proto（P2-20）。
+    未配置白名单时一律不信任，转发头会被忽略。"""
+    if not client_host or not trusted_proxies:
+        return False
+    return client_host.strip() in {p.strip() for p in trusted_proxies}
+
+
 def origin_allowed(origin: str, host_candidates: list[str],
                    proto_candidates: list[str],
                    cors_origins: list[str]) -> bool:
