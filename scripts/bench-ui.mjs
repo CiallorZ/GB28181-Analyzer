@@ -230,6 +230,26 @@ async function main() {
     ariaRowCount: document.querySelector('.pkt-tbl')?.getAttribute('aria-rowcount')
   })`)
   report.packet.fps = await measureFps(cdp, '.pane-list .pane-body', 2000)
+  await navigate(cdp, origin + '/packets?task=1&number=49900')
+  await waitForSelector(cdp, '.pkt-tbl tbody tr.active', 120000)
+  await sleep(400)
+  report.packet.deepLink = await evaluate(cdp, `(() => {
+    const row = document.querySelector('.pkt-tbl tbody tr.active');
+    const pane = document.querySelector('.pane-list .pane-body');
+    const rect = row?.getBoundingClientRect();
+    const view = pane?.getBoundingClientRect();
+    return {
+      packetId: row?.getAttribute('data-packet-id') || null,
+      linked: document.querySelector('.pane-head .badge')?.textContent.trim() || null,
+      scrollTop: Math.round(pane?.scrollTop || 0),
+      visible: Boolean(rect && view && rect.top >= view.top && rect.bottom <= view.bottom)
+    };
+  })()`)
+  console.log('  deep link', report.packet.deepLink)
+
+  await navigate(cdp, origin + '/packets?task=1')
+  await waitForSelector(cdp, '.pkt-tbl tbody tr[data-packet-id]', 120000)
+  await sleep(300)
   report.packet.keyboard = await evaluate(cdp, `(async () => {
     document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true }));
     await new Promise(r => setTimeout(r, 400));
@@ -263,6 +283,46 @@ async function main() {
   })()`)
   console.log('  hits', report.sip.dom.hits, 'svgNodes', report.sip.dom.svgNodes,
     'fps', report.sip.fps?.fps)
+
+  console.log('Checking media curve click…')
+  await navigate(cdp, origin + '/media?task=1')
+  await waitForSelector(cdp, '#c-bitrate canvas', 120000)
+  await sleep(600)
+  const point = await evaluate(cdp, `(() => {
+    const el = document.getElementById('c-bitrate');
+    if (!el) return null;
+    const rect = el.getBoundingClientRect();
+    const xCss = rect.left + 52 + (rect.width - 90) * 0.5;
+    for (const canvas of el.querySelectorAll('canvas')) {
+      const ctx = canvas.getContext('2d');
+      if (!ctx) continue;
+      const cRect = canvas.getBoundingClientRect();
+      const dpr = canvas.width / Math.max(1, cRect.width);
+      const px = Math.round((xCss - cRect.left) * dpr);
+      const y0 = Math.round(26 * dpr);
+      const y1 = Math.round((cRect.height - 26) * dpr);
+      let data;
+      try { data = ctx.getImageData(px, y0, 1, Math.max(1, y1 - y0)).data } catch { continue }
+      for (let i = 3; i < data.length; i += 4) {
+        const r = data[i - 3], g = data[i - 2], b = data[i - 1], a = data[i];
+        // 蓝色折线（#2563eb 或深色 #60a5fa）像素。
+        if (a > 80 && b > 120 && b > r + 25 && b > g + 8) {
+          return { x: xCss, y: cRect.top + (y0 + i / 4) / dpr };
+        }
+      }
+    }
+    return null;
+  })()`)
+  report.mediaClick = { point, status: null }
+  if (point) {
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y })
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: point.x, y: point.y, button: 'left', clickCount: 1 })
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: point.x, y: point.y, button: 'left', clickCount: 1 })
+    await sleep(500)
+    report.mediaClick.status = await evaluate(cdp,
+      "document.querySelector('.link-hint')?.textContent.trim() || ''")
+  }
+  console.log('  media click', report.mediaClick)
 
   await writeFile(OUT, JSON.stringify(report, null, 2))
   console.log('Benchmark written to', OUT.replace(ROOT + '\\', ''))

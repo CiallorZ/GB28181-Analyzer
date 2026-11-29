@@ -13,6 +13,14 @@ describe('virtual packet window', () => {
     expect(w.bottom + w.end * 36).toBe(50000 * 36)
   })
 
+  it('bounds rendered rows for the measured 1440x900 list viewport', () => {
+    for (const top of [0, 5000, 18000, 50000 * 36]) {
+      const w = virtualWindow(50000, top, 300, 36, 10)
+      // 可视区 300px ≈ 9–10 行，加两侧 overscan 最多 30 行，绝不为 50,000。
+      expect(w.rendered).toBeLessThanOrEqual(30)
+    }
+  })
+
   it('clamps at the top and bottom', () => {
     expect(virtualWindow(50000, 0, 360, 36, 10)).toMatchObject({
       start: 0, firstVisible: 0, lastVisible: 10

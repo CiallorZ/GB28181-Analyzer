@@ -29,8 +29,9 @@ jobs:
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y tshark ffmpeg
           pip install -r backend/requirements.txt
       - name: 运行基准
-        run: python scripts/bench-100mb.py --size-mb ${{ inputs.size_mb }}
+        run: python scripts/bench-100mb.py --size-mb ${{ inputs.size_mb }} --require-extract --max-seconds 60
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: bench-100mb
           path: build/bench-100mb.json

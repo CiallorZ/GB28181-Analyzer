@@ -89,6 +89,8 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument('--size-mb', type=int, default=100)
     parser.add_argument('--keep', action='store_true')
+    parser.add_argument('--require-extract', action='store_true')
+    parser.add_argument('--max-seconds', type=float, default=0)
     args = parser.parse_args()
     OUT.parent.mkdir(parents=True, exist_ok=True)
     pcap = OUT.parent / f'bench-{args.size_mb}mb.pcap'
@@ -128,6 +130,17 @@ def main() -> None:
     print(json.dumps(result, ensure_ascii=False, indent=2))
     if not args.keep:
         pcap.unlink(missing_ok=True)
+
+    extract = result['extract']
+    if args.require_extract and extract.get('status') != 'ok':
+        print(f"BENCH FAILED: 需要 TShark 完成 100 MB 提取，实际状态={extract.get('status')}",
+              file=sys.stderr)
+        raise SystemExit(2)
+    seconds = extract.get('seconds')
+    if args.max_seconds and seconds is not None and seconds > args.max_seconds:
+        print(f'BENCH FAILED: 提取耗时 {seconds:.3f}s 超过基线容忍 {args.max_seconds:.1f}s',
+              file=sys.stderr)
+        raise SystemExit(3)
 
 
 if __name__ == '__main__':

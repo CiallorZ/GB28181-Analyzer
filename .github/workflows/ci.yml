@@ -103,6 +103,16 @@ jobs:
           print('frame offset support:', supported or 'unavailable (degraded mode)')
           "
 
+      - name: 100MB PCAP 解析基准（失败显式阻断）
+        run: python scripts/bench-100mb.py --size-mb 100 --require-extract --max-seconds 60
+
+      - name: 上传 100MB 基准结果
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-100mb
+          path: build/bench-100mb.json
+
       - name: 全量测试 + 覆盖率门槛
         working-directory: backend
         run: |
