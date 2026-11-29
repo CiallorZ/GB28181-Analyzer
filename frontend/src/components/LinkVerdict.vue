@@ -12,6 +12,7 @@
 import { computed } from 'vue'
 import AppIcon from './AppIcon.vue'
 import { useTaskStore } from '../stores/task'
+import { stageState } from '../utils/metrics'
 
 const store = useTaskStore()
 
@@ -21,14 +22,6 @@ const props = defineProps({
   rootCause: { type: Object, default: null },
   actions: { type: Array, default: () => [] }
 })
-
-const STATE = {
-  ok: { label: '正常', tone: 'ok', icon: 'check' },
-  attention: { label: '需关注', tone: 'warn', icon: 'warning' },
-  blocked: { label: '阻断', tone: 'crit', icon: 'warning' },
-  observation: { label: '待观察', tone: 'info', icon: 'info' },
-  unknown: { label: '未知', tone: 'unknown', icon: 'info' }
-}
 
 const LINK_ORDER = ['signal', 'negotiation', 'media', 'codec']
 
@@ -45,7 +38,7 @@ const links = computed(() => {
   list.forEach(s => { if (s && s.key) byKey[s.key] = s })
   return LINK_ORDER.map(key => {
     const stage = byKey[key]
-    const state = STATE[stage?.status] || STATE.unknown
+    const state = stageState(stage?.status)
     return {
       key,
       name: stage?.label || LINK_LABEL[key],
@@ -242,8 +235,8 @@ const confidenceLabel = computed(() => ({
   background: var(--unknown);
 }
 .chain-link.ok::before { background: var(--ok); }
-.chain-link.warn::before { background: var(--warning); }
-.chain-link.crit::before { background: var(--critical); }
+.chain-link.warning::before { background: var(--warning); }
+.chain-link.critical::before { background: var(--critical); }
 .chain-link:hover {
   transform: translateY(-1px);
   border-color: var(--line-2);
@@ -278,8 +271,8 @@ const confidenceLabel = computed(() => ({
   white-space: nowrap;
 }
 .chain-link.ok .chain-link-state { background: var(--ok-soft); color: var(--ok); }
-.chain-link.warn .chain-link-state { background: var(--warning-soft); color: var(--warning); }
-.chain-link.crit .chain-link-state { background: var(--critical-soft); color: var(--critical); }
+.chain-link.warning .chain-link-state { background: var(--warning-soft); color: var(--warning); }
+.chain-link.critical .chain-link-state { background: var(--critical-soft); color: var(--critical); }
 .chain-link.info .chain-link-state { background: var(--info-soft); color: var(--info); }
 
 .chain-link-sum {

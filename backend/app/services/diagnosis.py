@@ -1232,21 +1232,125 @@ def _check_capture_limits(task_data: dict) -> list[Diagnostic]:
     return out
 
 
+# ---------------------------------------------------------------
+# SIP-006：解析错误的分类与聚合
+# ---------------------------------------------------------------
+# 解析器记录的错误有两种性质，结论强度完全不同：
+#   解析器局限 —— 报文可能被截断，或采用了本解析器不认识的格式。
+#                 不能据此断定对端发送了非法报文，只能作观察。
+#   结构异常   —— 报文自身确实不符合 SIP 语法，但仍需人工核对原文，
+#                 只能作疑似，不能作已确认。
+# 未识别的错误一律按解析器局限处理：宁可漏报，不可把工具局限说成协议故障。
+_PARSE_STRUCTURE_PREFIXES = ('状态行格式异常',)
+
+
+def _parse_error_kind(error) -> str:
+    """错误种类标识：去掉具体内容，只保留可聚合的部分。"""
+    text = str(error or '').strip()
+    return text.split('：', 1)[0].strip() if text else text
+
+
+def _parse_error_bucket(kind: str) -> str:
+    """'limitation'（解析器局限）或 'structure'（结构异常）。"""
+    for prefix in _PARSE_STRUCTURE_PREFIXES:
+        if kind.startswith(prefix):
+            return 'structure'
+    return 'limitation'
+
+
+def _collect_parse_errors(groups: dict, msg: dict, errors, session_id) -> None:
+    """把同一会话、同一错误组合的解析错误聚合成一条诊断。
+
+    同一种解析错误命中几十条报文时，只报一条（带条数与前几个报文号），
+    避免一条抓包问题刷出几十条一模一样的诊断。
+    """
+    buckets = {'limitation': [], 'structure': []}
+    for error in errors:
+        kind = _parse_error_kind(error)
+        buckets[_parse_error_bucket(kind)].append((kind, error))
+    for bucket, items in buckets.items():
+        if not items:
+            continue
+        kinds = tuple(sorted({kind for kind, _ in items}))
+        entry = groups.get((bucket, session_id, kinds))
+        if entry is None:
+            entry = {'count': 0, 'packets': [], 'samples': [],
+                     'timestamp': msg.get('timestamp')}
+            groups[(bucket, session_id, kinds)] = entry
+        entry['count'] += 1
+        packet = msg.get('packet_number')
+        if packet is not None and len(entry['packets']) < 5:
+            entry['packets'].append(packet)
+        for _, error in items:
+            text = str(error)
+            if text not in entry['samples'] and len(entry['samples']) < 3:
+                entry['samples'].append(text)
+        if entry['timestamp'] is None:
+            entry['timestamp'] = msg.get('timestamp')
+
+
+def _parse_diagnostics(groups: dict) -> list:
+    """把聚合后的解析错误转成诊断。"""
+    out = []
+    for key in sorted(groups, key=lambda k: (k[0], str(k[1]), k[2])):
+        bucket, session_id, kinds = key
+        entry = groups[key]
+        count = entry['count']
+        kind_text = '、'.join(kinds)
+        if bucket == 'limitation':
+            out.append(Diagnostic(
+                rule_id='SIP-006', severity=INFO, evidence_level=INSUFFICIENT,
+                title='SIP 报文未被解析器完整识别',
+                description=('解析器未能识别 %d 条 SIP 报文的起始行或关键头域（%s），'
+                             '可能为抓包截断或格式差异，'
+                             '不能据此判定对端发送了非法报文。'
+                             % (count, kind_text)),
+                session_id=session_id, timestamp=entry['timestamp'],
+                related_packet_ids=list(entry['packets']),
+                evidence={'errors': list(entry['samples']),
+                          'error_kinds': list(kinds), 'count': count,
+                          'parse_limitation': True},
+                possible_causes=['抓包截断或只抓到报文片段',
+                                 '报文格式与本解析器支持的 SIP 变体不同'],
+                recommendations=['打开关联报文核对原文是否为完整 SIP 报文',
+                                 '补抓完整会话后重新分析'],
+            ))
+        else:
+            out.append(Diagnostic(
+                rule_id='SIP-006', severity=WARNING, evidence_level=SUSPECTED,
+                title='SIP 报文结构异常',
+                description=('解析器在 %d 条报文上记录了结构异常（%s），'
+                             '需打开关联报文核对原文；'
+                             '尚不能确认对端发送了非法报文。'
+                             % (count, kind_text)),
+                session_id=session_id, timestamp=entry['timestamp'],
+                related_packet_ids=list(entry['packets']),
+                evidence={'errors': list(entry['samples']),
+                          'error_kinds': list(kinds), 'count': count},
+                possible_causes=['对端发送了不符合 SIP 语法的报文',
+                                 '抓包内容不完整导致字段缺失'],
+                recommendations=['打开关联报文核对原文',
+                                 '核对对端 SIP 栈的报文生成逻辑'],
+            ))
+    return out
+
+
 def _observations(sessions, streams, messages, capture_end):
     owners = defaultdict(set)
     for session in sessions:
         for call in session.get('call_ids') or []:
             owners[call].add(session.get('id'))
     requests, responses = defaultdict(list), defaultdict(list)
+    dup_groups = defaultdict(list)
+    parse_groups = {}
     for msg in messages:
         call = msg.get('call_id')
         matches = owners.get(call, set())
         common = dict(session_id=next(iter(matches)) if len(matches) == 1 else None,
                       timestamp=msg.get('timestamp'), related_packet_ids=[msg['packet_number']] if msg.get('packet_number') else [])
         if msg.get('parse_errors'):
-            yield Diagnostic(rule_id='SIP-006', severity='warning', evidence_level='confirmed',
-                             title='SIP 报文解析异常',
-                             description='解析器记录了 SIP 首行或头字段错误，可打开关联报文核查原文。', evidence={'errors':msg['parse_errors']}, **common)
+            _collect_parse_errors(parse_groups, msg, msg['parse_errors'],
+                                  common['session_id'])
         if msg.get('sdp_errors'):
             yield Diagnostic(rule_id='SDP-004', severity='warning', evidence_level='confirmed',
                              title='SDP 描述无法完整解析',
@@ -1263,6 +1367,49 @@ def _observations(sessions, streams, messages, capture_end):
         key = (call, msg.get('cseq_number'), method, msg.get('via_branch'))
         if all(v is not None and v != '' for v in key):
             (requests if msg.get('is_request') else responses)[key].append(msg)
+        # 重复请求分组：同一方向 + 同一方法 + 同一会话/Call-ID。
+        # 事务标识（Via 分支 / Call-ID）相同的副本属于重传，
+        # 标识不同的副本说明请求被重新发起过。
+        if msg.get('is_request') and method and method.upper() != 'ACK':
+            endpoints = (msg.get('source_ip'), msg.get('source_port'),
+                         msg.get('destination_ip'), msg.get('destination_port'))
+            if None not in endpoints and all((endpoints[0], endpoints[2])):
+                dup_groups[(method.upper(), endpoints,
+                            common['session_id'])].append(msg)
+
+    for diagnostic in _parse_diagnostics(parse_groups):
+        yield diagnostic
+
+    for dkey in sorted(dup_groups, key=lambda k: (k[0], str(k[1]), str(k[2]))):
+        method, endpoints, session_id = dkey
+        copies = dup_groups[dkey]
+        # 同一 Call-ID 内出现不同 Via 分支，或同一会话内出现不同 Call-ID：
+        # 都不是同一事务的重传，而是请求被重新发起。
+        by_call = defaultdict(set)
+        for msg in copies:
+            by_call[msg.get('call_id')].add(msg.get('via_branch'))
+        same_call_new_branch = any(len(branches) > 1 for branches in by_call.values())
+        same_session_new_call = (session_id is not None
+                                  and len(by_call) > 1)
+        if len(copies) < 2 or not (same_call_new_branch or same_session_new_call):
+            continue
+        yield Diagnostic(
+            rule_id='SIP-004', severity=WARNING, evidence_level=SUSPECTED,
+            title='同一通道出现重复 SIP 请求（事务标识不同）',
+            description=('同一方向、同一 %s 请求出现 %d 份副本，但 Via 分支或 Call-ID 不同：'
+                         '这不是同一事务的重传，而是请求被重新发起，'
+                         '可能造成对端重复建立会话。'
+                         '若为同一会话内的合法再邀请，CSeq 会不同，可据此排除。'
+                         % (method, len(copies))),
+            session_id=session_id, timestamp=copies[0].get('timestamp'),
+            related_packet_ids=[m['packet_number'] for m in copies[:5] if m.get('packet_number')],
+            evidence={'kind': 'duplicate', 'method': method,
+                      'observations': len(copies), 'endpoints': list(endpoints),
+                      'via_branches': sorted({b for b in by_call.values() for b in b if b}),
+                      'call_ids': sorted({c for c in by_call if c}),
+                      'cseq_numbers': sorted({m.get('cseq_number') for m in copies
+                                              if m.get('cseq_number') is not None})},
+        )
 
     for key in dict.fromkeys((*requests, *responses)):
         req, resp = requests.get(key, []), responses.get(key, [])
@@ -1291,22 +1438,32 @@ def _observations(sessions, streams, messages, capture_end):
                     directions[endpoints].append(msg)
             for endpoints, copies in directions.items():
                 if len(copies) >= 4:
+                    # 同一事务键（Call-ID/CSeq/方法/Via 分支完全相同）出现多份副本
+                    # = 同一事务的重传。Via 分支相同正是重传的特征
+                    # （0.5s/1s/2s/4s 重传定时器），属正常协议行为，不是协议故障，
+                    # 因此只作观察（INFO），不能进入结论层当问题报。
+                    stamps = [m.get('timestamp') for m in copies
+                              if m.get('timestamp') is not None]
+                    intervals = [round(b - a, 3) for a, b in zip(stamps, stamps[1:])]
                     yield Diagnostic(
-                        rule_id='SIP-004', severity=WARNING, evidence_level=SUSPECTED,
-                        title='同一 SIP 事务请求出现至少四次',
-                        description='同一方向重复观察到事务键相同的请求，可对照帧号核查重传或重复采集。',
+                        rule_id='SIP-004', severity=INFO, evidence_level=SUSPECTED,
+                        title='同一 SIP 事务出现 %d 次重传（正常重传机制）' % len(copies),
+                        description=('同一方向观察到 %d 份事务键完全相同的请求副本'
+                                     '（Call-ID/CSeq/方法/Via 分支均一致）。'
+                                     'Via 分支相同说明这是同一事务的重传'
+                                     '（0.5s/1s/2s/4s 重传定时器），'
+                                     '属正常协议行为，不作为异常；'
+                                     '如怀疑重复发起请对照重传间隔与报文原文。'
+                                     % len(copies)),
                         session_id=common['session_id'], timestamp=copies[0].get('timestamp'),
                         related_packet_ids=[m['packet_number'] for m in copies[:5] if m.get('packet_number')],
-                        evidence={**evidence, 'observations': len(copies), 'endpoints': list(endpoints)},
+                        evidence={**evidence, 'kind': 'retransmission',
+                                  'observations': len(copies), 'endpoints': list(endpoints),
+                                  'intervals_s': intervals,
+                                  'observation_only': True},
                     )
 
     by_id = {s.get('id'): s for s in sessions}
-    for session in sessions:
-        if session.get('end_reason') == 'abnormal':
-            yield Diagnostic(rule_id='SIP-007', severity='warning', evidence_level='suspected',
-                             title='会话结束事务未正常完成',
-                             description='本次抓包观察到 BYE，未观察到对应的成功结束响应。', session_id=session.get('id'),
-                             timestamp=session.get('end_time'), evidence={'end_reason':'abnormal', 'call_ids':session.get('call_ids')})
     for st in streams:
         common = dict(session_id=st.get('session_id'), stream_id=st.get('id'))
         session = by_id.get(st.get('session_id')) or {}
@@ -1321,8 +1478,11 @@ def _observations(sessions, streams, messages, capture_end):
                 ip = ip_address(address)
                 address_differs = not ip.is_unspecified and all(endpoints) and ip not in [ip_address(v) for v in endpoints]
             except ValueError:
+                ip = None
                 address_differs = False
-            if mismatch or address_differs or (port and not (port == 9 and expected == 'TCP') and all(p is not None for p in ports) and port not in ports):
+            port_mismatch = (port and not (port == 9 and expected == 'TCP')
+                             and all(p is not None for p in ports) and port not in ports)
+            if mismatch or address_differs or port_mismatch:
                 yield Diagnostic(rule_id='SDP-002', severity='warning', evidence_level='suspected',
                                  title='已关联媒体流的端点或传输方式与协商值不同',
                              description='SSRC 已精确关联。可对照协商值与捕获的源、目的端点核查差异。',

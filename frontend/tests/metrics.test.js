@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   countTone, CRITICAL, endReasonTone, INFO, mediaTone, metricTone,
-  NA, OK, signalTone, THRESHOLDS, WARNING
+  NA, OK, signalTone, stageState, STAGE_STATE, THRESHOLDS, WARNING
 } from '../src/utils/metrics'
 
 describe('metricTone', () => {
@@ -73,5 +73,46 @@ describe('thresholds', () => {
     expect(THRESHOLDS.firstMediaMs.warn).toBeGreaterThan(THRESHOLDS.jitterMs.warn)
     expect(THRESHOLDS.firstKeyframeMs.warn).toBeGreaterThan(THRESHOLDS.firstMediaMs.warn)
     expect(THRESHOLDS.gapRatio.crit).toBeLessThanOrEqual(1)
+  })
+})
+
+describe('stageState', () => {
+  it('未知状态按待观察处理，不伪装成正常', () => {
+    expect(stageState('unknown').tone).toBe('unknown')
+    expect(stageState('').tone).toBe('unknown')
+    expect(stageState(undefined).tone).toBe('unknown')
+    expect(stageState('bogus').tone).toBe('unknown')
+  })
+
+  it('正常类状态统一为 ok', () => {
+    for (const status of ['ok', 'healthy', 'success', 'pass']) {
+      expect(stageState(status).tone).toBe('ok')
+    }
+  })
+
+  it('关注类状态统一为 warning', () => {
+    for (const status of ['attention', 'warning', 'suspected']) {
+      expect(stageState(status).tone).toBe('warning')
+    }
+  })
+
+  it('阻断类状态统一为 critical', () => {
+    for (const status of ['blocked', 'critical', 'failed']) {
+      expect(stageState(status).tone).toBe('critical')
+    }
+  })
+
+  it('待观察类状态统一为 info', () => {
+    for (const status of ['observation', 'info', 'insufficient']) {
+      expect(stageState(status).tone).toBe('info')
+    }
+  })
+
+  it('语义色命名与 CSS 类名一致', () => {
+    // 洞察页与工作台都用 tone-<name> 作为类名，命名必须落在同一套上
+    const tones = new Set(Object.values(STAGE_STATE).map(v => v.tone))
+    for (const tone of tones) {
+      expect(['ok', 'warning', 'critical', 'info', 'unknown']).toContain(tone)
+    }
   })
 })

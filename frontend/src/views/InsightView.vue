@@ -11,6 +11,7 @@ import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '../api/client'
 import { useTaskStore } from '../stores/task'
+import { STAGE_STATE } from '../utils/metrics'
 import { cachedLoad, cacheKey, taskRevision } from '../utils/taskCache'
 
 const router = useRouter()
@@ -113,17 +114,10 @@ const STAGE_ROUTE = {
   signal: 'sip', negotiation: 'sip', media: 'media',
   codec: 'media', capture: 'packets'
 }
-const STAGE_STATUS = {
-  ok: { tone: 'ok', label: '正常' }, healthy: { tone: 'ok', label: '正常' },
-  pass: { tone: 'ok', label: '正常' }, success: { tone: 'ok', label: '正常' },
-  warning: { tone: 'warning', label: '需关注' }, attention: { tone: 'warning', label: '需关注' },
-  suspected: { tone: 'warning', label: '疑似' },
-  observation: { tone: 'info', label: '待观察' }, info: { tone: 'info', label: '信息' },
-  insufficient: { tone: 'info', label: '证据不足' },
-  critical: { tone: 'critical', label: '阻断' }, blocked: { tone: 'critical', label: '阻断' },
-  fail: { tone: 'critical', label: '异常' }, failed: { tone: 'critical', label: '异常' },
-  error: { tone: 'critical', label: '异常' }
-}
+// 阶段状态的语义统一来自 utils/metrics，与工作台的链路判定共用同一份。
+const STAGE_STATUS = Object.fromEntries(
+  Object.entries(STAGE_STATE).map(([key, v]) => [key, { tone: v.tone, label: v.label }])
+)
 
 function normalizeStage(raw, index) {
   if (!raw || typeof raw !== 'object') return null

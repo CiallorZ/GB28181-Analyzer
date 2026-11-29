@@ -92,3 +92,30 @@ export const TONE_LABEL = {
   warning: '需关注',
   critical: '严重'
 }
+
+/**
+ * 阶段判定状态 → 展示语义。
+ * 洞察页与工作台的链路判定共用这一份，避免同一状态在两处显示不同颜色
+ * 或不同措辞。
+ */
+export const STAGE_STATE = {
+  ok: { label: '正常', tone: 'ok', icon: 'check' },
+  healthy: { label: '正常', tone: 'ok', icon: 'check' },
+  success: { label: '正常', tone: 'ok', icon: 'check' },
+  pass: { label: '正常', tone: 'ok', icon: 'check' },
+  attention: { label: '需关注', tone: 'warning', icon: 'warning' },
+  warning: { label: '需关注', tone: 'warning', icon: 'warning' },
+  suspected: { label: '疑似', tone: 'warning', icon: 'warning' },
+  blocked: { label: '阻断', tone: 'critical', icon: 'warning' },
+  critical: { label: '阻断', tone: 'critical', icon: 'warning' },
+  failed: { label: '阻断', tone: 'critical', icon: 'warning' },
+  observation: { label: '待观察', tone: 'info', icon: 'info' },
+  info: { label: '待观察', tone: 'info', icon: 'info' },
+  insufficient: { label: '证据不足', tone: 'info', icon: 'info' },
+  unknown: { label: '未知', tone: 'unknown', icon: 'info' }
+}
+
+/** 取阶段状态的展示语义；未知状态按"待观察"处理，不伪装成正常。 */
+export function stageState(status) {
+  return STAGE_STATE[String(status || '').toLowerCase()] || STAGE_STATE.unknown
+}
