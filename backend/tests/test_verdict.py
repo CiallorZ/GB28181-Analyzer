@@ -206,3 +206,76 @@ def test_stage_conclusions_no_data_shows_observation():
     stages = {s['key']: s for s in v['stages']}
     assert stages['media']['status'] == 'ok'
     assert stages['media']['summary'].startswith('疑似') is False
+
+
+def test_capture_limit_with_null_message_does_not_crash():
+    from app.services.diagnosis import diagnose
+
+    out = diagnose({'limits': [{'code': 'partial', 'message': None},
+                               {'code': 'other'}, 'not-a-dict']})
+    cap = [d for d in out if d.rule_id == 'CAP-001']
+    assert len(cap) == 2
+    assert all(d.title for d in cap)
+    assert '抓包不完整' in cap[0].title
+
+
+def test_enum_typed_diagnostic_is_not_demoted():
+    """ORM 行的 severity/evidence_level 是 Enum，不能被当成未知等级。"""
+    from enum import Enum
+
+    class Severity(str, Enum):
+        CRITICAL = 'critical'
+
+    class Evidence(str, Enum):
+        CONFIRMED = 'confirmed'
+
+    class Row:
+        rule_id = 'MED-002'
+        severity = Severity.CRITICAL
+        evidence_level = Evidence.CONFIRMED
+        title = 'RTP 序号缺口'
+        recommendations = []
+
+    v = verdict([Row()])
+    assert v['status'] == 'blocked'
+    assert v['confidence'] == 'confirmed'
+    assert v['lead_rule_ids'] == ['MED-002']
+    stages = {s['key']: s for s in v['stages']}
+    assert stages['media']['status'] == 'blocked'
+    assert stages['media']['summary'].startswith('疑似') is False
+
+
+def test_unmapped_rule_id_goes_to_other_stage():
+    d = Diagnostic(rule_id='VENDOR-042', severity='critical',
+                   evidence_level='confirmed', title='厂商自定义严重错误')
+    v = verdict([d])
+    assert v['status'] == 'blocked'
+    stages = {s['key']: s for s in v['stages']}
+    assert stages['other']['status'] == 'blocked'
+    assert stages['other']['rule_ids'] == ['VENDOR-042']
+    assert all(s['status'] == 'ok' for k, s in stages.items() if k != 'other')
+
+
+def test_other_stage_only_appears_for_unmapped_rules():
+    stages = verdict([])['stages']
+    assert [s['key'] for s in stages] == [
+        'signal', 'negotiation', 'media', 'codec', 'capture']
+    known = verdict([Diagnostic(rule_id='MED-002', severity='info',
+                                evidence_level='insufficient', title='缺口')])['stages']
+    assert 'other' not in [s['key'] for s in known]
+
+
+def test_duplicate_rule_ids_are_deduped_and_not_counted_twice():
+    items = [
+        Diagnostic(rule_id='MED-002', severity='critical',
+                   evidence_level='confirmed', title='RTP 序号缺口'),
+        Diagnostic(rule_id='MED-002', severity='critical',
+                   evidence_level='confirmed', title='RTP 序号缺口'),
+        Diagnostic(rule_id='SIP-003', severity='warning',
+                   evidence_level='confirmed', title='点播被拒绝'),
+    ]
+    v = verdict(items)
+    assert '发现 2 项已确认问题' in v['headline']
+    stages = {s['key']: s for s in v['stages']}
+    assert stages['media']['rule_ids'] == ['MED-002']
+    assert v['lead_rule_ids'] == ['MED-002', 'SIP-003']

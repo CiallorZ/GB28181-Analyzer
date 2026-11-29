@@ -1155,7 +1155,7 @@ def _build_summary(task, session_rows, streams, diagnostics, stats,
 
     sev_count = {'critical': 0, 'warning': 0, 'info': 0, 'unknown': 0}
     for d in diagnostics:
-        sev_count[d.severity] = sev_count.get(d.severity, 0) + 1
+        sev_count[d.severity or 'unknown'] = sev_count.get(d.severity or 'unknown', 0) + 1
 
     verdict = diag_engine.build_verdict(
         diagnostics, sessions, streams, stats, limits)

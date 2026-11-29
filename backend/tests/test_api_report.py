@@ -142,3 +142,20 @@ def test_report_localizes_insufficient_evidence(client, db, make_task):
     assert response.status_code == 200
     assert '证据等级：证据不足' in response.text
     assert 'EvidenceLevel.' not in response.text
+
+
+def test_markdown_report_sanitizes_dynamic_text(client, db, make_task):
+    task = make_task()
+    _seed(db, task)
+    diag = db.query(DiagnosticEvent).filter(DiagnosticEvent.task_id == task.id).one()
+    diag.title = '失败|标题`x`\n## 伪标题'
+    diag.description = 'line1\n## 注入标题'
+    db.commit()
+
+    body = client.get('/api/v1/tasks/%d/report' % task.id).text
+    # 换行被压成空格后，伪造的 ## 不再出现在行首；反引号被替换
+    assert '\n## 伪标题' not in body
+    assert '\n## 注入标题' not in body
+    assert "失败|标题'x' ## 伪标题" in body  # 反引号已替换，换行已折叠
+    assert '`' not in body
+    assert 'line1 ## 注入标题' in body

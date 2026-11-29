@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass, field
+from enum import Enum
 from ipaddress import ip_address
 from statistics import median
 
@@ -182,12 +183,22 @@ _VERDICT_GENERIC_ACTION = {
 # 分阶段结论：规则 ID -> 分析阶段（顺序固定，便于展示与引用）
 _MEDIA_STAGE_RULES = frozenset('MED-%03d' % n for n in (1, 2, 3, 4, 5, 6, 7, 9))
 _CODEC_STAGE_RULES = frozenset(('MED-008', 'MED-010'))
+# 未映射到已知阶段的规则 ID 统一归入"其他"，避免 verdict blocked 但阶段全 ok。
+_STAGE_KNOWN_RULES = (
+    lambda rid: rid.startswith('SIP-'),
+    lambda rid: rid.startswith('SDP-'),
+    lambda rid: rid in _MEDIA_STAGE_RULES,
+    lambda rid: rid in _CODEC_STAGE_RULES,
+    lambda rid: rid == 'CAP-001',
+)
 _STAGE_DEFS = (
     ('signal', '信令事务', lambda rid: rid.startswith('SIP-')),
     ('negotiation', 'SDP 协商', lambda rid: rid.startswith('SDP-')),
     ('media', '媒体链路', lambda rid: rid in _MEDIA_STAGE_RULES),
     ('codec', '编码与画面', lambda rid: rid in _CODEC_STAGE_RULES),
     ('capture', '抓包范围', lambda rid: rid == 'CAP-001'),
+    ('other', '其他', lambda rid: bool(rid) and not any(
+        matches(rid) for matches in _STAGE_KNOWN_RULES)),
 )
 _STAGE_DEFAULT_HINT = {
     'signal': '信令事务报文',
@@ -195,14 +206,24 @@ _STAGE_DEFAULT_HINT = {
     'media': 'RTP/RTCP 媒体统计',
     'codec': '编码与关键帧统计',
     'capture': '抓包范围与过滤条件',
+    'other': '其他诊断证据',
 }
 
 
 def _verdict_field(obj, key: str, default=None):
-    """同时兼容 Diagnostic dataclass、ORM 行与 dict。"""
+    """同时兼容 Diagnostic dataclass、ORM 行与 dict。
+
+    ORM 行的 severity/evidence_level 是 Enum，str(DiagnosticSeverity.CRITICAL)
+    会得到 'DiagnosticSeverity.CRITICAL' 而不是 'critical'，导致所有字符串比较
+    失效；这里统一取 Enum.value 再返回。
+    """
     if isinstance(obj, dict):
-        return obj.get(key, default)
-    return getattr(obj, key, default)
+        value = obj.get(key, default)
+    else:
+        value = getattr(obj, key, default)
+    if isinstance(value, Enum):
+        return value.value
+    return value
 
 
 def _verdict_rank(d):
@@ -216,16 +237,19 @@ def _verdict_rank(d):
 
 
 def build_stage_conclusions(diagnostics, sessions, streams, stats, limits) -> list[dict]:
-    """把诊断按分析阶段折叠成至多 5 条一眼可读的阶段结论。
+    """把诊断按分析阶段折叠成一眼可读的阶段结论。
 
-    顺序固定为 信令事务 / SDP 协商 / 媒体链路 / 编码与画面 / 抓包范围。
-    每条结论只引用本阶段规则，证据不足时绝不写成已确认；纯规则计算，
-    与 build_verdict 一样确定性、不修改传入数据。
+    顺序固定为 信令事务 / SDP 协商 / 媒体链路 / 编码与画面 / 抓包范围，
+    若有未映射规则则追加"其他"阶段。每条结论只引用本阶段规则，证据不足时
+    绝不写成已确认；纯规则计算，与 build_verdict 一样确定性、不修改传入数据。
     """
     items = [d for d in (diagnostics or []) if d is not None]
     capture_limited = bool(limits) or any(
         _verdict_field(d, 'rule_id') == 'CAP-001' for d in items)
     empty_capture = isinstance(stats, dict) and stats.get('count') == 0
+    # "其他"阶段只在确有未映射规则时出现，保持常规结论仍为 5 个阶段。
+    has_unmapped = any(
+        _STAGE_DEFS[-1][2](str(_verdict_field(d, 'rule_id') or '')) for d in items)
 
     # 抓包局限（limits）即便没有对应诊断，也要在抓包阶段体现。
     limit_titles = [str(lim.get('message') or '').strip() for lim in (limits or [])
@@ -239,10 +263,13 @@ def build_stage_conclusions(diagnostics, sessions, streams, stats, limits) -> li
         'media': has_streams,
         'codec': has_streams,
         'capture': not empty_capture,
+        'other': True,
     }
 
     stages = []
     for key, label, matches in _STAGE_DEFS:
+        if key == 'other' and not has_unmapped:
+            continue
         group = [d for d in items
                  if matches(str(_verdict_field(d, 'rule_id') or ''))]
         if key == 'capture' and capture_limited and not group:
@@ -288,8 +315,9 @@ def build_stage_conclusions(diagnostics, sessions, streams, stats, limits) -> li
                 summary_text = ('仅观察到相关信息，需复核'
                                 if status == 'observation' else '未发现可确认异常')
             hint = subject or _STAGE_DEFAULT_HINT[key]
-            rule_ids = [str(_verdict_field(d, 'rule_id'))
-                        for d in group if _verdict_field(d, 'rule_id')][:3]
+            rule_ids = list(dict.fromkeys(
+                str(_verdict_field(d, 'rule_id'))
+                for d in group if _verdict_field(d, 'rule_id')))[:3]
 
         stages.append({
             'key': key,
@@ -343,8 +371,9 @@ def build_verdict(diagnostics, sessions, streams, stats, limits) -> dict:
         default=3)
     confidence = {0: CONFIRMED, 1: SUSPECTED, 2: INSUFFICIENT}.get(
         best, INSUFFICIENT)
-    lead_rule_ids = [str(_verdict_field(d, 'rule_id'))
-                     for d in leads if _verdict_field(d, 'rule_id')]
+    lead_rule_ids = list(dict.fromkeys(
+        str(_verdict_field(d, 'rule_id'))
+        for d in leads if _verdict_field(d, 'rule_id')))
 
     top_evidence = str(_verdict_field(leads[0], 'evidence_level') or '') if leads else ''
     needs_caution = (confidence != CONFIRMED
@@ -369,7 +398,10 @@ def build_verdict(diagnostics, sessions, streams, stats, limits) -> dict:
         elif status == 'blocked' and needs_caution:
             headline = '疑似 %s，需复核后再处置' % focus
         else:
-            count = max(len(confirmed_problems), 1)
+            confirmed_rule_ids = {str(_verdict_field(d, 'rule_id'))
+                                  for d in confirmed_problems
+                                  if _verdict_field(d, 'rule_id')}
+            count = max(len(confirmed_rule_ids) or len(confirmed_problems), 1)
             headline = '发现 %d 项已确认问题，优先核对 %s' % (count, focus)
 
     if capture_limited:
@@ -952,12 +984,16 @@ def _check_media(sessions: list, streams: list, by_session: dict) -> list[Diagno
 def _check_capture_limits(task_data: dict) -> list[Diagnostic]:
     out = []
     for lim in (task_data.get('limits') or []):
+        if not isinstance(lim, dict):
+            continue
+        message = lim.get('message') or '抓包不完整'
+        message = str(message)
         out.append(Diagnostic(
             rule_id='CAP-001',
             severity=UNKNOWN if lim.get('level') == 'info' else WARNING,
             evidence_level=INSUFFICIENT,
-            title=lim.get('message', '抓包局限')[:80],
-            description=lim.get('message', ''),
+            title=message[:80],
+            description=str(lim.get('message') or ''),
             evidence={'code': lim.get('code')},
             possible_causes=['抓包点选择、抓包时长或过滤条件导致'],
             recommendations=['在信令与媒体都经过的节点补抓包'],

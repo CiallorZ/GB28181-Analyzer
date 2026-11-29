@@ -49,11 +49,17 @@ def _bytes(n):
     return '%.1f %s' % (v, units[i])
 
 
-def _cell(v):
-    """表格单元格：竖线会把 Markdown 表格拆坏"""
+def _clean(v) -> str:
+    """把动态文本压成单行，避免换行伪造 Markdown 标题或打断列表。"""
     if v is None or v == '':
         return '—'
-    return str(v).replace('|', '\\|').replace('\n', ' ')
+    # 折叠所有空白/控制字符，防止 \n、\r、\t 注入结构化 Markdown。
+    return ' '.join(str(v).split()).replace('`', "'")
+
+
+def _cell(v):
+    """表格单元格：竖线会把 Markdown 表格拆坏"""
+    return _clean(v).replace('|', '\\|')
 
 
 def _evidence_lines(ev: dict) -> list[str]:
@@ -61,7 +67,7 @@ def _evidence_lines(ev: dict) -> list[str]:
     for k, v in (ev or {}).items():
         if isinstance(v, (dict, list)):
             v = json.dumps(v, ensure_ascii=False)
-        out.append('- %s：%s' % (k, v))
+        out.append('- %s：%s' % (_clean(k), _clean(v)))
     return out
 
 
@@ -73,7 +79,7 @@ def build_markdown(task, file, sessions, streams, diagnostics) -> str:
 
     add('# GB28181 抓包分析报告')
     add('')
-    add('- 文件：%s' % (file.filename if file else '—'))
+    add('- 文件：%s' % _clean(file.filename if file else '—'))
     add('- 文件大小：%s' % _bytes(file.file_size if file else 0))
     add('- 报文数：%s（抓包时长 %s）'
         % (summary.get('packet_count', 0), _sec(file.duration if file else None)))
@@ -212,15 +218,15 @@ def build_markdown(task, file, sessions, streams, diagnostics) -> str:
     if diagnostics:
         order = {'critical': 0, 'warning': 1, 'info': 2, 'unknown': 3}
         for d in sorted(diagnostics, key=lambda x: order.get(x.severity, 9)):
-            add('### [%s] %s %s' % (SEV_LABEL.get(d.severity, d.severity),
-                                    d.rule_id, d.title))
+            add('### [%s] %s %s' % (_clean(SEV_LABEL.get(d.severity, d.severity)),
+                                    _clean(d.rule_id), _clean(d.title)))
             add('')
-            add(d.description or '')
+            add(_clean(d.description or ''))
             add('')
-            add('- 证据等级：%s' % LEVEL_LABEL.get(d.evidence_level,
-                                                 d.evidence_level))
+            add('- 证据等级：%s' % _clean(LEVEL_LABEL.get(d.evidence_level,
+                                                       d.evidence_level)))
             if d.device_id:
-                add('- 设备：%s' % d.device_id)
+                add('- 设备：%s' % _clean(d.device_id))
             if d.timestamp is not None:
                 add('- 时间：%s' % _sec(d.timestamp))
             ev = _evidence_lines(d.evidence)
@@ -233,12 +239,12 @@ def build_markdown(task, file, sessions, streams, diagnostics) -> str:
                 add('')
                 add('**可能原因**')
                 add('')
-                lines.extend('- %s' % c for c in d.possible_causes)
+                lines.extend('- %s' % _clean(c) for c in d.possible_causes)
             if d.recommendations:
                 add('')
                 add('**建议**')
                 add('')
-                lines.extend('- %s' % c for c in d.recommendations)
+                lines.extend('- %s' % _clean(c) for c in d.recommendations)
             add('')
     else:
         add('规则引擎未在该任务中检测到异常。')

@@ -11,6 +11,8 @@
 """
 from __future__ import annotations
 
+from enum import Enum
+
 CONFIRMED = 'confirmed'
 SUSPECTED = 'suspected'
 INSUFFICIENT = 'insufficient'
@@ -40,6 +42,9 @@ def _field(obj, key: str, default=None):
 def _text(value) -> str:
     if value is None:
         return ''
+    # Enum 的 str() 可能是 'DiagnosticSeverity.CRITICAL'；取 .value 再比较。
+    if isinstance(value, Enum):
+        value = value.value
     return value.strip() if isinstance(value, str) else str(value)
 
 
@@ -179,8 +184,12 @@ def _rebuild_failed(stream) -> bool:
 def build_root_cause(diagnostics, sessions, streams, stats, limits) -> dict:
     """给出单一最可能的失败环节；结果与输入顺序无关，不修改传入数据。"""
     diags = _sorted(diagnostics)
-    session_list = [s for s in (sessions or []) if s is not None]
-    stream_list = [s for s in (streams or []) if s is not None]
+    # 按稳定键排序，保证链条与输入顺序无关（codec 取 bad_streams[0]、步骤 2/3
+    # 取首个 session 都依赖调用方顺序，必须先归一化）。
+    session_list = sorted((s for s in (sessions or []) if s is not None),
+                          key=lambda s: _text(_field(s, 'id')))
+    stream_list = sorted((s for s in (streams or []) if s is not None),
+                         key=lambda s: _text(_field(s, 'id')))
     limit_list = [x for x in (limits or []) if x is not None]
     stats_dict = stats if isinstance(stats, dict) else {}
     zero_packets = stats_dict.get('count') == 0
@@ -289,19 +298,23 @@ def build_root_cause(diagnostics, sessions, streams, stats, limits) -> dict:
                 [_rule(d) for d in codec_diags],
                 '检查重建错误与抓包起点，确认编码格式和参数集是否完整')
 
-    # 6. 没有可判定的问题：只有正向端到端证据才能说"确认无问题"。
+    # 6. 没有可判定的问题：只有"完全没有任何诊断"且正向端到端证据齐备时，
+    #    才能说"确认无问题"。只要诊断存在（即使是 info/insufficient），
+    #    verdict 至少是 observation，根因就不能同时是 none/confirmed。
     signal_and_media = any(
         _text(_field(s, 'signal_status')) == 'success'
         and _text(_field(s, 'media_status')) == 'received'
         for s in session_list)
     playable = any(_rebuild_ok(s) is True for s in stream_list)
-    if not any(_is_problem(d) for d in diags):
-        if signal_and_media and playable:
+    problems = [d for d in diags if _is_problem(d)]
+    if not problems:
+        if not diags and signal_and_media and playable:
             return _result(
                 'none', CONFIRMED,
                 ['INVITE 收到成功响应', '抓包点捕获到 RTP 媒体',
                  '视频重建成功'], [],
                 '保留本次抓包作为基线，无需额外处置')
+        # 有诊断但未构成可判定问题：只能给证据不足的观察结论。
         return _result('none', INSUFFICIENT, [], [],
                        '补充覆盖信令与媒体路径的抓包后再复核')
 

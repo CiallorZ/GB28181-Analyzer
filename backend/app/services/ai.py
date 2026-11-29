@@ -98,6 +98,18 @@ def _enum_val(v) -> str:
     return getattr(v, 'value', str(v))
 
 
+def _safe_prompt(value, limit: int) -> str:
+    """本地结论注入内容的净化器。
+
+     verdict/stage/action 字段源自诊断标题、规则建议等自由文本，若含换行或
+     '## ' 会被模型当成提示词结构（伪造标题、指令注入）。这里把所有空白与
+     换行折叠为单个空格，并限制长度，确保注入块不改变提示词结构。
+     """
+    text = value if isinstance(value, str) else str(value if value is not None else '')
+    text = ' '.join(text.split())
+    return text[:limit] if limit > 0 else text
+
+
 def build_context(db, task_id: int) -> str:
     task = db.get(AnalysisTask, task_id)
     if not task:
@@ -112,9 +124,9 @@ def build_context(db, task_id: int) -> str:
     verdict = s.get('verdict') or {}
     if isinstance(verdict, dict) and verdict:
         lines.append('## 本地结论（机器生成，需引用并核验）')
-        lines.append('- 总判定：%s' % verdict.get('status', '未知'))
-        lines.append('- 一句话结论：%s' % verdict.get('headline', '无'))
-        lines.append('- 置信度：%s' % verdict.get('confidence', '未知'))
+        lines.append('- 总判定：%s' % _safe_prompt(verdict.get('status', '未知'), 40))
+        lines.append('- 一句话结论：%s' % _safe_prompt(verdict.get('headline', '无'), 200))
+        lines.append('- 置信度：%s' % _safe_prompt(verdict.get('confidence', '未知'), 40))
         stages = verdict.get('stages') or []
         if isinstance(stages, list) and stages:
             lines.append('- 分阶段结论（引用时按阶段标注）：')
@@ -122,14 +134,17 @@ def build_context(db, task_id: int) -> str:
                 if not isinstance(stage, dict):
                     continue
                 rule_ids = stage.get('rule_ids') or []
+                clean_ids = [_safe_prompt(r, 40) for r in rule_ids[:3]]
                 lines.append('  - [%s] %s：%s（规则：%s）' % (
-                    stage.get('status', '未知'), stage.get('label', '未知阶段'),
-                    stage.get('summary', '无'), ','.join(str(r) for r in rule_ids[:3]) or '无'))
+                    _safe_prompt(stage.get('status', '未知'), 40),
+                    _safe_prompt(stage.get('label', '未知阶段'), 120),
+                    _safe_prompt(stage.get('summary', '无'), 120),
+                    ','.join(clean_ids) or '无'))
         actions = verdict.get('actions') or []
         if isinstance(actions, list) and actions:
             lines.append('- 建议动作（优先核对，不超过 3 条）：')
             for action in actions[:3]:
-                lines.append('  - %s' % action)
+                lines.append('  - %s' % _safe_prompt(action, 160))
         lines.append('- 以上为本地规则结论，AI 应引用并对照数据核验，不能无证据推翻或重写。')
         lines.append('')
 

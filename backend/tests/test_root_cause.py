@@ -250,6 +250,107 @@ def test_result_is_deterministic_and_never_invents_addresses():
     assert len(plain['chain']) <= 4
 
 
+def test_sessions_and_streams_order_does_not_change_result():
+    """步骤 2/3 与 codec 阶段取首个 session/stream，输入顺序不应影响结果。"""
+    sessions = [
+        sess(id=2, signal_status='success', media_status='received',
+             negotiated_ip='192.168.1.22', negotiated_port=8809),
+        sess(id=1, signal_status='incomplete', media_status='no_media',
+             negotiated_ip='192.168.1.20', negotiated_port=8808),
+    ]
+    streams = [
+        stream(id=22, stream_id=22, ssrc='0x22222222', packet_count=200,
+               rebuilt_ok=True, rebuild_error=None),
+        stream(id=11, stream_id=11, ssrc='0x11111111', packet_count=100,
+               rebuilt_ok=False, rebuild_error='bad NAL'),
+    ]
+    diags = [diag('SIP-001', severity='critical', level='suspected', session_id=1)]
+    a = build(diags, sessions, streams)
+    b = build(diags, list(reversed(sessions)), list(reversed(streams)))
+    assert a == b
+    # 按 id 排序后先处理 id=1 的失败会话，走媒体路径（疑似）。
+    assert a['failure_stage'] == 'media_path'
+    assert '192.168.1.20:8808' in ' '.join(a['chain'])
+
+
+def test_codec_stage_uses_lowest_stream_id():
+    bad1 = stream(id=11, ssrc='0x11111111', rebuilt_ok=False, rebuild_error='bad one',
+                  codec='H.264')
+    bad2 = stream(id=22, ssrc='0x22222222', rebuilt_ok=False, rebuild_error='bad two',
+                  codec='H.265')
+    a = build([], [sess()], [bad2, bad1])
+    b = build([], [sess()], [bad1, bad2])
+    assert a == b
+    assert 'bad one' in ' '.join(a['chain'])
+    assert 'bad two' not in ' '.join(a['chain'])
+
+
+def test_diagnostics_present_never_confirmed_none():
+    """verdict 为 observation 时，root_cause 不得同时宣称 confirmed 无问题。"""
+    info = diag('SIP-005', severity='info', level='insufficient',
+                title='未找到请求', session_id=1)
+    r = build([info], [sess(media_status='received')], [stream(rebuilt_ok=True)])
+    assert_shape(r)
+    assert r['confidence'] != 'confirmed'
+    assert r['failure_stage'] != 'signaling'
+
+
+def test_healthy_with_no_diagnostics_still_confirmed():
+    r = build([], [sess(media_status='received')], [stream(rebuilt_ok=True)])
+    assert r['failure_stage'] == 'none'
+    assert r['confidence'] == 'confirmed'
+
+
+def test_enum_typed_diagnostics_are_problems():
+    from enum import Enum
+
+    class Severity(str, Enum):
+        CRITICAL = 'critical'
+
+    class Evidence(str, Enum):
+        CONFIRMED = 'confirmed'
+
+    class Row:
+        rule_id = 'VENDOR-009'
+        severity = Severity.CRITICAL
+        evidence_level = Evidence.CONFIRMED
+        title = '厂商自定义错误'
+        session_id = None
+        stream_id = None
+        evidence = {}
+
+    r = build([Row()], [sess()], [stream()])
+    assert_shape(r)
+    assert r['failure_stage'] != 'none'
+    assert r['confidence'] != 'confirmed'
+
+
+def test_summary_null_severity_uses_unknown_key():
+    from app.services.analyzer import _build_summary
+
+    class Row:
+        pass
+
+    row = Row()
+    for name, value in dict(signal_status='success', media_status='received',
+                            final_code=200, first_media_latency=None,
+                            first_keyframe_latency=None, device_id='dev',
+                            channel_id=None, negotiated_ip='10.0.0.1',
+                            negotiated_port=9000, link_mode=None, end_reason=None,
+                            start_time=None, end_time=None,
+                            negotiated_transport='UDP', subject_ssrc=None,
+                            sdp_ssrc=None, subject_packet=None,
+                            sdp_ssrc_packet=None, call_ids=[]).items():
+        setattr(row, name, value)
+
+    null_sev = Diagnostic(rule_id='X-001', severity=None,
+                          evidence_level='insufficient', title='未知级别')
+    summary = _build_summary(None, [(row, 1)], [], [null_sev], STATS, [])
+    assert 'diagnostics' in summary
+    assert 'unknown' in summary['diagnostics']
+    assert None not in summary['diagnostics']
+
+
 def test_summary_attaches_root_cause_additively():
     from app.services.analyzer import _build_summary
 
