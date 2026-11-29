@@ -565,7 +565,7 @@ onUnmounted(() => {
 .pkt-link {
   font-family: var(--font-mono); font-size: 11.5px; padding: 1px 4px;
   color: var(--text-2); cursor: pointer;
-  border-bottom: 1px solid var(--line-3);
+  border-bottom: 1px solid var(--line-2);
 }
 .pkt-link:hover { color: var(--text); border-bottom-color: currentColor; }
 

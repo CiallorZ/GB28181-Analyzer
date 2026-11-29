@@ -54,6 +54,39 @@ def test_markdown_report(client, db, make_task):
     assert '00005678' in body
 
 
+def test_markdown_report_shows_one_glance_conclusion(client, db, make_task):
+    task = make_task()
+    _seed(db, task)
+    summary = dict(task.summary)
+    summary['verdict'] = {
+        'status': 'attention', 'confidence': 'suspected',
+        'headline': '疑似媒体地址不一致，需复核',
+        'lead_rule_ids': ['SDP-002'],
+        'actions': ['核对抓包点是否覆盖媒体端口'],
+        'stages': [{'label': '媒体链路', 'status': 'attention',
+                    'summary': '抓包点未捕获匹配 RTP'}],
+    }
+    summary['root_cause'] = {
+        'label': 'SDP 与实际媒体不一致', 'confidence': 'suspected',
+        'chain': ['INVITE 收到 200 OK', '抓包点未见匹配 RTP'],
+        'next_check': '核对抓包点端口',
+    }
+    task.summary = summary  # 重新赋值，SQLAlchemy 才会追踪 JSON 列变更
+    db.commit()
+
+    body = client.get('/api/v1/tasks/%d/report' % task.id).text
+    assert '## 一、一眼结论' in body
+    assert '疑似媒体地址不一致，需复核' in body
+    assert '最可能的失败环节：**SDP 与实际媒体不一致**' in body
+    assert '1. INVITE 收到 200 OK' in body
+    assert '下一步：**核对抓包点端口**' in body
+    assert '| 媒体链路 | 关注 | 抓包点未捕获匹配 RTP |' in body
+    assert '1. 核对抓包点是否覆盖媒体端口' in body
+    # 数字表仍然保留，章节编号顺延
+    assert '## 二、结论摘要' in body
+    assert '## 三、信令会话' in body
+
+
 def test_markdown_report_lists_rtcp_peer_metrics_and_clock_offset(client, db, make_task):
     task = make_task()
     _seed(db, task)

@@ -116,7 +116,7 @@
 
 第二轮验证：后端 **355 passed，8 skipped**；前端 **73 passed**；Ruff、ESLint、构建、体积预算（99.4 KB / 110 KB）、npm/pip 依赖审计均通过。相对首轮基线新增 12 项后端测试（含三个新测试文件）。
 
-## 6. 剩余工作优先级
+## 7. 剩余工作优先级（第三轮更新后）
 
 ### P2：前端专业体验与测试
 
@@ -132,7 +132,7 @@
 - 为后端依赖增加可复现的锁定/约束发布方式，并逐步迁移 FastAPI `on_event` 到 lifespan；当前仍有 3 条上游弃用警告。
 - 保持既有首屏预算，同时给关键 lazy 路由和 ECharts 块增加明确的体积观察，避免“入口合格但首路由总成本失控”。
 
-## 6. 建议的迭代方式
+## 8. 建议的迭代方式
 
 保持 FastAPI + SQLite + Vue + Native Shell 的边界，按以下顺序推进：
 
@@ -142,3 +142,43 @@
 4. 再考虑 RTCP 时间轴、首帧口径、交互拓扑等专业功能。
 
 不建议把下一轮投入用于更换 UI 框架、重写 Rust 解析器或直接扩展团队数据库；这些都不是当前最主要的风险来源。
+
+## 9. 第三轮：结论驱动的产品化（v1.4.3 之后）
+
+在 v1.4.3 发布后又完成一轮「结论驱动」迭代并推送（`220262e`，CI 全绿）：
+
+- **分析引擎提效**：删除每次分析的 tshark `io,phs` 全文件二次扫描；RTP/TCP hex 解码快路径（合成基准 5.4×）；RTCP SR 候选索引消除 O(R×B)；SIP 消息回填与 MediaMetric 改为批量写入；PS/ES 双次扫描合并并用 `bytes.find` 定位起始码；每包协议只算一次。
+- **一眼结论**：`summary.verdict`（status/headline/confidence/actions）、5 阶段结论（verdict.stages）、根因链（`summary.root_cause`，按抓包范围→信令→协商→媒体→编码逐层定位，证据链只写实际观察到的事实）。
+- **AI 基于结论工作**：`build_context` 在最前面注入本地结论块，要求 AI 引用/复核而不是推翻。
+- **前端设计框架收敛**：修复 CSS token 级联导致 ≤900px header 失效；统一 err-box/badge/空状态/KPI/焦点样式；修复 `.badge.success`、`.badge.accent` 未定义。
+- **全新「智能洞察」页** `/insight`（懒加载）：verdict hero、根因链、分阶段时间线、证据快捷入口、AI CTA，大厂级克制动效与 reduced-motion 保护。浏览器实测无控制台错误、390px 无横向溢出。
+
+## 10. 第四轮：细节评估（本轮）
+
+本轮对前后端做细节复查。基线：后端 **383 passed / 8 skipped**、前端 **74 passed**，Ruff/ESLint/构建/预算均通过。
+
+### 已修复的细节
+
+1. **报告导出缺少一眼结论**（`backend/app/services/report.py`）：Markdown 报告此前只输出统计数字，而新版任务已有 verdict/root_cause/stages。现在报告开头新增「一、一眼结论」区块：主结论引用、最可能失败环节、证据链、阶段结论表、建议动作；章节编号顺延。保留数字表，确保报告与页面同源同口径。新增回归 `test_markdown_report_shows_one_glance_conclusion`。
+2. **未定义 CSS 变量**（`frontend/src/views/SessionDetailView.vue`）：`.pkt-link` 使用未定义的 `var(--line-3)` 且无 fallback，边框实际失效；改为已有的 `--line-2`。
+
+### 全量变量审计
+
+对 `frontend/src` 所有 CSS/Vue 文件的 `var(--x)` 与定义做交叉检查：112 个被引用的变量中，仅上述 1 个真正未定义。其余 `--delay`/`--tone`/`--session-width`/`--packet-list-height` 等为内联 style 动态注入或带 fallback 默认值，属合法用法。
+
+### 一致性核对
+
+- `summary` 的 verdict / stages / root_cause 均由 `_build_summary` 一次性生成，报告与洞察页读同一份数据，不会出现两份口径不同的结论。
+- JSON 报告通过 `build_payload` 输出完整 `task.summary`，已包含新结论字段；CSV 是诊断行数据，不含结论属预期。
+- 新洞察页的 `v-if/v-else` 链经逐行复核正确：有结论显示 hero，无结论显示空状态，根因链与时间线为独立区块。
+- 审查 agent 因 API 频率限制中断，未产出报告；本轮结论基于亲自复核、自动化全量验证与浏览器实测。
+
+### 当前评估结论
+
+架构与产品方向稳定：单机离线分析、规则结论驱动 UI、AI 基于结论二次研判，三层边界清晰。剩余风险不在架构，而在：
+
+- 真实大抓包的性能与内存仍依赖现场样本复测（历史记录见 `docs/FREEZE_V1_1.md`，本轮未重跑压力样本）；
+- SIP 超大数据量的键盘/虚拟化、会话详情分面板容错、组件/浏览器自动化测试仍是 P2；
+- 上游 FastAPI 弃用警告（on_event → lifespan）尚未迁移。
+
+下一轮建议优先：① 会话详情分面板容错；② SIP 时序虚拟化与键盘导航；③ 关键交互的浏览器自动化回归；④ 依赖与弃用警告治理。

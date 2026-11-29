@@ -80,7 +80,54 @@ def build_markdown(task, file, sessions, streams, diagnostics) -> str:
     add('- 任务：#%s，分析完成于 %s' % (task.id, _time(task.completed_at)))
     add('')
 
-    add('## 一、结论摘要')
+    # 一眼结论：新版任务带 verdict / root_cause / stages，放在统计表之前，
+    # 让报告读者先看到"问题是什么、最可能卡在哪、下一步查什么"，再看数字。
+    verdict = summary.get('verdict') or {}
+    root_cause = summary.get('root_cause') or {}
+    STATUS_LABEL = {'blocked': '存在阻断问题', 'attention': '需关注',
+                    'observation': '待观察', 'healthy': '已确认正常'}
+    if verdict.get('headline'):
+        add('## 一、一眼结论')
+        add('')
+        add('> **%s**（%s · %s）'
+            % (_cell(verdict.get('headline')),
+               STATUS_LABEL.get(verdict.get('status'), verdict.get('status') or '—'),
+               LEVEL_LABEL.get(verdict.get('confidence'), '—')))
+        add('')
+        if root_cause.get('label'):
+            add('最可能的失败环节：**%s**（%s）'
+                % (_cell(root_cause.get('label')),
+                   LEVEL_LABEL.get(root_cause.get('confidence'), '—')))
+            chain = root_cause.get('chain') or []
+            if chain:
+                add('')
+                for i, step in enumerate(chain, 1):
+                    add('%d. %s' % (i, _cell(step)))
+            if root_cause.get('next_check'):
+                add('')
+                add('下一步：**%s**' % _cell(root_cause.get('next_check')))
+            add('')
+        stages = verdict.get('stages') or []
+        if stages:
+            add('| 阶段 | 状态 | 结论 |')
+            add('|---|---|---|')
+            STAGE_STATUS = {'ok': '正常', 'blocked': '阻断', 'attention': '关注',
+                            'observation': '待观察'}
+            for st in stages:
+                add('| %s | %s | %s |' % (
+                    _cell(st.get('label')),
+                    STAGE_STATUS.get(st.get('status'), '—'),
+                    _cell(st.get('summary'))))
+            add('')
+        actions = verdict.get('actions') or []
+        if actions:
+            add('建议动作：')
+            add('')
+            for i, action in enumerate(actions, 1):
+                add('%d. %s' % (i, _cell(action)))
+            add('')
+
+    add('## 二、结论摘要')
     add('')
     add('| 指标 | 数值 |')
     add('|---|---|')
@@ -99,7 +146,7 @@ def build_markdown(task, file, sessions, streams, diagnostics) -> str:
     add('| RTP 平均抖动 | %s ms |' % _num(summary.get('avg_jitter_ms'), 2))
     add('')
 
-    add('## 二、信令会话')
+    add('## 三、信令会话')
     add('')
     if sessions:
         add('| # | 设备 | 通道 | 开始 | 时长 | 信令 | 媒体 | 诊断 |')
@@ -114,7 +161,7 @@ def build_markdown(task, file, sessions, streams, diagnostics) -> str:
         add('未解析到 SIP 会话（抓包中可能不含信令）。')
     add('')
 
-    add('## 三、媒体流')
+    add('## 四、媒体流')
     add('')
     if streams:
         add('| SSRC | 传输 | 包数 | 码率 | 抖动 | 丢包段 | 对端丢包 | RTT | 编码 | 分辨率 |')
@@ -160,7 +207,7 @@ def build_markdown(task, file, sessions, streams, diagnostics) -> str:
         add('未识别到 RTP 媒体流。')
     add('')
 
-    add('## 四、诊断明细')
+    add('## 五、诊断明细')
     add('')
     if diagnostics:
         order = {'critical': 0, 'warning': 1, 'info': 2, 'unknown': 3}
@@ -197,7 +244,7 @@ def build_markdown(task, file, sessions, streams, diagnostics) -> str:
         add('规则引擎未在该任务中检测到异常。')
         add('')
 
-    add('## 五、分析范围')
+    add('## 六、分析范围')
     add('')
     add('本报告只反映抓包点观察到的流量，不代表端到端网络状况，'
         '也不代表客户端实际播放结果。')
