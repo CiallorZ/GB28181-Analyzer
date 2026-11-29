@@ -356,19 +356,15 @@ def test_worker_failure_does_not_overwrite_cancelled(client, db, make_task,
 
 
 def test_thread_start_failure_marks_task_failed(client, db, make_task, monkeypatch):
-    from types import SimpleNamespace
     from app.api import tasks as tasks_api
 
     task = make_task(path=__file__)
 
-    class BrokenThread:
-        def __init__(self, *args, **kwargs):
-            pass
+    def broken_submit(*_args, **_kwargs):
+        raise RuntimeError('no worker threads available')
 
-        def start(self):
-            raise RuntimeError('no worker threads available')
-
-    monkeypatch.setattr(tasks_api, 'threading', SimpleNamespace(Thread=BrokenThread))
+    # 新架构由运行器负责派发；提交失败等价于旧的"线程启动失败"。
+    monkeypatch.setattr(tasks_api.runner, 'submit', broken_submit)
     with pytest.raises(RuntimeError, match='no worker threads available'):
         client.post('/api/v1/tasks/%d/analyze' % task.id)
 

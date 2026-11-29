@@ -9,7 +9,6 @@ import json
 import logging
 import os
 import re
-import threading
 import uuid
 
 from fastapi import (APIRouter, BackgroundTasks, Depends, File, HTTPException,
@@ -28,6 +27,7 @@ from ..models.entities import (
 from ..parsers import capture
 from ..services import analyzer, report
 from ..services.diagnosis import severity_order_clause
+from ..services.task_runner import runner
 from ..schemas import task as S
 
 router = APIRouter(prefix='/tasks', tags=['tasks'])
@@ -312,7 +312,8 @@ def start_analyze(task_id: int, bg: BackgroundTasks,
             raise HTTPException(429, '同时分析的任务过多（上限 %d）'
                                 % settings.MAX_CONCURRENT_TASKS)
         # 占位必须与"检查"在同一把锁内完成，否则两个并发请求都能通过检查
-        _running[task_id] = analysis_control.Control()
+        control = analysis_control.Control()
+        _running[task_id] = control
 
         try:
             task.status = TaskStatus.PENDING
@@ -325,7 +326,9 @@ def start_analyze(task_id: int, bg: BackgroundTasks,
             raise
 
         try:
-            threading.Thread(target=_worker, args=(task_id,), daemon=True).start()
+            # 交给运行器：池有空位立刻开始，否则真实排队等待。
+            # 这样「排队中」是真实状态，槽位也由池统一回收。
+            accepted = runner.submit(task_id, _worker, control)
         except BaseException as exc:
             _running.pop(task_id, None)
             try:
@@ -336,6 +339,10 @@ def start_analyze(task_id: int, bg: BackgroundTasks,
             except Exception:
                 db.rollback()
             raise
+        if not accepted:
+            # 队列已满：拒绝而不是无限堆积。
+            _running.pop(task_id, None)
+            raise HTTPException(429, '排队中的分析任务过多，请稍后重试')
 
     db.refresh(task)
     return _task_brief(db, task)
@@ -347,7 +354,7 @@ def _worker(task_id: int):
     token = None
     try:
         db = SessionLocal()
-        token = analysis_control.current.set(_running[task_id])
+        token = analysis_control.current.set(_running.get(task_id) or analysis_control.Control())
         analyzer.run_analysis(db, task_id)
     except analysis_control.Cancelled:
         pass          # 取消是正常终态，run_analysis 已处理
@@ -411,6 +418,8 @@ def cancel_task(task_id: int, db: Session = Depends(get_db)):
         control = _running.get(task_id)
         if control:
             control.cancel()
+        # 还没轮到执行的任务要真的从队列里撤掉，否则它稍后仍会启动。
+        runner.cancel(task_id)
     db.refresh(task)
     return _task_brief(db, task)
 
