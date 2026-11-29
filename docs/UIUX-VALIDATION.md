@@ -127,6 +127,41 @@ node scripts/capture-uiux.mjs --skip-build --python backend/.venv/Scripts/python
 - 前端：`npm run lint`、`npm test` **180 passed**（19 个测试文件）、`npm run build`、`npm run budget` 通过。首屏同步 JS **107.8 KB**，预算 110 KB；同环境重建 `origin/main` 为 **105.4 KB**，增量 **+2.4 KB（+2.3%）**。
 - 新增/调整测试：语义令牌与全局 CSS 入口（`semanticTokens.test.js`）、快捷键与模态栈（`shortcuts.test.js`）、确认框 role 与 Esc 分层；同步更新视觉系统间距与命中区断言。
 
+## v1.6 协议深度与排障可视化
+
+### TCP（RFC4571）帧级时间对齐
+
+- `capture.dump_tcp_segments()` 为每个 TCP 方向额外保存 `seg_ts` / `seg_last_ts`；重传/重叠段保留首段内容与最早到达时间。
+- `rtp_analyzer.reassemble_tcp_with_spans()` 返回重组缓冲区及每段字节范围/时间，`parse_rfc4571_streams(..., spans=...)` 把完整 RTP 帧的起始字节映射到首个 TCP 分段，写入 `RtpPacket.first_pkt_ts` / `last_pkt_ts`。抓包质量曲线不再按 t0..t1 等比插值，优先使用真实分段捕获时间。
+- 新增帧索引：RTP 侧按 RTP 时间戳/marker 聚帧（`build_frame_index`），PS 侧按访问单元（`ps_parser._build_frame_index`）；每帧包含 `frame`、`capture_ts`、`first_pkt_ts`、`rtp_seq`、`rtp_ts`、`video_ts`、`packets`、`bytes`、`keyframe`、`payload_type` 等可扩展字段。索引上限 6000 帧，超限明确标记 `truncated`。
+- 索引写入 `MediaStream.extra.frame_index`；`/media-quality` 返回完整索引，任务/会话媒体列表接口会剥离该大字段，避免工作台被拖慢。
+- 前端 `MediaView`：点击码率/抖动曲线按 `capture_ts` 找最近帧并 seek 视频；视频 `timeupdate` 反查最近帧并在曲线上画联动标线；无索引/无 `video_ts` 时只高亮曲线并给出明确提示。`VideoPlayer` 新增 `seek` 请求与 `timeupdate` 事件，未就绪时保留待 seek 位置到 `loadeddata`。
+
+### NAT / SDP 端口偏差拓扑
+
+- 新增只读 `GET /api/v1/tasks/{task_id}/nat-topology`，只使用已解析的 SDP 与 RTP 五元组，输出会话级 `declared` / `actual` / `nat` / `mismatches` / `confidence` / `source`、节点与连线。私网声明 + 公网实际时推断 NAT 出口；无 SDP 或无 RTP 时明确列出 `sdp_missing` / `media_missing`，不伪造流向。
+- 新增 `NatTopology.vue`：实线为实际 RTP，虚线为 SDP 声明，mismatch 使用告警红；节点/连线可点击或用 Enter/空格查看说明；SVG 带 `aria-label`，并提供可展开纯文本摘要；无会话时显示空态。`InsightView` 新增“地址拓扑”分区，`SessionDetailView` 新增会话级拓扑卡片。
+- 拓扑双主题颜色全部走语义令牌（`--color-data-primary` / `--color-status-error` / `--warning`）。
+
+### 跨抓包 NAT 启发式关联
+
+- 新增 `GET /api/v1/comparisons/candidates?task_a_id&task_b_id`：按时间窗（±3 秒）、SSRC / SDP `y=`、Payload Type、设备/通道、会话类型打分，输出两侧会话标识、命中依据、置信度与时间偏差；同一 A 侧最多 5 条候选，无候选时给出“无重叠时间窗”等原因。候选 `auto_bound=false`，不会自动写入快照。
+- `comparison.snapshot()` 支持 `confirmed_pairs`：只有工程师显式确认的会话对才以 `method='confirmed'` 进入对比，媒体流仍按原有 SSRC/推断规则对齐，不能凭空绑定。`ComparisonCreate` 新增可选 `confirmed_pairs`（≤50），不改变既有请求结构。
+- `CompareView` 选择两侧任务后展示候选列表，默认未勾选；勾选后创建快照才发送 `confirmed_pairs`。`CompareCandidates.vue` 展示命中依据、置信度、时间偏差，并说明未确认不会绑定。
+
+### 测试与体积
+
+- 后端：**509 passed, 8 skipped**（新增 TCP 帧时间 4、PS 帧索引 3、拓扑 6、候选/确认 7，含 API 覆盖）。
+- 前端：lint 通过，**191 passed**（新增 `frameIndex`、`natTopology`、`compareCandidates` 三组），build 与 budget 通过。首屏同步 JS **108.1 KB**（预算 110 KB；v1.5 为 107.8 KB，origin/main 基线 105.4 KB）。
+- 截图（v1.6 视觉证据，1440×900）：[洞察-拓扑浅色](screenshots/uiux/v16/insight-light.png) / [深色](screenshots/uiux/v16/insight-dark.png)、[双包候选浅色](screenshots/uiux/v16/compare-light.png) / [深色](screenshots/uiux/v16/compare-dark.png)、[媒体联动提示浅色](screenshots/uiux/v16/media-light.png) / [深色](screenshots/uiux/v16/media-dark.png)。键盘行为脚本额外断言：候选默认未确认、勾选后高亮、确认后成功创建 `/compare/:id` 快照。
+
+### 手工验证方式
+
+1. 导入带 TCP RFC4571 媒体的抓包，打开 **媒体分析**；在码率曲线点击任一时间点，右侧视频应跳到对应帧时间，曲线出现“联动”标线；播放视频时标线跟随当前帧。没有重建视频的流仍高亮曲线并提示原因。
+2. 打开 **智能洞察 → 地址拓扑** 或 **会话详情 → 地址拓扑**；切换深浅主题，确认声明虚线/实际实线/告警红 mismatch 与文本摘要一致；无 RTP 的会话只显示声明虚线。
+3. 打开 **双包对比**，选择两个已完成任务；候选列表默认不勾选，逐一确认后创建快照，对比结果中出现 `method=confirmed` 的人工绑定；不勾选直接创建则不会绑定候选。
+4. 回归：工作台导入、SIP 时序（Enter 跳报文）、报文表、AI 面板、既有对比快照打开。
+
 ## 待补验收
 - AI 联网提交、流式报告与停止生成需要已配置的服务及明确的发送确认。本次只验证了本地界面和现有自动化测试。
 - 未操作真实网卡采集、批量删除本地业务数据，也未执行逐组件对比度审计。

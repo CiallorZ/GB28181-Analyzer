@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- v1.6 TCP 帧级时间对齐：TCP 分段记录捕获时间，RFC4571 帧映射到首个分段；新增 RTP/PS 帧索引（帧号、抓包时间、RTP 序号/时基、关键帧），媒体页曲线与视频双向定位，无索引时优雅降级。
+- v1.6 NAT / SDP 拓扑：新增只读 `/tasks/:id/nat-topology` 与 `NatTopology.vue`，以实线/虚线对照实际 RTP 与 SDP 声明，标出 IP/端口 mismatch 与 NAT 出口；接入智能洞察与会话详情，支持键盘、文本替代与双主题。
+- v1.6 跨抓包候选配对：新增只读 `/comparisons/candidates`，按 ±3 秒时间窗 + SSRC / SDP y= / Payload Type / 设备通道打分；候选默认不绑定，工程师在双包对比页确认后以 `confirmed_pairs` 写入快照。
 - v1.5 视觉降噪与前端底座：品牌红收敛到 Logo 与唯一主 CTA，常规数据/交互/焦点统一精密钢蓝，新增 `--color-*` 语义令牌并保留旧令牌别名；修正 `--space-7/8` 阶梯倒挂，深色 Bento 面板改用 7% 白线 + 两档灰阶。
 - 全局 CSS 入口 4 → 3，`desktop-workspace.css` 合并进 `theme.css`，`insight.css` 下沉到视图 scoped 样式，`verdict.css`/`workstation.css` 按使用方 scoped 加载；字体栈只由 `tokens.css` 导出。
 - 新增 `useShortcuts`（Esc 分层关闭、`[`/`]`、Ctrl+1~5、`/`、J/K、Enter 跳转、`?` 速查）；ConfirmDialog 统一为 `role="dialog"` 并置于 AI 抽屉之上；底部状态栏加入快捷键入口。

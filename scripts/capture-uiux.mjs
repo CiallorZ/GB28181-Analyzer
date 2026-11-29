@@ -21,7 +21,9 @@ import { fileURLToPath } from 'node:url'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const FRONTEND = join(ROOT, 'frontend')
-const OUT = join(ROOT, 'docs', 'screenshots', 'uiux', 'v15')
+const OUT_ARG = process.argv.indexOf('--out')
+const OUT = join(ROOT, OUT_ARG >= 0 && process.argv[OUT_ARG + 1]
+  ? process.argv[OUT_ARG + 1] : 'docs/screenshots/uiux/v15')
 const API_PORT = 8788
 const PREVIEW_PORT = 4173
 const CDP_PORT = 9333
@@ -192,7 +194,7 @@ async function press(cdp, key, options = {}) {
   await sleep(180)
 }
 
-async function verifyBehaviour(cdp, origin, taskId) {
+async function verifyBehaviour(cdp, origin, taskId, taskBId) {
   const checks = []
   const record = (name, pass, detail) => {
     checks.push({ name, pass, detail })
@@ -242,6 +244,38 @@ async function verifyBehaviour(cdp, origin, taskId) {
   await sleep(500)
   record('Ctrl+1 opens overview', await evaluate(cdp, "location.pathname === '/tasks/" + taskId + "'"), await evaluate(cdp, 'location.pathname'))
 
+  if (taskBId) {
+    await navigate(cdp, origin + '/compare')
+    await waitForSelector(cdp, '.page select')
+    await evaluate(cdp, `(async () => {
+      for (let i = 0; i < 60; i++) {
+        const selects = [...document.querySelectorAll('.page select')]
+        if (selects.length >= 2 && selects[0].options.length > 1) {
+          const set = (el, value) => {
+            el.value = String(value)
+            el.dispatchEvent(new Event('change', { bubbles: true }))
+          }
+          set(selects[0], ${taskId})
+          set(selects[1], ${taskBId})
+          return true
+        }
+        await new Promise(resolve => setTimeout(resolve, 200))
+      }
+      return false
+    })()`)
+    await waitForSelector(cdp, '.cand-row')
+    record('candidate pair starts unconfirmed', await evaluate(cdp,
+      "document.querySelector('.cand-row input').checked === false"))
+    await evaluate(cdp, "document.querySelector('.cand-row input').click()")
+    await sleep(200)
+    record('checking a candidate marks it chosen', await evaluate(cdp,
+      "Boolean(document.querySelector('.cand-row.chosen'))"))
+    await evaluate(cdp, "document.querySelector('.form-actions .btn.primary').click()")
+    await sleep(800)
+    record('confirmed pair creates comparison', await evaluate(cdp,
+      "location.pathname.startsWith('/compare/') && Number(location.pathname.split('/').pop()) > 0"), await evaluate(cdp, 'location.pathname'))
+  }
+
   return checks
 }
 
@@ -264,7 +298,9 @@ async function main() {
     child.on('error', reject)
     child.on('exit', (code) => code === 0 ? resolvePromise(out) : reject(new Error(`seed exited ${code}`)))
   })
-  const taskId = JSON.parse(seed.trim().split('\n').at(-1)).task_id
+  const seeded = JSON.parse(seed.trim().split('\n').at(-1))
+  const taskId = seeded.task_id
+  const taskBId = seeded.task_b_id
 
   const backendEnv = {
     ...process.env,
@@ -313,10 +349,28 @@ async function main() {
     { name: 'results', path: `/tasks/${taskId}`, task: true, wait: '.station' },
     { name: 'sip', path: `/sip?task=${taskId}`, task: true, wait: '.side .sess, .ladder-svg' },
     ...(extra ? [
-      { name: 'insight', path: `/insight?task=${taskId}`, task: true, wait: '.insight-page .ins-stage' },
+      { name: 'insight', path: `/insight?task=${taskId}`, task: true, wait: '.insight-page .ins-stage', scroll: '.nat-section' },
       { name: 'diagnostics', path: `/diagnostics?task=${taskId}`, task: true, wait: '.findings-layout .diag-card' },
       { name: 'media', path: `/media?task=${taskId}`, task: true, wait: '.page' },
-      { name: 'tasks', path: '/tasks', task: false, wait: '.task-list table' }
+      { name: 'tasks', path: '/tasks', task: false, wait: '.task-list table' },
+      ...(taskBId ? [{ name: 'compare', path: '/compare', task: false,
+        wait: '.cand-row, .cand-state.empty',
+        setup: (a, b) => `(async () => {
+          for (let i = 0; i < 60; i++) {
+            const selects = [...document.querySelectorAll('.page select')];
+            if (selects.length >= 2 && selects[0].options.length > 1) {
+              const set = (el, value) => {
+                el.value = String(value);
+                el.dispatchEvent(new Event('change', { bubbles: true }));
+              };
+              set(selects[0], ${a});
+              set(selects[1], ${b});
+              return true;
+            }
+            await new Promise(resolve => setTimeout(resolve, 200));
+          }
+          return false;
+        })()` }] : [])
     ] : [])
   ]
   const report = []
@@ -332,7 +386,15 @@ async function main() {
         true
       `)
       await navigate(cdp, origin + shot.path)
+      if (shot.setup) {
+        await evaluate(cdp, shot.setup(taskId, taskBId))
+        await sleep(250)
+      }
       await waitForSelector(cdp, shot.wait)
+      if (shot.scroll) {
+        await evaluate(cdp, `document.querySelector(${JSON.stringify(shot.scroll)})?.scrollIntoView({ block: 'start' })`)
+        await sleep(300)
+      }
       await sleep(1400)
       const metrics = await evaluate(cdp, `({
         scrollWidth: document.documentElement.scrollWidth,
@@ -369,7 +431,7 @@ async function main() {
   }
 
   console.log('Checking keyboard behaviour…')
-  const behaviour = await verifyBehaviour(cdp, origin, taskId)
+  const behaviour = await verifyBehaviour(cdp, origin, taskId, taskBId)
   await writeFile(join(OUT, 'capture-report.json'), JSON.stringify({ screenshots: report, behaviour }, null, 2))
   if (report.some((entry) => entry.overflow)) {
     throw new Error('horizontal overflow detected: ' + report.filter((e) => e.overflow).map((e) => `${e.view}-${e.theme}`).join(', '))

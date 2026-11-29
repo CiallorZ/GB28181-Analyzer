@@ -185,7 +185,7 @@
     {
       "name": "ConfirmDialog role/aria-modal",
       "pass": true,
-      "detail": "{\"role\":\"dialog\",\"modal\":\"true\",\"focused\":\"btn\",\"text\":\"删除任务\\n\\n确定删除任务「园区东门-点播黑屏复现.pcapng」？文件与分析结果\"}"
+      "detail": "{\"role\":\"dialog\",\"modal\":\"true\",\"focused\":\"btn\",\"text\":\"删除任务\\n\\n确定删除任务「平台侧-同一点播.pcapng」？文件与分析结果都会删\"}"
     },
     {
       "name": "ConfirmDialog initial focus on cancel",
@@ -222,6 +222,19 @@
       "name": "Ctrl+1 opens overview",
       "pass": true,
       "detail": "/tasks/1"
+    },
+    {
+      "name": "candidate pair starts unconfirmed",
+      "pass": true
+    },
+    {
+      "name": "checking a candidate marks it chosen",
+      "pass": true
+    },
+    {
+      "name": "confirmed pair creates comparison",
+      "pass": true,
+      "detail": "/compare/1"
     }
   ]
 }

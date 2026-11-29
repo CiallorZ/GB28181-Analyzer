@@ -302,6 +302,33 @@ def main() -> None:
         ]
         db.add_all(streams)
         db.flush()
+        # 合成帧索引：让媒体页的曲线 ↔ 视频联动有可验证的数据。
+        for stream in streams:
+            extra = dict(stream.extra or {})
+            if not stream.has_video:
+                continue
+            frames = []
+            for i in range(120):
+                frames.append({
+                    'frame': i,
+                    'capture_ts': round(stream.start_time + i * 0.32, 3),
+                    'first_pkt_ts': round(stream.start_time + i * 0.32, 3),
+                    'last_pkt_ts': round(stream.start_time + i * 0.32 + 0.02, 3),
+                    'rtp_seq': (stream.seq_start or 0) + i * 2,
+                    'rtp_ts': i * 2880,
+                    'video_ts': round(i * 0.04, 3),
+                    'packets': 2,
+                    'bytes': (stream.byte_count or 0) // 120,
+                    'marker': True,
+                    'keyframe': i % 30 == 0,
+                    'payload_type': stream.payload_type,
+                })
+            extra['frame_index'] = {
+                'source': 'rtp', 'clock_rate': 90000,
+                'stream_start': round(stream.start_time, 6),
+                'frames': frames, 'truncated': False, 'total_frames': len(frames),
+            }
+            stream.extra = extra
 
         metrics = []
         for stream in streams:
@@ -391,7 +418,68 @@ def main() -> None:
         ]
         db.add_all(diagnostics)
         db.commit()
-        print(json.dumps({'task_id': task.id, 'data_dir': str(data_dir)}))
+
+        # 第二个任务：Call-ID 被 SBC 改写、SSRC/PT 相同的“平台侧”抓包，
+        # 用于验证候选配对与人工确认流程。
+        task_b = AnalysisTask(
+            name='平台侧-同一点播.pcapng', status=TaskStatus.COMPLETED,
+            progress=100, stage='已完成', created_at=started,
+            started_at=started, completed_at=datetime(2026, 11, 29, 14, 2, 8),
+            configuration={},
+            summary={
+                'packet_count': 1800, 'session_count': 1,
+                'signal_success': 1, 'signal_success_rate': 100.0,
+                'sessions_with_media': 1, 'total_streams': 1,
+                'avg_first_media_latency': 0.21, 'avg_jitter_ms': 4.6,
+                'diagnostics': {'critical': 0, 'warning': 1, 'info': 0, 'unknown': 0},
+            })
+        db.add(task_b)
+        db.flush()
+        file_b = CaptureFile(
+            task_id=task_b.id, filename='平台侧-同一点播.pcapng',
+            stored_path=str(data_dir / 'uploads' / 'demo-b.pcapng'),
+            file_size=12_900_000, file_format='pcapng', packet_count=1800,
+            capture_start=started, capture_end=datetime(2026, 11, 29, 14, 3, 0),
+            duration=52.0, link_type='Ethernet', ip_count=4,
+            tcp_count=0, udp_count=1800, warnings=[])
+        db.add(file_b)
+        db.flush()
+        session_b = BusinessSession(
+            task_id=task_b.id, device_id='34020000001310000002',
+            channel_id='34020000001320000002', session_type='live',
+            initiator_ip='10.12.0.18', receiver_ip='192.168.20.45',
+            start_time=1.0, end_time=11.0,
+            signal_status=SignalStatus.SUCCESS, media_status=MediaStatus.RECEIVED,
+            end_reason=SessionEndReason.NORMAL, invite_latency=0.07,
+            sdp_negotiation_latency=0.12, first_media_latency=0.21,
+            total_duration=10.0, negotiated_ip='192.168.20.45',
+            negotiated_port=9002, negotiated_transport='UDP',
+            subject_ssrc='0A1B2C3D', sdp_ssrc='0A1B2C3D',
+            media_stream_count=1, diagnostic_count=1, warning_count=1,
+            call_ids=['sbc-rewritten-call-0002'])
+        db.add(session_b)
+        db.flush()
+        db.add(MediaStream(
+            task_id=task_b.id, session_id=session_b.id, ssrc=0x0A1B2C3D,
+            payload_type=96, transport='UDP', source_ip='10.12.0.18',
+            source_port=32000, destination_ip='192.168.20.45',
+            destination_port=9002, start_time=1.0, end_time=11.0,
+            packet_count=900, byte_count=1_100_000, payload_bytes=1_000_000,
+            duration=10.0, avg_bitrate=880.0, jitter_avg=4.6,
+            clock_rate=90000, codec='H.264', width=1920, height=1080,
+            fps=25.0, frame_count=250, keyframe_count=2, has_video=True,
+            extra={}))
+        db.add(SipMessage(
+            task_id=task_b.id, session_id=session_b.id, packet_id=1,
+            timestamp=1.0, is_request=True, method='INVITE',
+            call_id=session_b.call_ids[0], source_ip='10.12.0.18',
+            destination_ip='192.168.20.45',
+            sdp={'connection_address': '192.168.20.45',
+                 'media': [{'type': 'video', 'port': 9002,
+                            'protocol': 'RTP/AVP'}]}))
+        db.commit()
+        print(json.dumps({'task_id': task.id, 'task_b_id': task_b.id,
+                          'data_dir': str(data_dir)}))
     finally:
         db.close()
 
