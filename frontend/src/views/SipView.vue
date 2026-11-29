@@ -347,7 +347,7 @@ onMounted(loadSessions)
             <span class="sec-sub">{{ filtered.length }} 条</span>
           </div>
           <div class="sec-body flush" style="max-height:340px;overflow:auto">
-            <table class="tbl">
+            <table class="tbl compact">
               <thead>
                 <tr>
                   <th>时间</th><th>方法/响应</th><th>源 → 目的</th>

@@ -16,6 +16,10 @@ import {
 import { useTaskStore } from '../stores/task'
 import SipLadder from '../components/SipLadder.vue'
 import PageNav from '../components/PageNav.vue'
+import {
+  clearReturnContext, saveReturnContext,
+  sessionReportUrl, takeRestoreScroll
+} from '../router/taskNavigation'
 
 const store = useTaskStore()
 const route = useRoute()
@@ -65,6 +69,8 @@ const priorityFinding = computed(() => {
     (severity[a.severity] ?? 3) - (severity[b.severity] ?? 3))[0]
 })
 function changeSession(event) {
+  // 切换会话即丢弃旧帧号与旧返回上下文：检查器只跟当前会话走。
+  clearReturnContext()
   router.push({ name: 'session-detail', params: { id: event.target.value },
     query: { task: session.value.task_id } })
 }
@@ -259,6 +265,11 @@ function selectMsg(m) {
 
 function gotoPacket(packetId) {
   if (!packetId) return
+  // 去报文页前记下返回上下文：回来时恢复本会话、该帧号与滚动位置。
+  saveReturnContext({
+    kind: 'session', taskId: session.value?.task_id, sessionId: sid,
+    frame: packetId, scrollY: window.scrollY
+  })
   router.push({ name: 'packets', query: { task: session.value?.task_id, number: packetId } })
 }
 
@@ -284,6 +295,13 @@ onMounted(async () => {
   window.addEventListener('alma-theme-changed', renderCharts)
   unbindResize = bindChartResize(charts)
   await load()
+  // 从报文页返回：恢复离开时的滚动位置（只恢复一次，刷新不复位）。
+  // 深链刷新（?frame=）不经过这里，帧号由路由 query 直接恢复。
+  const restoreY = takeRestoreScroll()
+  if (restoreY != null) {
+    await nextTick()
+    window.scrollTo(0, restoreY)
+  }
 })
 onUnmounted(() => {
   active = false
@@ -299,6 +317,21 @@ onUnmounted(() => {
       :title="`会话 #${sid}`"
       :sub="session ? `${session.device_id || '未知设备'} · ${session.session_type === 'live' ? '实时点播' : '回放'} · ${session.start_time?.toFixed(2)}s 开始` : ''"
       :crumbs="[{label:'工作台', to:'/'}, {label:session ? '任务 #'+session.task_id : '历史任务', to:session ? '/tasks/'+session.task_id : '/tasks'}, {label:`会话 #${sid}`}]" />
+
+    <!-- 会话身份与选中帧持续可见（走查第 3 项）：滚动时仍贴在顶栏下，
+         帧号与右侧检查器同一来源（?frame=），从报文页返回后也一致。 -->
+    <div v-if="session" class="context-bar" role="status" aria-label="当前会话与选中帧">
+      <span>会话 <b class="mono">#{{ sid }}</b></span>
+      <span class="ctx-sep" aria-hidden="true">·</span>
+      <span class="truncate">{{ session.device_id || '未知设备' }}</span>
+      <span class="ctx-sep" aria-hidden="true">·</span>
+      <span>任务 <b class="mono">#{{ session.task_id }}</b></span>
+      <span class="spacer"></span>
+      <span v-if="selectedMsg">当前帧 <b class="mono">#{{ selectedMsg.packet_id }}</b> · 检查器已同步</span>
+      <span v-else-if="selectedFrame">当前帧 <b class="mono">#{{ selectedFrame }}</b> · 未在已载入时序中找到</span>
+      <span v-else>未选帧 · 点时序图任意一条消息</span>
+      <button v-if="selectedMsg" class="btn-mini" type="button" @click="gotoPacket(selectedMsg.packet_id)">在报文中查看</button>
+    </div>
 
     <div v-if="err" class="error-state mb-14" role="alert">
       <div class="state-illustration" aria-hidden="true"><AppIcon name="warning" /></div>
@@ -336,9 +369,20 @@ onUnmounted(() => {
         </div>
         <aside class="investigation-ai">
           <button class="investigation-ai-button" @click="store.openAiPanel('sip')">
-            <img src="/brand/deepseek.svg" alt="" /> DeepSeek 专家会诊
+            <img src="/brand/deepseek.svg" alt="" /> DeepSeek 专家会诊（任务级）
           </button>
-          <p>按任务复核信令和媒体。发送前可预览并确认摘要。</p>
+          <p>任务级会诊：覆盖任务 #{{ session.task_id }} 的全部会话，不只是本场会话。发送前可预览并确认摘要。</p>
+          <!-- 会话摘要导出（走查第 5 项）：只导出本场会话，范围与任务级
+               报告不同；不含原始报文头。后端契约见 taskNavigation.js 的
+               sessionReportUrl（GET /sessions/{id}/report?format=md|json）。 -->
+          <div class="investigation-export">
+            <strong>导出本会话摘要</strong>
+            <p>仅含会话 #{{ sid }}：结论、证据级别、原始帧号与抓包观察范围。</p>
+            <div class="export-acts">
+              <a class="btn-mini" :href="sessionReportUrl(sid, 'md')" download>导出 .md</a>
+              <a class="btn-mini" :href="sessionReportUrl(sid, 'json')" download>导出 .json</a>
+            </div>
+          </div>
         </aside>
       </section>
       <div class="investigation-grid">
@@ -829,6 +873,22 @@ onUnmounted(() => {
 .session-picker select { max-width: 100%; color: inherit; background: var(--surface); border: 1px solid var(--line); padding: 6px; }
 .investigation-evidence { font-weight: 650; }
 .investigation-ai { border-inline-start: 1px solid var(--line); padding-inline-start: 18px; font-size: 13px; }
+/* 会话身份与选中帧持续可见（走查第 3 项）：贴在顶栏下随页滚动。 */
+.context-bar {
+  position: sticky; top: var(--app-header-height); z-index: 40;
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  min-height: 38px; padding: 6px 12px; margin-bottom: 14px;
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  border: 1px solid var(--line); border-radius: var(--radius);
+  box-shadow: var(--panel-shadow);
+  font-size: 12.5px; color: var(--text-2);
+}
+.context-bar b { color: var(--text); font-weight: 650; }
+.ctx-sep { color: var(--text-4); }
+.investigation-export { margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--line); }
+.investigation-export strong { font-size: 12.5px; color: var(--text); }
+.investigation-export p { font-size: 12px; color: var(--text-3); line-height: 1.6; }
+.export-acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .investigation-ai-button { background: var(--ds-soft); color: var(--ds-lt); border: 1px solid var(--ds-line); border-radius: 5px; padding: 9px 14px; font: inherit; font-weight: 700; cursor: pointer; }
 .investigation-ai-button img { width: 18px; height: 18px; vertical-align: middle; margin-inline-end: 4px; }
 .investigation-ai-button:hover { background: color-mix(in srgb, var(--ds-lt) 17%, var(--surface)); }

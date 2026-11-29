@@ -10,6 +10,7 @@ import PageNav from '../components/PageNav.vue'
 import VideoPlayer from '../components/VideoPlayer.vue'
 import { useTaskStore } from '../stores/task'
 import { cachedLoad, cacheKey, set, taskRevision } from '../utils/taskCache'
+import { missingDependencyGuidance } from '../router/taskNavigation'
 
 const store = useTaskStore()
 const streams = shallowRef([])
@@ -228,10 +229,19 @@ const jitterTone = computed(() =>
 const silenceTone = computed(() =>
   metricTone(stats.value.maxSilence, THRESHOLDS.silenceSeconds))
 
+// FFmpeg 缺失提示放在视频重建处（走查第 2 项）：只影响视频预览，
+// 码率 / 抖动趋势与报文分析不受影响，不挡其它入口。
+const mediaHealth = ref(null)
+const videoGuidance = computed(() => missingDependencyGuidance(mediaHealth.value?.dependencies))
+async function refreshMediaHealth() {
+  try { mediaHealth.value = await api.health() } catch { mediaHealth.value = null }
+}
+
 let unbindResize = null
 onMounted(async () => {
   window.addEventListener('alma-theme-changed', render)
   render()
+  refreshMediaHealth()
   unbindResize = bindChartResize(charts)
 })
 onUnmounted(() => {
@@ -344,7 +354,7 @@ watch([activeMetric, streams, loading], async () => {
           </div>
         </div>
       </section>
-      <section v-if="previewStream" class="card media-preview">
+      <section v-if="previewStream" class="card media-preview" aria-label="重建视频预览">
         <div class="card-head">
           <span>重建视频预览</span>
           <select class="inp sm" :value="previewStream.id" aria-label="预览媒体流"
@@ -353,6 +363,12 @@ watch([activeMetric, streams, loading], async () => {
               流 #{{ stream.id }}<template v-if="stream.ssrc != null"> · 0x{{ stream.ssrc.toString(16) }}</template>
             </option>
           </select>
+        </div>
+        <div v-if="videoGuidance?.videoBlocked" class="ffmpeg-note" role="status">
+          <strong>视频重建不可用（缺少 {{ videoGuidance.ffmpeg ? 'FFmpeg' : 'FFprobe' }}）</strong>
+          <span>趋势、流质量对比与报文分析不受影响。</span>
+          <router-link class="btn-mini" to="/settings">去设置 · 运行依赖 配置</router-link>
+          <button class="btn-mini" type="button" @click="refreshMediaHealth">重新检查</button>
         </div>
         <div class="card-body tight"><VideoPlayer :stream="previewStream" :task-id="store.currentTaskId" /></div>
       </section>
@@ -481,5 +497,14 @@ watch([activeMetric, streams, loading], async () => {
 .media-workspace { display:grid; grid-template-columns:minmax(0,1.6fr) minmax(290px,1fr); gap:var(--space-3); align-items:start; }
 .media-workspace > :only-child { grid-column:1/-1; }
 .media-preview .card-head { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+/* FFmpeg 缺失提示（走查第 2 项）：只贴在视频预览区，不挡趋势与流表。 */
+.ffmpeg-note {
+  display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px;
+  margin:12px 16px 0; padding:10px 12px;
+  background:var(--warning-soft); border:1px solid color-mix(in srgb, var(--warning) 30%, transparent);
+  border-left:3px solid var(--warning); border-radius:var(--radius);
+  font-size:12px; line-height:1.6; color:var(--text-2);
+}
+.ffmpeg-note strong { color:var(--text); }
 @media (max-width:900px) { .media-workspace { grid-template-columns:minmax(0,1fr); } }
 </style>
