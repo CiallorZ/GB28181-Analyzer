@@ -459,10 +459,19 @@ def delete_task(task_id: int, db: Session = Depends(get_db)):
     with _run_lock:
         if task_id in _running:
             raise HTTPException(409, '任务正在分析中，请先取消再删除')
+        # N-P2-7：单任务删除写审计。删前先数好原始抓包与占用——删完之后
+        # 就无从知道“删了哪个任务、是否含原始抓包”；只在彻底删除成功后记一条。
+        existing_files = [cf for cf in task.files
+                          if cf.stored_path and os.path.isfile(cf.stored_path)]
+        freed_mb = round(retention._task_size(task) / 1024 / 1024, 2)
         # 统一走保留策略的彻底删除：上传的抓包、rebuilt/<id> 预览与
         # 数据库记录一起清理。只删数据库会让预览视频永久留在磁盘上。
         if not retention.delete_task_completely(db, task_id):
             raise HTTPException(404, '任务不存在')
+        log_audit(trigger='delete', task_id=task_id,
+                  reason='删除任务（含原始抓包）' if existing_files
+                  else '删除任务（无原始抓包）',
+                  removed=len(existing_files), freed_mb=freed_mb)
     return None
 
 
