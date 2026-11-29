@@ -13,6 +13,7 @@ import { computed } from 'vue'
 import AppIcon from './AppIcon.vue'
 import { useTaskStore } from '../stores/task'
 import { stageState } from '../utils/metrics'
+import RootCauseChain from './RootCauseChain.vue'
 
 const store = useTaskStore()
 
@@ -133,15 +134,7 @@ const confidenceLabel = computed(() => ({
             {{ confidenceLabel }}
           </span>
         </header>
-        <ol v-if="chain.length" class="chain-steps">
-          <li v-for="(step, i) in chain" :key="i" :class="{ 'chain-step-break': i === chain.length - 1 && chain.length > 1 }">
-            {{ step }}
-          </li>
-        </ol>
-        <p v-else class="chain-panel-empty">尚未形成根因链，需补充覆盖信令与媒体路径的抓包。</p>
-        <p v-if="rootCause.next_check" class="chain-next">
-          下一步 · {{ rootCause.next_check }}
-        </p>
+        <RootCauseChain class="chain-rc" :chain="chain" :next-check="rootCause.next_check || ''" />
       </section>
 
       <section v-if="actions.length" class="chain-panel">
@@ -342,13 +335,13 @@ const confidenceLabel = computed(() => ({
 .chain-panel-tag.suspected { background: var(--warning-soft); color: var(--warning); }
 .chain-panel-tag.insufficient { background: var(--surface-3); color: var(--text-3); }
 
-.chain-steps {
+.chain-rc :deep(.rc-chain) {
   list-style: none;
   margin: 0;
   padding: 13px 14px 13px 14px;
   counter-reset: cstep;
 }
-.chain-steps li {
+.chain-rc :deep(.rc-chain) li {
   position: relative;
   counter-increment: cstep;
   padding: 0 0 13px 30px;
@@ -356,7 +349,7 @@ const confidenceLabel = computed(() => ({
   line-height: 1.5;
   color: var(--text-2);
 }
-.chain-steps li::before {
+.chain-rc :deep(.rc-chain) li::before {
   content: counter(cstep);
   position: absolute;
   left: 0; top: 1px;
@@ -368,32 +361,26 @@ const confidenceLabel = computed(() => ({
   color: var(--text-3);
   border: 1px solid var(--line);
 }
-.chain-steps li::after {
+.chain-rc :deep(.rc-chain) li::after {
   content: "";
   position: absolute;
   left: 9px; top: 22px; bottom: 1px;
   width: 1px;
   background: var(--line);
 }
-.chain-steps li:last-child { padding-bottom: 0; }
-.chain-steps li:last-child::after { display: none; }
-.chain-step-break {
+.chain-rc :deep(.rc-chain) li:last-child { padding-bottom: 0; }
+.chain-rc :deep(.rc-chain) li:last-child::after { display: none; }
+.chain-rc :deep(.rc-step-break) {
   color: var(--text) !important;
   font-weight: 550;
 }
-.chain-step-break::before {
+.chain-rc :deep(.rc-step-break)::before {
   background: var(--critical-soft);
   color: var(--critical);
   border-color: var(--critical);
 }
 
-.chain-panel-empty {
-  margin: 0;
-  padding: 13px 14px;
-  font-size: 12.5px;
-  color: var(--text-4);
-}
-.chain-next {
+.chain-rc :deep(.rc-next) {
   margin: 0;
   padding: 10px 14px 12px;
   font-size: 12px;

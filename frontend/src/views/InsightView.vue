@@ -12,6 +12,7 @@ import { useRouter } from 'vue-router'
 import { api } from '../api/client'
 import { useTaskStore } from '../stores/task'
 import { STAGE_STATE } from '../utils/metrics'
+import RootCauseChain from '../components/RootCauseChain.vue'
 import { cachedLoad, cacheKey, taskRevision } from '../utils/taskCache'
 
 const router = useRouter()
@@ -378,12 +379,8 @@ function consult() { store.openAiPanel('general') }
               </div>
               <span class="ins-rc-stage">{{ rootCause.label }}</span>
             </div>
-            <ol v-if="Array.isArray(rootCause.chain) && rootCause.chain.length" class="ins-rc-chain">
-              <li v-for="(step, i) in rootCause.chain" :key="i">{{ step }}</li>
-            </ol>
-            <p v-if="rootCause.next_check" class="ins-rc-next">
-              <AppIcon name="forward" /> 下一步：{{ rootCause.next_check }}
-            </p>
+            <RootCauseChain class="ins-rc" :chain="rootCause.chain"
+              :next-check="rootCause.next_check || ''" />
           </section>
 
           <!-- 分阶段结论 -->
