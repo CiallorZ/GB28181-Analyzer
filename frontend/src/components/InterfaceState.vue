@@ -28,9 +28,20 @@ const stateClass = { empty: 'empty-state', loading: 'loading-state', error: 'err
 
 <style scoped>
 /* Layout, illustration, title/detail/action come from the shared
-   .empty-state/.loading-state/.error-state classes in theme.css. */
+   .empty-state/.loading-state/.error-state classes in theme.css.
+   main 的 .state-icon / .state-action（单数）/ .state-skeleton 在合并后
+   模板里已无对应元素（分别被 .state-illustration / .state-actions /
+   loading 时 .state-illustration 内的 .spin 取代），属死规则，丢弃；
+   main 的 .state-text strong/p 字号与颜色由 theme.css 的 .state-title /
+   .state-detail 接管，不再局部重复。 */
 .interface-state { gap: var(--space-3); }
 .state-text { min-width: 0; max-width: 46ch; overflow-wrap: anywhere; }
 .state-text strong { font-family: var(--font-heading); }
 .state-text p { margin: 4px 0 0; }
+/* main 的 reduced-motion 意图（commit e9e7478，停骨架屏呼吸动画）平移到
+   合并后模板里真正会动的元素 .spin 上；theme.css 全局 reduced-motion
+   规则同样会停掉它，这里是显式保留。 */
+@media (prefers-reduced-motion: reduce) {
+  .state-illustration .spin { animation: none; }
+}
 </style>

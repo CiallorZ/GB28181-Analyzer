@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { api } from '../api/client'
 import { useTaskStore } from '../stores/task'
 import SipLadder from './SipLadder.vue'
+import LinkVerdict from './LinkVerdict.vue'
 import VideoPlayer from './VideoPlayer.vue'
 import MetricScope from './MetricScope.vue'
 import PacketsView from '../views/PacketsView.vue'
@@ -288,6 +289,12 @@ watch(filtered, (items) => {
               </button>
             </div>
           </section>
+          <!-- 点播链路判定：把"卡在哪一环"紧跟结论，回答"下一步看哪里" -->
+          <LinkVerdict v-if="verdict" class="link-verdict"
+            :stages="verdict.stages || []"
+            :derived="!verdict.stages?.length"
+            :root-cause="sum.root_cause || null"
+            :actions="verdictActions" />
           <div class="readings">
             <article v-for="[icon, label, v, u, note] in kpis" :key="label">
               <i><AppIcon :name="icon" /></i>
