@@ -1,9 +1,19 @@
 .station {
-  font-size: 13px;
+  font-size: var(--fs-body);
   color: var(--text);
   --panel-head: color-mix(in srgb, var(--surface) 84%, var(--surface-active, var(--surface-3)));
   --well: var(--bg-2);
 }
+/* F1 收敛：精度工作区只留一行结论条（.vd-strip），完整结论在洞察页。
+   条在卡片内时补一圈边框与圆角，与 .vd-card 同款收边。 */
+.station .vd-strip {
+  margin: 10px 10px 0;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--v-tone);
+  border-radius: var(--radius);
+  box-shadow: var(--panel-shadow);
+}
+.station .vd-strip .vd-headline { font-size: var(--fs-body); }
 .station button,
 .station select {
   font: inherit;

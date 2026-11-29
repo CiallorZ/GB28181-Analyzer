@@ -7,6 +7,67 @@
   padding-block: var(--space-4) var(--space-8);
 }
 
+/* ---------- 主结论面：首屏第一视觉单元 ----------
+   结论 hero + 根因链 + 5 阶段速览收进同一单元，进页面 3 秒内能读出
+   “哪坏了、该查哪”。单元内各块只做结论出现时的轻淡入（见 verdict.css
+   的 vd-in / vd-item-in，160–220ms ease-out），reduced-motion 下全关。 */
+.ins-verdict-unit {
+  display: grid;
+  gap: var(--space-4);
+  margin-bottom: var(--space-7, 40px);
+  padding: var(--space-5);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--panel-shadow);
+}
+.ins-verdict-unit .ins-hero { margin: 0; }
+.ins-verdict-unit .ins-root-cause { margin: 0; }
+
+/* 5 阶段结论速览：5 枚状态 chip，点任一枚展开下方完整结论。 */
+.ins-stage-strip {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+.ins-strip-chip {
+  --strip-tone: var(--info);
+  --strip-soft: var(--info-soft);
+  display: flex; align-items: center; gap: 6px;
+  min-height: 28px;
+  padding: 6px 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  color: inherit; font: inherit; text-align: left;
+  cursor: pointer;
+  transition: border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
+}
+.ins-strip-chip.tone-ok { --strip-tone: var(--ok); --strip-soft: var(--ok-soft); }
+.ins-strip-chip.tone-warning { --strip-tone: var(--warning); --strip-soft: var(--warning-soft); }
+.ins-strip-chip.tone-critical { --strip-tone: var(--critical); --strip-soft: var(--critical-soft); }
+.ins-strip-chip:hover {
+  border-color: color-mix(in srgb, var(--strip-tone) 40%, var(--line));
+  box-shadow: var(--shadow-lift);
+}
+.ins-strip-chip:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.ins-strip-num {
+  display: grid; place-items: center; flex: none;
+  width: 18px; height: 18px; border-radius: 50%;
+  font: 600 11px/1 var(--font-data);
+  color: var(--strip-tone); background: var(--strip-soft);
+  border: 1px solid color-mix(in srgb, var(--strip-tone) 28%, transparent);
+}
+.ins-strip-label {
+  flex: 1; min-width: 0;
+  font-size: var(--fs-sm); font-weight: 600; color: var(--text);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.ins-strip-status {
+  flex: none;
+  font-size: var(--fs-xs); font-weight: 600; color: var(--strip-tone);
+}
+
 /* ---------- 任务上下文 ---------- */
 .ins-header {
   display: flex;
@@ -131,7 +192,19 @@
   color: var(--text-2);
   line-height: 1.5;
 }
-.ins-rc-chain li:not(:last-child)::after {
+/* stepper：编号节点 + 连接线，最末一步（最可能失败环节）用根因色加粗。 */
+.ins-rc-stepper li { gap: 8px; }
+.ins-rc-stepper li:not(:last-child)::after { display: none; }
+.ins-rc-node {
+  display: grid; place-items: center; flex: none;
+  width: 20px; height: 20px; border-radius: 50%;
+  font: 600 11px/1 var(--font-data);
+  color: var(--rc-tone);
+  background: color-mix(in srgb, var(--rc-tone) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--rc-tone) 30%, transparent);
+}
+.ins-rc-stepper li:last-child { font-weight: 650; color: var(--text); }
+.ins-rc-chain:not(.ins-rc-stepper) li:not(:last-child)::after {
   content: '›';
   color: var(--text-4);
   font-size: 16px;
@@ -483,6 +556,8 @@
 }
 
 @media (max-width: 860px) {
+  .ins-verdict-unit { padding: var(--space-4); }
+  .ins-stage-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .ins-shortcuts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .ins-hero { flex-direction: column; }
   .ins-hero .vd-card-side { flex-direction: row; align-items: center; flex-wrap: wrap; }

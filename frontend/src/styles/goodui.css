@@ -40,11 +40,15 @@
   backdrop-filter:blur(16px) saturate(1.12);
 }
 
-body { font-family:var(--font-sans); font-variant-numeric:tabular-nums; }
+/* 字阶：display / title / h / body / sm / xs 全部取 tokens.css。 */
+h1 { font-size: var(--fs-display); line-height: 1.25; }
+h2 { font-size: var(--fs-title); line-height: 1.3; }
+h3 { font-size: var(--fs-h); line-height: 1.4; }
+body { font-size: var(--fs-body); }
 :where(h1,h2,h3,.brand-name) { font-family:var(--font-heading); }
 :where(.mono,.mono-sm,.num,pre,code) { font-family:var(--font-mono); }
 :where(button,select,input,textarea) { font-family:var(--font-sans); }
-:is(.card,.instrument,.assist) { border-radius:var(--radius-lg); }
+:is(.card,.instrument,.assist) { border-radius:var(--radius-lg); border:1px solid var(--line); box-shadow:var(--panel-shadow); }
 :is(.card,.instrument) { background:var(--ui-layer); }
 .card-body:not(.tight) { padding:var(--ui-inset); }
 .tbl :is(th,td) { padding-block:var(--ui-row-y); }
