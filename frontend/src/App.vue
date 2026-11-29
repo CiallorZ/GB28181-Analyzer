@@ -36,6 +36,21 @@ const taskLinks = [
 const health = ref(null)
 const healthError = ref(false)
 
+// 状态栏引擎状态点开是依赖详情浮层（F2），不是跳页。浮层只展示
+// 健康检查已返回的数据；未返回时显示“尚未接线”占位，不编造数据。
+const depPopoverOpen = ref(false)
+const depDefs = [
+  { key: 'tshark', label: 'TShark', role: '信令与报文解析' },
+  { key: 'capinfos', label: 'Capinfos', role: '抓包概要统计' },
+  { key: 'dumpcap', label: 'Dumpcap', role: '本机网卡实时采集' },
+  { key: 'ffmpeg', label: 'FFmpeg', role: '视频重建与转码' },
+  { key: 'ffprobe', label: 'FFprobe', role: '编码参数探测' }
+]
+function toggleDepPopover() { depPopoverOpen.value = !depPopoverOpen.value }
+function closeDepPopoverOnEsc(event) {
+  if (event.key === 'Escape') depPopoverOpen.value = false
+}
+
 function applyTheme() {
   const root = document.documentElement
   root.dataset.appearance = appearance.value
@@ -126,6 +141,7 @@ async function pollActive() {
 onMounted(() => {
   systemTheme.addEventListener('change', applyTheme)
   window.addEventListener('beforeunload', guardUnload)
+  window.addEventListener('keydown', closeDepPopoverOnEsc)
   applyTheme()
   // Schedule the next request only after the previous one settles. This avoids
   // overlapping slow requests and prevents older responses winning the race.
@@ -138,6 +154,7 @@ onUnmounted(() => {
   healthRequest++
   systemTheme.removeEventListener('change', applyTheme)
   window.removeEventListener('beforeunload', guardUnload)
+  window.removeEventListener('keydown', closeDepPopoverOnEsc)
   // 不清的话热更新会累积多个定时器，反复打健康检查
   if (healthTimer) { clearTimeout(healthTimer); healthTimer = null }
   if (activeTimer) { clearTimeout(activeTimer); activeTimer = null }
@@ -220,10 +237,6 @@ onUnmounted(() => {
             <img src="/brand/deepseek.svg" alt="" width="16" height="16"><span>DeepSeek 会诊</span>
           </button>
         </div>
-        <div class="nav-group">
-          <span class="nav-heading">系统</span>
-          <router-link to="/settings" title="系统设置"><AppIcon name="settings" /><span>系统设置</span></router-link>
-        </div>
       </nav>
     </aside>
 
@@ -236,7 +249,27 @@ onUnmounted(() => {
     </main>
 
     <footer class="status-bar" aria-label="工作区状态">
-      <router-link to="/settings" class="dep" :class="engine[1]" :title="engine[0]"><i></i>{{ engine[0] }}</router-link>
+      <div class="dep-popover-wrap">
+        <button type="button" class="dep" :class="engine[1]" :aria-expanded="depPopoverOpen"
+                aria-controls="dep-popover" :title="engine[0] + ' · 点击查看依赖详情'" @click="toggleDepPopover">
+          <i></i>{{ engine[0] }}
+        </button>
+        <div v-if="depPopoverOpen" id="dep-popover" class="dep-popover" role="dialog" aria-label="运行依赖详情">
+          <div class="dep-pop-head">
+            <strong>运行依赖</strong>
+            <span v-if="health?.status" class="badge" :class="health.status === 'ok' ? 'ok' : 'warning'">{{ health.status === 'ok' ? '正常' : '降级' }}</span>
+            <button type="button" class="btn xs" @click="depPopoverOpen = false">关闭</button>
+          </div>
+          <ul v-if="health?.dependencies" class="dep-list">
+            <li v-for="dep in depDefs" :key="dep.key">
+              <span>{{ dep.label }}<small>{{ dep.role }}</small></span>
+              <span class="badge" :class="health.dependencies[dep.key] ? 'ok' : 'critical'">{{ health.dependencies[dep.key] ? '可用' : '缺失' }}</span>
+            </li>
+          </ul>
+          <p v-else class="dep-empty">依赖详情尚未接线——健康检查暂未返回数据，请稍候再试。</p>
+          <p v-if="health?.version" class="dep-meta">版本 v{{ health.version }}<template v-if="health.disk_free_mb != null"> · 磁盘剩余 {{ health.disk_free_mb }} MB</template></p>
+        </div>
+      </div>
       <span v-if="health?.dependencies" class="tool-status">TShark {{ health.dependencies.tshark ? '可用' : '缺失' }} · FFmpeg {{ health.dependencies.ffmpeg ? '可用' : '缺失' }}</span>
       <span v-if="task" class="status-task">任务 #{{ task.id }}<template v-if="task.stage"> · {{ task.stage }}</template></span>
       <span v-if="health?.version" class="version">v{{ health.version }}</span>
@@ -263,10 +296,10 @@ onUnmounted(() => {
 .brand, .bar-task, .bar-act { gap: var(--space-2); }
 .brand { flex: none; color: var(--text); }
 .brand-logo { width: 24px; height: 24px; }
-.brand-name { font-weight: 600; font-size: 15px; }
-.brand-txt { display:flex; align-items:baseline; gap:14px; }
-.brand-desc { font-size: 11px; color: var(--text-3); }
-.bar-task { min-width: 0; color: var(--text-2); font-size: 12px; }
+.brand-name { font-weight: 600; font-size: var(--fs-h); }
+.brand-txt { display: flex; align-items: baseline; gap: 14px; }
+.brand-desc { font-size: var(--fs-xs); color: var(--text-3); }
+.bar-task { min-width: 0; color: var(--text-2); font-size: var(--fs-sm); }
 .bar-task .badge { white-space: nowrap; }
 .spacer, .version { margin-left: auto; }
 .bar-act { flex: none; }
@@ -289,7 +322,7 @@ onUnmounted(() => {
   display: flex; align-items: center; gap: var(--space-2); min-height: 34px;
   width: 100%; padding: 4px 10px; border: 0; border-inline-start: 3px solid transparent;
   border-radius: var(--radius-sm); background: transparent; color: var(--text-2);
-  text-align: start; font: inherit; font-size: 13px; white-space: nowrap;
+  text-align: start; font: inherit; font-size: var(--fs-body); white-space: nowrap;
 }
 .sidebar .app-icon { flex: none; width: 16px; height: 16px; }
 .sidebar :is(a, button):hover { background: var(--surface-3); text-decoration: none; }
@@ -297,18 +330,32 @@ onUnmounted(() => {
 .sidebar .nav-disabled { opacity: .55; }
 .sidebar .ai-nav { color:var(--ds-lt); background:var(--ds-soft); }
 .nav-group { padding-block: 8px; border-top: 1px solid var(--line); }
-.nav-heading { display: block; padding: 4px 13px; color: var(--text-4); font-size: 12px; }
+.nav-heading { display: block; padding: 4px 13px; color: var(--text-4); font-size: var(--fs-xs); }
 .compact .sidebar :is(.nav-heading, a span, button span, .nav-disabled span) {
   position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
 }
 .compact .sidebar :is(a, button, .nav-disabled) { padding-inline: 8px; }
 .main { grid-column: 2; grid-row: 2; min-width: 0; }
-.status-bar { bottom: 0; min-width: 0; gap: var(--space-4); padding-inline: var(--space-4); border-top: 1px solid var(--line); font-size: 11px; color: var(--text-3); overflow: hidden; white-space: nowrap; }
-.dep { display: flex; align-items: center; gap: 6px; color: var(--text-2); }
-.dep i { width: 6px; height: 6px; border-radius: 50%; background: var(--unknown); }
+.status-bar { bottom: 0; min-width: 0; gap: var(--space-4); padding-inline: var(--space-4); border-top: 1px solid var(--line); font-size: var(--fs-xs); color: var(--text-3); overflow: visible; white-space: nowrap; }
+.dep { display: flex; align-items: center; gap: 6px; color: var(--text-2); background: transparent; border: 0; font: inherit; font-size: inherit; min-height: 28px; padding: 0 4px; border-radius: var(--radius-xs); cursor: pointer; }
+.dep i { width: 6px; height: 6px; border-radius: 50%; background: var(--unknown); flex: none; }
 .dep.ok i { background: var(--ok); }
 .dep.bad i { background: var(--critical); }
 .dep.partial i { background: var(--warning); }
+.dep-popover-wrap { position: relative; display: flex; align-items: center; }
+.dep-popover {
+  position: absolute; left: 0; bottom: calc(var(--status-height) + var(--space-2));
+  width: min(320px, 90vw);
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lift); padding: var(--space-3) var(--space-4);
+  z-index: 200; text-align: start; white-space: normal; line-height: 1.5; color: var(--text-2);
+}
+.dep-pop-head { display: flex; align-items: center; gap: var(--space-2); font-size: var(--fs-body); color: var(--text); }
+.dep-pop-head .btn { margin-left: auto; }
+.dep-list { list-style: none; margin-top: var(--space-2); }
+.dep-list li { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); padding: 6px 0; border-top: 1px solid var(--line); font-size: var(--fs-body); }
+.dep-list li small { display: block; font-size: var(--fs-xs); color: var(--text-3); }
+.dep-empty, .dep-meta { margin-top: var(--space-2); font-size: var(--fs-sm); color: var(--text-3); }
 .status-task { overflow: hidden; text-overflow: ellipsis; }
 @media (max-width: 1100px) {
   .app { --sidebar-width: 56px; }
@@ -337,7 +384,7 @@ onUnmounted(() => {
 @media (prefers-reduced-motion: reduce) {
   .route-slide-enter-active, .route-slide-leave-active { transition: none; }
 }
-.sidebar { background:linear-gradient(165deg,var(--surface),var(--bg) 85%); padding:10px 8px; }
+.sidebar { background: var(--bg-2); padding: 10px 8px; }
 .nav-group { border-top:0; padding-block:9px; }
 .nav-heading { font-weight:600; font-size:11px; padding-block:3px 8px; }
 .sidebar :is(a,button,.nav-disabled) { min-height:36px; margin-bottom:2px; }
