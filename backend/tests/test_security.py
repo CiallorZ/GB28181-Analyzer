@@ -11,6 +11,8 @@ import urllib.request
 import pytest
 
 from app.core import security
+from app.core.config import settings
+from app.main import validate_startup_security
 from app.services import ai
 
 PCAP = os.path.join(os.path.dirname(__file__), 'fixtures', 'sip-udp-basic.pcap')
@@ -152,12 +154,64 @@ def test_same_origin_and_cors_origin_post_allowed(client):
         assert r.status_code == 200, origin
 
 
-def test_forwarded_host_counts_as_same_origin(client):
-    r = client.post('/api/v1/tasks/storage/purge?keep=1000', headers={
-        'Origin': 'https://analyzer.example.com',
-        'X-Forwarded-Host': 'analyzer.example.com',
-        'X-Forwarded-Proto': 'https'})
+def test_forwarded_host_trusted_only_when_whitelisted(client, monkeypatch):
+    """P2-20：转发头只在直连来源进 TRUSTED_PROXIES 白名单时才被信任。
+    默认白名单为空，TestClient 直连 testserver 不在白名单内，转发头被忽略，
+    Origin 与直连 Host 不一致 → 403；把 testserver 加进白名单后 → 200。"""
+    headers = {'Origin': 'https://analyzer.example.com',
+               'X-Forwarded-Host': 'analyzer.example.com',
+               'X-Forwarded-Proto': 'https'}
+    r = client.post('/api/v1/tasks/storage/purge?keep=1000', headers=headers)
+    assert r.status_code == 403
+    monkeypatch.setattr(settings, 'TRUSTED_PROXIES', ['testserver'])
+    r = client.post('/api/v1/tasks/storage/purge?keep=1000', headers=headers)
     assert r.status_code == 200
+
+
+def test_origin_allowed_ignores_port():
+    """review §3 第 2 点：nginx 透传的 Host（$host）不带端口，浏览器 Origin
+    带端口；比对只看 scheme + 主机名，端口不同仍算同源，主机名不同仍拒绝。"""
+    assert security.origin_allowed('http://127.0.0.1:8080', ['127.0.0.1'], ['http'], [])
+    assert security.origin_allowed('http://localhost:8080', ['localhost'], ['http'], [])
+    assert security.origin_allowed('http://[::1]:8080', ['[::1]'], ['http'], [])
+    assert not security.origin_allowed('http://127.0.0.1:8080', ['localhost'], ['http'], [])
+    assert not security.origin_allowed('https://attacker.example.com:8080',
+                                       ['127.0.0.1'], ['http'], [])
+
+
+def test_startup_guard_allows_compose_config(monkeypatch):
+    """N-P0-1：docker-compose 配置（HOST=0.0.0.0 + 显式 ALLOWED_HOSTS）下
+    启动守卫放行，不再 SystemExit。"""
+    monkeypatch.setattr(settings, 'HOST', '0.0.0.0')
+    monkeypatch.setattr(settings, 'ALLOWED_HOSTS',
+                        ['backend', 'localhost', '127.0.0.1'])
+    monkeypatch.setattr(settings, 'ALLOWED_HOSTS_EXPLICIT', True)
+    monkeypatch.setattr(settings, 'ALLOW_EXTERNAL', False)
+    monkeypatch.setattr(settings, 'CORS_ORIGINS',
+                        ['http://localhost:5173', 'http://127.0.0.1:5173'])
+    validate_startup_security()  # 不抛即通过
+
+
+def test_startup_guard_refuses_unconfigured_external_listen(monkeypatch):
+    """P0-3：对外监听且 ALLOWED_HOSTS 未显式配置（仍为默认 ['*']）时拒绝启动。"""
+    monkeypatch.setattr(settings, 'HOST', '0.0.0.0')
+    monkeypatch.setattr(settings, 'ALLOWED_HOSTS', ['*'])
+    monkeypatch.setattr(settings, 'ALLOWED_HOSTS_EXPLICIT', False)
+    monkeypatch.setattr(settings, 'ALLOW_EXTERNAL', False)
+    monkeypatch.setattr(settings, 'CORS_ORIGINS', ['http://localhost:5173'])
+    with pytest.raises(SystemExit):
+        validate_startup_security()
+
+
+def test_startup_guard_refuses_wildcard_mixed_with_hosts(monkeypatch):
+    """N-P2-6：ALLOWED_HOSTS 含 '*' 即视为未限制，不能只拦恰好等于 ['*']。"""
+    monkeypatch.setattr(settings, 'HOST', '0.0.0.0')
+    monkeypatch.setattr(settings, 'ALLOWED_HOSTS', ['*', 'example.com'])
+    monkeypatch.setattr(settings, 'ALLOWED_HOSTS_EXPLICIT', False)
+    monkeypatch.setattr(settings, 'ALLOW_EXTERNAL', False)
+    monkeypatch.setattr(settings, 'CORS_ORIGINS', ['http://localhost:5173'])
+    with pytest.raises(SystemExit):
+        validate_startup_security()
 
 
 def test_get_requests_ignore_origin(client):

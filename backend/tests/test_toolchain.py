@@ -39,7 +39,10 @@ def test_tool_api_saves_and_resets_manual_path(client, tmp_path):
     response = client.put('/api/v1/settings/tools', json={'tshark': str(manual)})
     assert response.status_code == 200
     assert response.json()['tools']['tshark']['source'] == 'manual'
-    assert client.get('/api/v1/health').json()['tshark_path'] == str(manual)
+    # P2-23：health 不再回显 tshark_path 等绝对路径，只留可用性布尔值。
+    health = client.get('/api/v1/health').json()
+    assert 'tshark_path' not in health
+    assert health['dependencies']['tshark'] is True
 
     reset = client.delete('/api/v1/settings/tools')
     assert reset.status_code == 200
