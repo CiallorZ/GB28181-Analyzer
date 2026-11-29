@@ -13,6 +13,7 @@ from ..models.entities import (AnalysisTask, BusinessSession, CaptureFile, Diagn
                                MediaStream, PacketIndex, TaskComparison, TaskStatus)
 from ..schemas.comparison import ComparisonCreate
 from ..services.comparison import SESSION_FIELDS, STREAM_FIELDS, snapshot
+from ..services import pairing
 
 router = APIRouter(prefix='/comparisons', tags=['双抓包对比'])
 
@@ -88,8 +89,10 @@ def create(body: ComparisonCreate, db: Session = Depends(get_db)):
     if any(t.status != TaskStatus.COMPLETED for t in tasks):
         raise HTTPException(409, '仅支持已完成任务')
     prints = {side: fingerprint(db, t) for side, t in zip('ab', tasks)}
-    result, summary = snapshot(*zip(*(input_rows(db, t) for t in tasks)))
-    row = TaskComparison(**body.model_dump(), fingerprint=prints, result=result, summary=summary)
+    result, summary = snapshot(*zip(*(input_rows(db, t) for t in tasks)),
+                               confirmed_pairs=body.confirmed_pairs)
+    row = TaskComparison(**body.model_dump(exclude={'confirmed_pairs'}),
+                        fingerprint=prints, result=result, summary=summary)
     db.add(row)
     db.flush()
     response = JSONResponse(detail(db, row), status_code=201)
@@ -110,6 +113,43 @@ def listing(page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100)
     return {'total': db.scalar(select(func.count(TaskComparison.id))),
             'page': page, 'page_size': page_size,
             'items': [brief(r) for r in rows]}
+
+
+@router.get('/candidates')
+def candidate_pairs(task_a_id: int = Query(..., ge=1),
+                    task_b_id: int = Query(..., ge=1),
+                    db: Session = Depends(get_db)):
+    """候选配对只读接口：不创建快照，也不自动绑定。"""
+    if task_a_id == task_b_id:
+        raise HTTPException(400, '请选择两个不同的任务')
+    tasks = [db.get(AnalysisTask, tid) for tid in (task_a_id, task_b_id)]
+    if not all(tasks):
+        raise HTTPException(404, '任务不存在')
+    if any(t.status != TaskStatus.COMPLETED for t in tasks):
+        raise HTTPException(409, '仅支持已完成任务')
+
+    def rows(task):
+        sessions = [dict(row) for row in db.execute(
+            select(BusinessSession.id, BusinessSession.device_id,
+                   BusinessSession.channel_id, BusinessSession.session_type,
+                   BusinessSession.start_time, BusinessSession.end_time,
+                   BusinessSession.call_ids, BusinessSession.subject_ssrc,
+                   BusinessSession.sdp_ssrc)
+            .where(BusinessSession.task_id == task.id)
+            .order_by(BusinessSession.start_time, BusinessSession.id)
+        ).mappings()]
+        streams = [dict(row) for row in db.execute(
+            select(MediaStream.session_id, MediaStream.ssrc,
+                   MediaStream.payload_type, MediaStream.start_time,
+                   MediaStream.end_time)
+            .where(MediaStream.task_id == task.id)
+            .order_by(MediaStream.id)
+        ).mappings()]
+        return sessions, streams
+
+    a_sessions, a_streams = rows(tasks[0])
+    b_sessions, b_streams = rows(tasks[1])
+    return pairing.candidates(a_sessions, a_streams, b_sessions, b_streams)
 
 
 @router.get('/{comparison_id}')

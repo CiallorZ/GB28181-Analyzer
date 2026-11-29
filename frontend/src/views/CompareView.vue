@@ -1,13 +1,48 @@
 <script setup>
 import PageNav from '../components/PageNav.vue'
 import AppIcon from '../components/AppIcon.vue'
-import { ref, onMounted } from 'vue'
+import { computed, ref, onMounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '../api/client'
+import CompareCandidates from '../components/CompareCandidates.vue'
+import { candidateKey, confirmedPairs, toggleSelected } from '../utils/pairing'
 
 const router = useRouter()
 const tasks = ref([]), history = ref([]), form = ref({task_a_id:null,task_b_id:null,label_a:'',label_b:''})
 const busy = ref(false), error = ref(''), total = ref(0)
+const candidates = ref([]), selected = ref([]), candidateReason = ref('')
+const candidateLoading = ref(false), candidateWindow = ref(3)
+let candidateSeq = 0
+
+const bothChosen = computed(() =>
+  form.value.task_a_id && form.value.task_b_id &&
+  form.value.task_a_id !== form.value.task_b_id)
+const chosenPairs = computed(() => confirmedPairs(selected.value, candidates.value))
+
+watch(() => [form.value.task_a_id, form.value.task_b_id], async ([a, b]) => {
+  const seq = ++candidateSeq
+  selected.value = []
+  candidates.value = []
+  candidateReason.value = ''
+  if (!a || !b || a === b) return
+  candidateLoading.value = true
+  try {
+    const result = await api.compareCandidates(a, b)
+    if (seq !== candidateSeq) return
+    candidates.value = result.items || []
+    candidateWindow.value = result.window_seconds ?? 3
+    candidateReason.value = result.reason || ''
+  } catch (e) {
+    if (seq === candidateSeq) candidateReason.value = e.message
+  } finally {
+    if (seq === candidateSeq) candidateLoading.value = false
+  }
+})
+
+function toggleCandidate(key) {
+  const item = candidates.value.find(candidate => candidateKey(candidate) === key)
+  if (item) selected.value = toggleSelected(selected.value, item)
+}
 
 async function more() {
   const data = await api.comparisons(history.value.length)
@@ -39,7 +74,7 @@ function localTime(value) {
 
 function create() {
   run(async () => {
-    const data = await api.compare(form.value)
+    const data = await api.compare({ ...form.value, confirmed_pairs: chosenPairs.value })
     await router.push('/compare/'+data.id)
   })
 }
@@ -79,6 +114,16 @@ function create() {
           </fieldset>
         </div>
 
+        <section v-if="bothChosen" class="candidate-block" aria-labelledby="candidate-title">
+          <div class="candidate-head">
+            <h2 id="candidate-title">启发式候选配对</h2>
+            <span class="count-badge">时间窗 ±{{ candidateWindow }}s · 需人工确认</span>
+          </div>
+          <CompareCandidates :items="candidates" :selected="selected"
+                             :reason="candidateReason" :loading="candidateLoading"
+                             :window-seconds="candidateWindow" @toggle="toggleCandidate" />
+        </section>
+
         <div v-if="busy" class="loading-state bare" role="status">
           <div class="state-illustration" aria-hidden="true"><span class="spin"></span></div>
           <p class="state-title">正在读取数据…</p>
@@ -90,7 +135,7 @@ function create() {
           <button class="btn primary" :disabled="busy || !form.task_a_id || !form.task_b_id">
             创建对比快照
           </button>
-          <span class="hint">只读取两侧已有的分析结论，不会重新分析抓包。</span>
+          <span class="hint">只读取两侧已有的分析结论，不会重新分析抓包；未确认的候选不会绑定。</span>
         </div>
       </div>
     </form>
@@ -169,5 +214,14 @@ label .inp { width: 100%; }
  .g2 > * { min-width:0; padding:var(--space-3); border:1px solid var(--line); border-radius:var(--radius); background:var(--surface-2); }
 fieldset.paired { border-color:color-mix(in srgb,var(--color-data-primary) 40%,var(--line)); background:linear-gradient(125deg,var(--bg-selected),var(--surface) 65%); }
 fieldset { transition:border-color var(--dur),background-color var(--dur); }
+.candidate-block {
+  margin-top: var(--space-4); padding-top: var(--space-4);
+  border-top: 1px solid var(--line);
+}
+.candidate-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: var(--space-3); margin-bottom: var(--space-2);
+}
+.candidate-head h2 { margin: 0; font-size: var(--fs-h); font-weight: 650; color: var(--text); }
 </style>
 
