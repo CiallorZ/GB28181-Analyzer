@@ -5,18 +5,26 @@
 ```
 ┌─────────────────────────────────────────────────────────┐
 │  可视化层  Vue3 + ECharts + 原生 SVG                     │
-│  Dashboard / 任务 / 会话 / 诊断 / 报文 / 设置             │
+│  工作台 / 智能洞察 / 任务 / 会话 / 诊断 / 报文 / 对比 / 设置│
 └───────────────────────┬─────────────────────────────────┘
                         │  /api/v1 (JSON, OpenAPI)
 ┌───────────────────────▼─────────────────────────────────┐
-│  服务层  FastAPI                                          │
-│  api/tasks  api/sessions  api/diagnostics                │
+│  接口层  api/                                             │
+│  tasks sessions diagnostics evidence intake comparisons  │
+│  ai settings                                            │
 └───────────────────────┬─────────────────────────────────┘
                         │
 ┌───────────────────────▼─────────────────────────────────┐
 │  业务层  services/                                        │
-│  analyzer.py   编排流水线、写进度、入库                    │
-│  diagnosis.py  规则引擎、证据分级                          │
+│  analyzer.py    编排流水线、写进度、入库                  │
+│  diagnosis.py   规则引擎、证据分级、阶段结论              │
+│  rule_meta.py   规则元数据单一来源（阶段 / 根因归属）      │
+│  root_cause.py  根因链推理                                │
+│  rebuild.py     PS/ES 解封装与视频重建                    │
+│  retention.py   保留策略、隔离区清理、孤儿分片回收         │
+│  report.py      Markdown / JSON / CSV / HTML 报告         │
+│  ai.py          会诊上下文与流式调用                     │
+│  comparison.py  双包对比                                  │
 └───────────────────────┬─────────────────────────────────┘
                         │
 ┌───────────────────────▼─────────────────────────────────┐
@@ -25,6 +33,9 @@
 │  sip_parser.py       SIP 头/正文、SDP、国标 XML            │
 │  session_builder.py  Dialog / 业务会话 / 媒体关联          │
 │  rtp_analyzer.py     RTP 统计、RFC3550 抖动、RFC4571      │
+│  rtcp_analyzer.py    RTCP SR/RR、RTT 与对端丢包            │
+│  ps_parser.py       PS/ES 解封装、NAL 与关键帧分析        │
+│  native_scan.py     可选的 Rust Annex-B 快速扫描绑定       │
 └───────────────────────┬─────────────────────────────────┘
                         │
 ┌───────────────────────▼─────────────────────────────────┐
@@ -268,14 +279,16 @@ J(i)   = J(i-1) + (|D(i-1,i)| - J(i-1)) / 16
 
 ## 八、扩展点
 
-| 扩展 | 位置 |
-|---|---|
-| 新诊断规则 | `services/diagnosis.py` 加函数 + `RULES` 注册 |
-| 新协议解析 | `parsers/` 加模块，`analyzer._run` 加阶段 |
-| 换数据库 | 改 `DATABASE_URL`，模型已 PG 兼容 |
-| 加 RTCP | 模型已留字段，`rtp_analyzer` 加解析函数 |
-| 视频重建 | `MediaStream.rebuilt_path` 已留字段 |
-| 分片上传 | `api/tasks.upload_file` 改造 |
+| 扩展 | 位置 | 需要改动的地方 |
+|---|---|---|
+| 新诊断规则 | `services/rule_meta.py` 登记规则名、阶段与根因归属 | 1 处元数据 + `services/diagnosis.py` 加检测函数；阶段与根因映射自动跟随 |
+| 新协议解析 | `parsers/` 加模块，`analyzer._run` 加阶段 | 解析模块 + 编排阶段；`_run` 目前仍是较长的函数，阶段化改造尚未完成 |
+| 换数据库 | 改 `DATABASE_URL` | 模型已 PG 兼容，但 `ensure_columns`/`ensure_indexes` 仅对 SQLite 生效，PG 需要外部迁移工具 |
+| 新编解码器 | `services/rebuild.py` 的参数集 + `parsers/ps_parser.py` 的 NAL 表 | 两处 + `analyzer._CODEC_ALIASES` |
+| 新媒体关联规则 | `parsers/session_builder.py` 的打分逻辑 | 会话与流的关联评分集中在此 |
+| 视频重建 | `services/rebuild.py` | 已实现 |
+| 分片上传 | `api/intake.py` | 已实现 |
+| 跨平台桌面壳 | `desktop/src/main.rs` | 桌面壳仍是 Windows 专用；扫描库 `desktop/src/lib.rs` 已可跨平台编译 |
 
 ## 九、平台边界
 
