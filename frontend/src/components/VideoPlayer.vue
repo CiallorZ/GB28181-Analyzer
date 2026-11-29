@@ -178,6 +178,7 @@ watch(() => props.stream.id, () => {
         <div class="vn-title">未解出画面</div>
         <div class="vn-reason">{{ failure.title }}</div>
         <p class="vn-hint">{{ failure.hint }}</p>
+        <router-link v-if="taskId != null" :to="{ name: 'diagnostics', query: { task: taskId } }" class="btn sm">查看诊断事件</router-link>
         <details v-if="failure.detail" class="vn-tech">
           <summary>技术详情</summary>
           <pre>{{ failure.detail }}</pre>
@@ -236,8 +237,9 @@ watch(() => props.stream.id, () => {
 .vp {
   background: var(--surface-2);
   border: 1px solid var(--line);
-  border-radius: var(--radius);
+  border-radius: 12px;
   overflow: hidden;
+  box-shadow: var(--panel-shadow);
   transition: border-color var(--dur) var(--ease);
 }
 .vp:hover { border-color: var(--line-strong); }
@@ -287,11 +289,12 @@ watch(() => props.stream.id, () => {
 
 .vp-badge {
   position: absolute; left: 10px; bottom: 10px;
-  font-size: 10.5px; color: #fff;
+  font-size: var(--fs-xs, 11px); color: #fff;
   background: rgba(0, 0, 0, .62);
   backdrop-filter: blur(6px);
   padding: 3px 9px; border-radius: 5px;
   font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
 }
 
 .vp-fail {
@@ -321,14 +324,14 @@ watch(() => props.stream.id, () => {
   color: var(--text-4);
 }
 .vn-icon svg { width: 20px; height: 20px; }
-.vn-title { font-size: 13px; color: var(--text-2); font-weight: 550; }
+.vn-title { font-size: var(--fs-body, 13px); color: var(--text-2); font-weight: 550; }
 .vn-icon { margin-bottom: 2px; }
 .vn-reason {
-  font-size: 12.5px; color: var(--text-2); font-weight: 550;
+  font-size: var(--fs-body, 13px); color: var(--text-2); font-weight: 550;
   line-height: 1.5; max-width: 34ch;
 }
 .vn-hint {
-  font-size: 11.5px; color: var(--text-4);
+  font-size: var(--fs-sm, 12px); color: var(--text-4);
   line-height: 1.65; max-width: 46ch; margin: 0;
 }
 .vn-tech { width: 100%; max-width: 430px; text-align: left; margin-top: 2px; }
@@ -349,9 +352,9 @@ watch(() => props.stream.id, () => {
   padding: 12px 14px;
   display: flex; flex-direction: column; gap: 6px;
 }
-.vi-row { display: flex; gap: 10px; font-size: 11.5px; align-items: baseline; }
+.vi-row { display: flex; gap: 10px; font-size: var(--fs-sm, 12px); align-items: baseline; }
 .vi-k { color: var(--text-4); width: 56px; flex: none; }
-.vi-v { color: var(--text-2); min-width: 0; word-break: break-all; }
+.vi-v { color: var(--text-2); min-width: 0; word-break: break-all; font-variant-numeric: tabular-nums; }
 .vi-acts {
   display: flex; gap: 6px; margin-top: 6px;
   padding-top: 10px; border-top: 1px dashed var(--line);

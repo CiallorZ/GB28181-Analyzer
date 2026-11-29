@@ -39,6 +39,13 @@ export function navFocusIndex(current, key, count) {
   if (key === 'End') return count - 1
   return -1
 }
+
+/* 失败响应：非请求的 4xx/5xx。时序图标签与“定位失败响应”共用同一口径。 */
+export function isFailureMessage(m) {
+  if (!m || m.is_request) return false
+  const code = Number(m.status_code)
+  return code >= 400 && code < 700
+}
 </script>
 
 <script setup>
@@ -221,7 +228,8 @@ function styleOf(m) {
   const code = String(m.status_code || '')
   if (code.startsWith('2')) return { color: 'var(--ok)', label: code + (code === '200' ? ' OK' : ''), marker: 'arwOk' }
   if (code.startsWith('1')) return { color: 'var(--text-4)', label: ({ 100: '100 Trying', 180: '180 Ringing' })[code] || code, marker: 'arwProv' }
-  return { color: 'var(--critical)', label: code || 'ERR', marker: 'arwErr' }
+  // 失败行不只靠红色区分：标签文字里直接写“失败”，颜色只是辅助。
+  return { color: 'var(--critical)', label: (code || 'ERR') + ' 失败', marker: 'arwErr' }
 }
 
 // 画布高度只随当前页行数增长，避免大会话生成超高 SVG。
@@ -276,10 +284,10 @@ function buildSvg(msgs, start, interactive) {
     const key = !!(m.method && KEY_METHODS.has(m.method))
     const hl = selected.value === i
 
-    // 行底
+    // 行底：选中行加描边，不只靠底色区分。
     if (hl) {
       out.push(`<rect x="0" y="${y - density.value + 10}" width="${laneWidth.value}" height="${density.value - 4}"
-        fill="${selected.value === i ? 'var(--surface-3)' : 'var(--surface-2)'}" rx="5"/>`)
+        fill="${selected.value === i ? 'var(--surface-3)' : 'var(--surface-2)'}" stroke="var(--line-strong)" stroke-width="1" rx="5"/>`)
     }
 
     // 连线
@@ -388,7 +396,7 @@ async function onSvgKey(e) {
 }
 
 const failures = computed(() => props.messages.flatMap((message, index) =>
-  !message.is_request && message.status_code >= 400 && message.status_code < 700 ? [index] : []))
+  isFailureMessage(message) ? [index] : []))
 
 async function nextFailure() {
   const target = failures.value.find(i => i > (selected.value ?? -1)) ?? failures.value[0]
@@ -424,13 +432,13 @@ function onWheel(e) {
     </div>
 
     <div v-if="totalPages > 1" class="ladder-pager">
-      <button class="btn-mini" :disabled="page <= 1" @click="goPage(page - 1)">上一页</button>
+      <button class="btn sm" :disabled="page <= 1" @click="goPage(page - 1)">上一页</button>
       <span class="lt-hint" aria-live="polite">第 {{ page }} / {{ totalPages }} 页 · 共 {{ messages.length }} 条</span>
-      <button class="btn-mini" :disabled="page >= totalPages" @click="goPage(page + 1)">下一页</button>
+      <button class="btn sm" :disabled="page >= totalPages" @click="goPage(page + 1)">下一页</button>
       <label class="lt-jump">跳到第
         <input v-model="jumpPage" class="inp sm" style="width:52px" inputmode="numeric" aria-label="跳到指定页" @keyup.enter="jumpToPage" />
         页</label>
-      <button class="btn-mini" @click="jumpToPage">跳转</button>
+      <button class="btn sm" @click="jumpToPage">跳转</button>
     </div>
 
     <div ref="viewport" class="ladder-scroll">
@@ -463,13 +471,17 @@ function onWheel(e) {
 
     <p v-if="messages.length" class="ladder-tip">图表可左右滑动查看完整时序</p>
 
-    <div v-if="!messages.length" class="empty">
-      没有可展示的信令消息
+    <div v-if="!messages.length" class="empty-state bare">
+      <div class="state-illustration" aria-hidden="true"><AppIcon name="signal" /></div>
+      <p class="state-title">没有可展示的信令消息</p>
+      <p class="state-detail">试试切换回「全部」预设，或从左侧选择另一个会话。</p>
     </div>
   </div>
 </template>
 
 <style scoped>
+/* 共享状态类由 theme.css 全局定义；时序图内的空态嵌在外框里，用 .bare 变体去框线。 */
+
 .diagram-stage{position:relative}.flight{pointer-events:none;position:absolute;inset:0;width:100%;height:100%}
 .pulse{animation:signal-travel 1.5s cubic-bezier(.3,.05,.25,1) both}
 @media(prefers-reduced-motion: reduce){.pulse{display:none}}
@@ -478,8 +490,9 @@ function onWheel(e) {
 .ladder-wrap {
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: var(--radius);
+  border-radius: 12px;
   overflow: hidden;
+  box-shadow: var(--panel-shadow);
 }
 .ladder-tools {
   display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
@@ -489,15 +502,16 @@ function onWheel(e) {
 }
 .ladder-pager {
   display: flex; align-items: center; justify-content: center; gap: 10px;
-  padding: 6px 12px;
+  padding: 8px 12px;
   background: var(--surface-2);
   border-bottom: 1px solid var(--line);
 }
-.lt-hint { font-size: 11.5px; color: var(--text-4); }
-.lt-jump { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--text-4); }
+.lt-hint { font-size: var(--fs-xs, 11px); color: var(--text-4); font-variant-numeric: tabular-nums; }
+.lt-jump { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-xs, 11px); color: var(--text-4); }
 .lt-zoom {
-  font-size: 11.5px; color: var(--text-3);
+  font-size: var(--fs-xs, 11px); color: var(--text-3);
   min-width: 38px; text-align: center;
+  font-variant-numeric: tabular-nums;
 }
 .sr-only {
   position: absolute; width: 1px; height: 1px;
