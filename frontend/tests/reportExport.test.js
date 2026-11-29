@@ -37,6 +37,13 @@ describe('ExportReportDialog', () => {
     expect(document.body.textContent).toContain('请只在可信范围内分享')
   })
 
+  it('defaults both downloads to full redaction', () => {
+    const url = buildReportUrl(9)
+    expect(url).toContain('redact_ip=true')
+    expect(url).toContain('redact_device=true')
+    expect(url).toContain('redact_credentials=true')
+  })
+
   it('keeps the sanitized report URL deterministic', () => {
     const url = buildReportUrl(7, { ip: true, device: false, credentials: true })
     expect(url).toContain('/api/v1/tasks/7/report?')

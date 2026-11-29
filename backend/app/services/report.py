@@ -434,16 +434,30 @@ def build_html(task, file, sessions, streams, diagnostics) -> str:
 # v1.7 单文件离线 HTML 报告
 # ============================================================
 MAX_STANDALONE_BYTES = 1_000_000
-_IPV4 = re.compile(r'(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])')
+# 末尾允许紧跟文件扩展名（capture-192.168.1.10.pcap），但不允许后面
+# 再跟数字或“数字.数字”，避免把 1.2.3.4.5 拆成假地址。
+_IPV4 = re.compile(
+    r'(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?!\d)(?!\.\d)')
+_IPV4_CIDR = re.compile(
+    r'(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}/\d{1,2}(?![\d.])')
 # 裸 IPv6 候选先按“含冒号的十六进制串”抓取，再用 ipaddress 严格校验；
 # 这样不会把 10:00:00 这类时间误判成 IPv6。
 _IPV6_TOKEN = re.compile(r'(?<![0-9A-Fa-f:])[0-9A-Fa-f]*:[0-9A-Fa-f:]+(?![0-9A-Fa-f:])')
 _IPV6_BRACKET = re.compile(r'\[([0-9A-Fa-f:.]+)\](?::(\d+))?')
+_IPV6_CIDR = re.compile(
+    r'(?<![0-9A-Fa-f:./])([0-9A-Fa-f]*:[0-9A-Fa-f:]+)/(\d{1,3})(?![0-9A-Fa-f:])')
 _DEVICE = re.compile(r'(?<!\d)\d{20}(?!\d)')
+# 所有认证类头：Authorization / Proxy-Authorization / WWW-Authenticate /
+# Proxy-Authenticate / Authentication-Info / Proxy-Authentication-Info 及同类。
+_AUTH_NAME = (r'[a-z0-9-]*(?:authenticate|authorization|authentication-info)')
 _CRED_LINE = re.compile(
-    r'(?im)^(authorization|proxy-authorization|www-authenticate)\s*:\s*.*$')
+    r'(?im)^[ \t]*(' + _AUTH_NAME + r')\s*:\s*.*$')
+# 非行首或使用 `=` 的认证键，值可能含空格（Bearer xxx），整行剩余部分移除。
+_CRED_AUTH_KV = re.compile(
+    r'(?im)\b(' + _AUTH_NAME + r')\b["\']?\s*[=:]\s*.*$')
 _CRED_KV = re.compile(
-    r'(?i)\b(authorization|proxy-authorization|www-authenticate|password|passwd|pwd|token|secret|api[_-]?key)\b'
+    r'(?i)\b(' + _AUTH_NAME
+    + r'|password|passwd|pwd|token|secret|api[_-]?key)\b'
     r'["\']?\s*[=:]\s*(?:"[^"]*"|\'[^\']*\'|[^\s,;]+)')
 
 
@@ -461,15 +475,49 @@ def _endpoint_label(options, host: str) -> str:
     return endpoints[normalized]
 
 
-def _replace_ipv6(match, options):
+def _replace_ipv4(match, options):
     token = match.group(0)
-    # 去掉可能的端口（裸 IPv6 不会带端口；带端口由 bracket 分支处理）。
-    host = token
     try:
-        ipaddress.ip_address(host)
+        ipaddress.ip_address(token)
     except ValueError:
         return token
-    return _endpoint_label(options, host)
+    return _endpoint_label(options, token)
+
+
+def _replace_ipv4_cidr(match, options):
+    token = match.group(0)
+    try:
+        network = ipaddress.ip_network(token, strict=False)
+    except ValueError:
+        return token
+    return f'{_endpoint_label(options, str(network.network_address))}/{network.prefixlen}'
+
+
+def _replace_ipv6(match, options):
+    token = match.group(0)
+    # 无方括号的“地址:端口”拼接（如 2001:db8::1:50000）：整体不是合法
+    # IPv6，去掉末段端口后再校验；这样媒体表的 `ip:port` 不会漏网。
+    candidates = [(token, None)]
+    head, sep, tail = token.rpartition(':')
+    if sep and tail.isdigit() and 1 <= len(tail) <= 5:
+        candidates.append((head, tail))
+    for host, port in candidates:
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            continue
+        label = _endpoint_label(options, host)
+        return f'{label}:{port}' if port else label
+    return token
+
+
+def _replace_ipv6_cidr(match, options):
+    host, prefix = match.group(1), match.group(2)
+    try:
+        network = ipaddress.ip_network(f'{host}/{prefix}', strict=False)
+    except ValueError:
+        return match.group(0)
+    return f'{_endpoint_label(options, str(network.network_address))}/{network.prefixlen}'
 
 
 def _replace_bracket(match, options):
@@ -491,13 +539,16 @@ def _redact_text(value, options) -> str:
     text = '' if value is None else str(value)
     options = options or {}
     if options.get('ip', True):
-        text = _IPV4.sub(lambda m: _endpoint_label(options, m.group(0)), text)
+        text = _IPV4_CIDR.sub(lambda m: _replace_ipv4_cidr(m, options), text)
         text = _IPV6_BRACKET.sub(lambda m: _replace_bracket(m, options), text)
+        text = _IPV6_CIDR.sub(lambda m: _replace_ipv6_cidr(m, options), text)
+        text = _IPV4.sub(lambda m: _replace_ipv4(m, options), text)
         text = _IPV6_TOKEN.sub(lambda m: _replace_ipv6(m, options), text)
     if options.get('device', True):
         text = _DEVICE.sub('[设备ID]', text)
     # 无论开关如何，凭证值都不进离线报告；关闭开关只保留一行警告。
     text = _CRED_LINE.sub(lambda m: m.group(1) + ': [认证信息已移除]', text)
+    text = _CRED_AUTH_KV.sub(lambda m: m.group(1) + '=[已移除]', text)
     text = _CRED_KV.sub(lambda m: m.group(1) + '=[已移除]', text)
     return text
 
@@ -517,7 +568,8 @@ def _redact_note(options) -> str:
         parts.append('IPv4/IPv6 已替换为稳定端点标签（EP-A/EP-B…）')
     if options.get('device', True):
         parts.append('20 位国标设备编码已替换为 [设备ID]')
-    parts.append('Authorization / WWW-Authenticate / 密码类字段始终移除')
+    parts.append('Authorization / Proxy-Authorization / WWW-Authenticate / '
+                 'Proxy-Authenticate / Authentication-Info 等认证字段始终移除')
     return '；'.join(parts) + '。'
 
 

@@ -102,7 +102,7 @@ def test_report_is_self_contained_and_escaped():
     assert 'secret-token' not in html
     assert 'p@ss' not in html
     assert 'Authorization=[已移除]' in html
-    assert '密码类字段始终移除' in html
+    assert '认证字段始终移除' in html
     assert '最可能失败环节' in html and 'SDP 与实际媒体不一致' in html
     assert '10:00:00' in html  # 时间不能被误判成 IPv6
 
@@ -159,6 +159,53 @@ def test_credentials_in_filename_and_nested_evidence_are_removed():
         [message_obj], options={'ip': True, 'device': True})
     assert 'file-secret' not in html
     assert 'Authorization: Bearer' not in html
+    # 文件名里紧邻扩展名的 IPv4 也必须替换。
+    assert '192.168.1.10' not in html
+
+
+def test_all_address_and_auth_forms_are_redacted_under_every_switch():
+    f = file()
+    f.filename = '现场-192.168.1.10.pcapng'
+    st = stream()
+    st.source_ip, st.source_port = '2001:db8::1', 50000
+    st.destination_ip, st.destination_port = '10.12.0.18', 9000
+    diag = diagnostic(
+        description=('Proxy-Authenticate: Basic realm="camera" '
+                     'Authentication-Info: nextnonce="abc" '
+                     '媒体 2001:db8::1:50000 发往 192.168.0.0/24 与 2001:db8::/32'))
+    diag.evidence = {
+        'Authorization': 'Bearer header-secret',
+        'Proxy-Authorization': 'Bearer proxy-secret',
+        'WWW-Authenticate': 'Digest realm="r"',
+        'headers': 'Proxy-Authentication-Info: nextnonce="nested"',
+    }
+    diag.possible_causes = ['X-Authorization: Bearer cause-secret']
+    secrets = ('header-secret', 'proxy-secret', 'nextnonce', 'realm="r"',
+               'cause-secret', 'camera')
+    html = report.build_standalone_html(
+        task(summary()), f, [session()], [st], [diag],
+        [message(src='2001:db8::1', dst='10.12.0.18')],
+        options={'ip': True, 'device': True})
+    for raw in ('192.168.1.10', '10.12.0.18', '2001:db8::1', '192.168.0.0/24',
+                '2001:db8::/32', '2001:db8::1:50000'):
+        assert raw not in html
+    for secret in secrets:
+        assert secret not in html
+    assert 'EP-A.pcapng' in html
+    assert 'EP-B:50000' in html
+    assert '10:00:00' in html
+
+    for ip in (True, False):
+        for device in (True, False):
+            combo = report.build_standalone_html(
+                task(summary()), f, [session()], [st], [diag],
+                [message(src='2001:db8::1', dst='10.12.0.18')],
+                options={'ip': ip, 'device': device})
+            for secret in secrets:
+                assert secret not in combo
+            if not ip:
+                assert '192.168.1.10' in combo  # 开关关闭时保留地址
+                assert '2001:db8::1' in combo
 
 
 def test_report_caps_at_one_megabyte_and_notes_truncation(monkeypatch):
