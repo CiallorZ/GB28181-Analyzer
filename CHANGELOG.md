@@ -10,6 +10,10 @@
 - 前端设计框架收敛：统一 token、err-box、badge、空状态、KPI 与焦点样式；修复 ≤900px 顶栏失效和未定义 CSS 变量。
 - SIP 时序支持分页与方向键导航，屏幕阅读器可访问；会话详情改为分面板容错，单个请求失败不再清空整页。
 - FastAPI 启动迁移到 lifespan，弃用警告清零；npm 依赖审计加入 CI 与发布清单。
+- 体验走查迭代（P0 安全与数据保护）：自动清理默认保留原始抓包，清理前任务列表给出“将被清理”预告与首次告知，purge / delete-all 写审计日志（`GET /storage/audit` 可查）；深链无 `?task` 时跳任务选择空态、非法 id 给明确错误，会话详情页纳入守卫，顶栏不再显示旧任务；对外监听且未显式配置 `ALLOWED_HOSTS` 时默认拒绝启动（`GB28181_ALLOW_EXTERNAL=1` 可显式放行），设置页与日志给醒目警告。
+- 体验走查迭代（P1 高频误触与核心流程）：取消分析与重分析加自定义确认框（替代原生 `confirm()`），重分析带行级 busy 态；分析完成后完整报告默认展开，洞察页默认展开首个异常阶段，展开态持久化；上传上限统一为后端 `MAX_UPLOAD_MB` 并由 `/health` 下发，上传前先校验再算哈希，哈希阶段有独立进度条；RTCP 接口逐行容错并返回跳过行数；SIP `Authorization` / `Proxy-Authorization` 入库前打码为 `***`，旧库数据输出时再打码一次；错误体统一 `{error, status, code}`，业务 422 改 400，报告格式改为 `Literal['md','json','csv','html']`，前端把 Pydantic 校验错误翻译成中文单行。
+- 体验走查迭代（P2 体验打磨与工程债）：分页口径统一 `page/page_size`，筛选加枚举校验；rule-stats 改 SQL `GROUP BY`；补诊断与报文复合索引；SQLite 显式连接池与 `database is locked` 告警计数；重建并行度默认值统一一处；健康检查分级 `ok/degraded`（缺 tshark 即 degraded，含磁盘剩余、活跃分析数、DB 可写探测）；Origin 只信任 `TRUSTED_PROXIES` 白名单内的转发头；`CORS_ORIGINS` 含 `*` 且允许凭据时拒绝启动；`/health` 不再回显绝对路径，`/docs` 可用 `ENABLE_DOCS=0` 关闭；`reka-ui` 移除（单选组改原生实现）；SIP 时序加失败响应 / INVITE 事务 / 按会话折叠三个过滤预设；键盘行为统一（空格激活、PageUp/PageDown、跳页输入）；点击区提到 28px；诊断区 severity 与多处文案改为中文；未知路径给轻量 404 页；删 `startPolling` 死代码；AI Key 落盘风险写入 `docs/SECURITY.md`。
+- 已知未做（后续任务）：SIP 时序完整虚拟化（先用过滤预设缩小范围）；SIP/RTP 全量物化改流式分批提交（已做 `_load_sip` 分批 flush 与 `sip_rows` 及时释放）；任务缓存版本号仍取 `completed_at`（后端暂无 `revision` 字段，重分析不更新该字段时旧缓存可能误命中）。
 
 ## [1.4.3]
 
