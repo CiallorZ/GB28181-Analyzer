@@ -23,6 +23,8 @@ const portFilter = ref('')
 const protoFilter = ref('')
 const callIdFilter = ref('')
 const err = ref('')
+const locateFailed = ref(false) // ?number= 定位不到时显示“回到列表”
+const jumpNumber = ref('')
 
 const selectedId = ref(null)
 const detail = ref(null)
@@ -32,10 +34,16 @@ const detailLoading = ref(false)
 let listSeq = 0
 async function load() {
   if (!store.currentTaskId) return
+  // 端口过滤只接受数字：非数字输入给校验提示，不发请求。
+  if (portFilter.value && !/^\d+$/.test(portFilter.value.trim())) {
+    err.value = '端口过滤必须是数字'
+    return
+  }
   const taskId = store.currentTaskId
   const seq = ++listSeq
   listLoading.value = true
   linkedPacket.value = null
+  locateFailed.value = false
   err.value = ''
   detailSeq++
   packetLookup++
@@ -140,6 +148,7 @@ async function locatePacket(value) {
   detailLoading.value = false
   if (!Number.isInteger(num) || num < 1 || !taskId) return
   err.value = ''
+  locateFailed.value = false
   detail.value = null
   selectedId.value = null
   try {
@@ -151,6 +160,7 @@ async function locatePacket(value) {
     const packet = hit || result.items[0]
     if (!packet) {
       err.value = `未找到报文 #${num}`
+      locateFailed.value = true
       return
     }
     if (!hit) linkedPacket.value = packet
@@ -196,7 +206,9 @@ if(props.embedded && items.value[0])openPacket(items.value[0])
     </PageNav>
 
     <form v-if="embedded" class="packet-filters" @submit.prevent="page=1;load()"><input class="inp sm" v-model="ipFilter" placeholder="源或目的 IP" aria-label="IP 过滤"><input class="inp sm" v-model="protoFilter" placeholder="协议" aria-label="协议过滤"><button>查询</button><small v-if="range">捕获时间选区已应用</small></form>
-    <div v-if="err" role="alert" class="err-box flat">{{ err }}</div>
+    <div v-if="err" role="alert" class="err-box flat">{{ err }}
+      <button v-if="locateFailed" class="btn sm" type="button" @click="locateFailed = false; err = ''; page = 1; load()">回到列表</button>
+    </div>
 
     <div v-if="!store.currentTaskId" class="card">
       <div class="empty">尚未选择分析任务</div>
@@ -209,6 +221,8 @@ if(props.embedded && items.value[0])openPacket(items.value[0])
           报文列表
           <span v-if="linkedPacket" class="badge brand">定位 #{{ linkedPacket.packet_number }}</span>
           <span class="spacer"></span>
+          <input v-model="jumpNumber" class="inp sm jump-inp" style="width:84px" placeholder="报文号" aria-label="跳转到报文号" inputmode="numeric" @keyup.enter="locatePacket(jumpNumber)" />
+          <button class="btn sm" @click="locatePacket(jumpNumber)">跳转</button>
           <button class="mini" aria-label="上一页" :disabled="page <= 1" @click="page--; load()"><AppIcon name="prev" /></button>
           <span class="mono-sm">{{ page }}</span>
           <button class="mini" aria-label="下一页" :disabled="page * pageSize >= total" @click="page++; load()"><AppIcon name="next" /></button>
@@ -216,7 +230,7 @@ if(props.embedded && items.value[0])openPacket(items.value[0])
         <div class="pane-body">
           <table class="pkt-tbl">
             <thead>
-              <tr><th :aria-sort="descending ? 'descending' : 'ascending'"><button aria-label="切换报文号排序" @click="descending=!descending;page=1;load()">No. {{descending?'↓':'↑'}}</button></th><th>时间</th><th>源</th><th>目的</th><th>协议</th><th>长度</th><th>信息</th></tr>
+              <tr><th :aria-sort="descending ? 'descending' : 'ascending'"><button aria-label="切换报文号排序" @click="descending=!descending;page=1;load()">序号 {{descending?'↓':'↑'}}</button></th><th>时间</th><th>源</th><th>目的</th><th>协议</th><th>长度</th><th>信息</th></tr>
             </thead>
             <tbody v-if="!listLoading" class="page-content-in">
               <tr v-for="p in visiblePackets" :key="p.id"
@@ -346,7 +360,7 @@ if(props.embedded && items.value[0])openPacket(items.value[0])
 .pane-body.scroll { padding: 10px 12px; }
 
 .mini {
-  width: 20px; height: 20px; padding: 0;
+  width: 28px; height: 28px; padding: 0;
   background: var(--panel-3); border: 1px solid var(--border);
   border-radius: 3px; color: var(--text-2); cursor: pointer;
   font-family: inherit; font-size: 12px; line-height: 1;

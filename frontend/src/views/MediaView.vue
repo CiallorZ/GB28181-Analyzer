@@ -184,6 +184,11 @@ function renderGaps() {
   })
 }
 
+// 缺口散点每流只取前 100 个：超出时在图下提示，避免误以为缺口只有这些。
+const gapTotal = computed(() => streams.value.reduce((n, s) => n + (s.gaps?.length || 0), 0))
+const gapShown = computed(() => streams.value.reduce((n, s) => n + Math.min(100, s.gaps?.length || 0), 0))
+const gapTruncated = computed(() => gapTotal.value > gapShown.value)
+
 const stats = computed(() => {
   const out = {
     total: streams.value.length,
@@ -306,7 +311,7 @@ watch([activeMetric, streams, loading], async () => {
         </div></header>
         <template v-if="streams.length">
           <div v-for="metric in ['bitrate','jitter','gap']" :key="metric" v-show="metric===activeMetric" class="chart-lg" :id="'c-'+metric"></div>
-          <p v-if="activeMetric==='gap'" class="hint-inline">点大小表示序号缺失包数。</p>
+          <p v-if="activeMetric==='gap'" class="hint-inline">点大小表示序号缺失包数。<span v-if="gapTruncated">仅显示每流前 100 个，共 {{ gapTotal }} 个缺口。</span></p>
         </template>
         <div v-else class="empty">{{loading ? '正在读取趋势…' : '无媒体流'}}</div>
       </section>
@@ -320,7 +325,7 @@ watch([activeMetric, streams, loading], async () => {
             </option>
           </select>
         </div>
-        <div class="card-body tight"><VideoPlayer :stream="previewStream" /></div>
+        <div class="card-body tight"><VideoPlayer :stream="previewStream" :task-id="store.currentTaskId" /></div>
       </section>
       </div>
       <div class="mb-12">
@@ -336,7 +341,7 @@ watch([activeMetric, streams, loading], async () => {
               </thead>
               <tbody>
                 <tr v-for="st in streams" :key="st.id">
-                  <td class="stream-cell"><strong>{{ st.ssrc == null ? '未知 SSRC' : '0x' + st.ssrc.toString(16) }}</strong><router-link v-if="st.session_id" :to="'/sessions/'+st.session_id">会话 #{{st.session_id}} <AppIcon name="open" /></router-link><small v-else>未关联会话</small></td>
+                  <td class="stream-cell"><strong>{{ st.ssrc == null ? '未知 SSRC' : '0x' + st.ssrc.toString(16) }}</strong><router-link v-if="st.session_id" :to="{ name: 'session-detail', params: { id: st.session_id }, query: { task: store.currentTaskId } }">会话 #{{st.session_id}} <AppIcon name="open" /></router-link><small v-else>未关联会话</small></td>
                   <td><span class="proto">{{ st.transport }}</span></td>
                   <td class="num">{{ st.packet_count }}</td>
                   <td class="num">{{ st.avg_bitrate != null ? fmt(st.avg_bitrate, 0) : '—' }}</td>
