@@ -263,6 +263,45 @@ node scripts/capture-uiux.mjs --skip-build --python backend/.venv/Scripts/python
 - 前端 lint、**203 passed**、build、budget 通过；首屏同步 JS **108.4 KB**（预算 110 KB）。
 - 真实 TShark 100 MB 提取已在 CI e2e job 通过（2.838 s，74,051 包），本地 Windows 无 TShark/FFmpeg 故未重复；双主题截图本轮未刷新（P2 可选项）。
 
+## v1.7 走查整改（第二轮）
+
+产品走查对 `fad9aca` 的复验仍驳回 5 项（P1-3 已通过）；本轮在同一分支逐项修复。
+
+### P0 报告脱敏补齐所有地址/认证形态
+
+- 认证头按家族匹配：`Authorization`、`Proxy-Authorization`、`WWW-Authenticate`、`Proxy-Authenticate`、`Authentication-Info`、`Proxy-Authentication-Info` 及同类 `*-Authenticate` / `*-Authorization` 在**四组** IP/设备开关组合下都移除；`=` 或行内写法（含 `Bearer xxx` 空格值）整段移除。
+- 地址清洗：IPv4 允许紧邻扩展名（`现场-192.168.1.10.pcapng` → `现场-EP-A.pcapng`），但仍拒绝把 `1.2.3.4.5` 拆成地址；媒体表的无方括号 `2001:db8::1:50000` 先剥离末段端口再用 `ipaddress` 校验，输出 `EP-B:50000`；`[addr]:port`、IPv4/IPv6 CIDR（`192.168.0.0/24`、`2001:db8::/32`）同样替换。`10:00:00` 等时间文本保持原样。
+- 同一份样本同时覆盖文件名、媒体表、诊断正文、嵌套 evidence，并通过 HTML API 与两个前端下载入口验收。
+- 回归：`test_standalone_report.py` 8 项（新增四组开关/各形态用例）、`test_api_report.py` 9 项（同一 API 样本 + 三种关断组合）、`reportExport.test.js` 3 项（默认 URL 全脱敏）。
+
+### P1 媒体曲线采样点与两点之间定位
+
+- `onChartClick` 在折线事件不带 `value` 时，用点击像素 `convertFromPixel` 反算 x；再用 `nearestSample` 吸附到最近采样，两点之间点击也能定位。
+- 新增 `resolveChartTime` 状态机：`no_index` / `no_video` / `out_of_range`。截断索引超出末帧覆盖范围时返回 `out_of_range`，不画联动标线、不把末帧当作当前帧；覆盖范围内则保留 `· 帧索引已截断（仅覆盖前 N 帧）`。
+- UI 基准：码率与抖动曲线各点击采样点和右移 5px 的两点之间，均返回 `曲线 20.400s（流内 19.800s）`；无重建视频时明确提示只高亮曲线。
+- 回归：`frameIndex.test.js` 8 项（吸附、截断越界、no_index/no_video）。
+
+### P1 拓扑区分观察与推断
+
+- 只有实际五元组对应的线段画实线；NAT 推断样本（公网源 → 与 SDP 相同的私网目的）只保留 **一条** 实线 `NAT 节点（实际源）→ 媒体接收端（实际目的）`。
+- SDP 声明端 → NAT 改为 `inferred` 虚线，标注“推断 NAT 映射（推断/疑似）”；SDP 声明路径本身为虚线并标“声明”。设备节点改名 `前端设备（SDP 声明）`，NAT 节点标 `NAT 出口（推断）`。
+- 控制线、推断段、实线段均 `tabindex=0` + `role=button` + Enter/Space，控制线不再 `aria-hidden`；说明与证据等级（已观测/推断/声明）一致。
+- 回归：`test_nat_topology.py` 10 项（新增“公网源到 SDP 私网目的”样本）、`natTopology.test.js` 5 项（控制线键盘、推断/实线 aria）。
+
+### P1 跨页深链与步进
+
+- 新增 `pageForPacketNumber`：升序/倒序按总条数反推目标页；筛选或时间选区改变成员时返回 null，退化为单条定位。
+- 目标不在当前页时先加载目标页，再进入视口、高亮、聚焦并打开详情；J/K 继续使用该页数据，不再被插到页首的错误行带走。
+- UI 基准（50,200 条）：深链 `#50100` 落在第 2 页且可见，`linked=null`；J → `#50101`，K → `#50100`。
+- 回归：`packetPaging.test.js` 4 项覆盖升序、倒序、过滤、越界。
+
+### P1 实际 DOM 超限阻断
+
+- `bench-ui.mjs` 在固定 1440×900 下测量报文表顶部/中段/底部真实行数，并测长 SIP 翻页后热区；超过“可视区 + 两侧 overscan（上限 28 行）”或 120 热区时非零退出。
+- 实测：顶部 17 行 / 327 节点、中段 28 行 / 428 节点、底部 17 行 / 327 节点；SIP 120 热区 / 863 SVG 节点；FPS 60.5 仅作参考。
+- 演示失败路径：`--rows-cap 10` 时脚本以非零码退出并输出 `DOM LIMIT FAILED`（默认 CI 不传该参数）。
+- CI：前端 job 安装后端运行依赖后执行 `node scripts/bench-ui.mjs --skip-build --packets 50200 --sip 5000 --python python`，超限即红；保留 110 KB 首屏门禁与 100 MB 提取断言。
+
 ## 待补验收
 - AI 联网提交、流式报告与停止生成需要已配置的服务及明确的发送确认。本次只验证了本地界面和现有自动化测试。
 - 未操作真实网卡采集、批量删除本地业务数据，也未执行逐组件对比度审计。

@@ -25,6 +25,14 @@
 
 ## [Unreleased]
 
+### v1.7 走查整改（第二轮）
+
+- 报告：认证头家族（Authorization / Proxy-Authorization / WWW-Authenticate / Proxy-Authenticate / Authentication-Info / Proxy-Authentication-Info 及同类）在四组开关下无条件移除，含行内 `=` 与 Bearer 空格值；IPv4 紧邻扩展名、裸 IPv6:端口、IPv4/IPv6 CIDR 均按 `ipaddress` 校验后替换，时间文本不误判。
+- 媒体：折线事件缺 `value` 时按点击像素反算时间并吸附最近采样，两点之间点击也可定位；截断索引超出覆盖范围返回 `out_of_range`，不画错误标线、不吸附末帧。
+- 拓扑：唯一实线必须来自实际五元组；SDP 声明端到 NAT 的推断路径改虚线并标证据等级；控制线与推断/实线段均可键盘操作。
+- 报文：跨页深链先加载目标页，50,200 条下 `#50100` 可见，J/K 正确步进到 `#50101` / `#50100`；筛选/倒序由页码函数与测试覆盖。
+- 基准：`bench-ui.mjs` 实测顶部/中段/底部报文行数、SIP 120 热区，超限非零退出并接入前端 CI job。
+
 ### v1.7 走查整改（产品走查 P0/P1）
 
 - 报告：默认脱敏；IP 改为稳定的 `EP-A`/`EP-B` 端点标签，双向 SIP 箭头与媒体源/目的可区分；IPv6 经 `ipaddress` 严格校验（含压缩与 `[addr]:port`）；认证/密码字段在任何开关组合下移除；每条返回路径重新核对 UTF-8 字节数，超 1,000,000 字节时阶梯裁剪并以可读最小骨架兜底、明确标注截断。
