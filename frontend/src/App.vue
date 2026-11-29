@@ -66,6 +66,11 @@ const engine = computed(() => {
 })
 
 const task = computed(() => store.task)
+// 顶栏任务 chip 只在当前路由确认有任务上下文时显示：链接自带 ?task，
+// 或是任务详情路由（/tasks/:id）。其他路由上 store 里残留的旧任务不显示，
+// 避免用户误以为当前页属于那个任务。
+const showTaskChip = computed(() =>
+  Boolean(task.value) && (route.query.task != null || route.name === 'task'))
 const globalBusy = computed(() => store.activeCount > 0 || store.isAnalyzing)
 
 function setNativeBusy(busy) {
@@ -149,11 +154,11 @@ onUnmounted(() => {
           <img src="/brand/analyzer.svg" alt="" class="brand-logo" />
           <div class="brand-txt">
             <div class="brand-name">GB28181 Analyzer</div>
-            <div class="brand-desc">GB/T 28181 协议与媒体分析工作站</div>
+            <div class="brand-desc">视联网分析工作站</div>
           </div>
         </router-link>
 
-        <router-link class="bar-task" v-if="task" :to="{name: 'task', params: {id: task.id}}" title="打开当前任务">
+        <router-link class="bar-task" v-if="showTaskChip" :to="{name: 'task', params: {id: task.id}}" title="打开当前任务">
           <span class="bt-id mono">#{{ task.id }}</span>
           <span class="badge" :class="{
             ok: task.status === 'completed',
@@ -311,7 +316,14 @@ onUnmounted(() => {
     position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
   }
   .sidebar :is(a, button, .nav-disabled) { padding-inline: 8px; }
-  .sidebar-toggle, .brand-desc { display: none !important; }
+  .sidebar-toggle { display: none !important; }
+  /* 窄屏下品牌副标保留显示：允许换行，短副标与英文名并排或上下排布 */
+  .brand-txt { flex-wrap: wrap; gap: 2px 10px; }
+}
+@media (max-width: 900px) {
+  /* 顶栏增高到 88px 后品牌区改上下两行，短副标保留显示，不只剩英文名 */
+  .brand-txt { flex-direction: column; align-items: flex-start; gap: 0; }
+  .brand-desc { display: block; }
 }
 @media (max-width: 640px) {
   .bar-in { padding-inline: 8px; gap: 8px; }
