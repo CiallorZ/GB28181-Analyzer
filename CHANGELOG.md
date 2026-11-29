@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- 前端视觉重写（分支 `rem/ux-visual-redesign`）：洞察页 verdict hero + 根因链 stepper + 5 阶段速览收进首屏第一视觉单元，工作台只留一行结论条加跳转、诊断页顶部收敛为计数条加链回洞察（F1 落地）；视觉系统重做 token（字阶 / 间距 / 阴影，明暗双主题，状态色语义不变）、App 外壳（设置入口只留顶栏）、共享空 / 加载 / 错误态；AI 会诊入口改成“请专家看一眼”，会诊状态芯片挂在结论区，无 Key 不卡人；只改 `frontend/`，无新依赖，首屏 105.0 / 110 KB，前端测试 150 项通过。未做：阶段内真实包数进度（需后端下发已处理包数）、深色主题逐屏目视与对比度审计。
 - 新增「智能洞察」页：一眼结论、根因链与 5 阶段结论集中展示，可直接进入证据页或发起 AI 会诊。
 - 分析结果新增 `verdict`、`root_cause` 与分阶段结论；AI 上下文以本地结论开头，要求交叉复核而非重新猜测。
 - Markdown / JSON 报告在最前面输出一眼结论、根因链、阶段表与行动建议，与页面同源同口径。
@@ -13,7 +14,8 @@
 - 体验走查迭代（P0 安全与数据保护）：自动清理默认保留原始抓包，清理前任务列表给出“将被清理”预告与首次告知，purge / delete-all 写审计日志（`GET /storage/audit` 可查）；深链无 `?task` 时跳任务选择空态、非法 id 给明确错误，会话详情页纳入守卫，顶栏不再显示旧任务；对外监听且未显式配置 `ALLOWED_HOSTS` 时默认拒绝启动（`GB28181_ALLOW_EXTERNAL=1` 可显式放行），设置页与日志给醒目警告。
 - 体验走查迭代（P1 高频误触与核心流程）：取消分析与重分析加自定义确认框（替代原生 `confirm()`），重分析带行级 busy 态；分析完成后完整报告默认展开，洞察页默认展开首个异常阶段，展开态持久化；上传上限统一为后端 `MAX_UPLOAD_MB` 并由 `/health` 下发，上传前先校验再算哈希，哈希阶段有独立进度条；RTCP 接口逐行容错并返回跳过行数；SIP `Authorization` / `Proxy-Authorization` 入库前打码为 `***`，旧库数据输出时再打码一次；错误体统一 `{error, status, code}`，业务 422 改 400，报告格式改为 `Literal['md','json','csv','html']`，前端把 Pydantic 校验错误翻译成中文单行。
 - 体验走查迭代（P2 体验打磨与工程债）：分页口径统一 `page/page_size`，筛选加枚举校验；rule-stats 改 SQL `GROUP BY`；补诊断与报文复合索引；SQLite 显式连接池与 `database is locked` 告警计数；重建并行度默认值统一一处；健康检查分级 `ok/degraded`（缺 tshark 即 degraded，含磁盘剩余、活跃分析数、DB 可写探测）；Origin 只信任 `TRUSTED_PROXIES` 白名单内的转发头；`CORS_ORIGINS` 含 `*` 且允许凭据时拒绝启动；`/health` 不再回显绝对路径，`/docs` 可用 `ENABLE_DOCS=0` 关闭；`reka-ui` 移除（单选组改原生实现）；SIP 时序加失败响应 / INVITE 事务 / 按会话折叠三个过滤预设；键盘行为统一（空格激活、PageUp/PageDown、跳页输入）；点击区提到 28px；诊断区 severity 与多处文案改为中文；未知路径给轻量 404 页；删 `startPolling` 死代码；AI Key 落盘风险写入 `docs/SECURITY.md`。
-- 已知未做（后续任务）：SIP 时序完整虚拟化（先用过滤预设缩小范围）；SIP/RTP 全量物化改流式分批提交（已做 `_load_sip` 分批 flush 与 `sip_rows` 及时释放）；任务缓存版本号仍取 `completed_at`（后端暂无 `revision` 字段，重分析不更新该字段时旧缓存可能误命中）。
+- 第二轮 code review 发版拦截修复：docker-compose.yml 与 Dockerfile 给后端显式配 `ALLOWED_HOSTS=backend,localhost,127.0.0.1`，`docker compose up` 不再被启动守卫拒绝；Origin 比对改为只比 scheme + 主机名、忽略端口（修掉 nginx `$host` 不带端口与浏览器 Origin 带端口的旧隐患，跨站防护未降级）；设置页审计区改走 `/api/v1/tasks/storage/audit`，失败显示明确文案不再静默隐藏；工作台“重新分析”补自定义确认与行级 busy 态；5 处后端测试按新行为更新断言（health 不再回显路径、对比列表响应加 `page/page_size`、时间倒置 422→400、转发头仅白名单内信任），并新增启动守卫与 Origin 端口用例；会话诊断与任务媒体取前 200 条并注明总数；`CaptureEvidence` 错误展示走统一错误体；`ConfirmDialog` 补焦点陷阱（ESC 只关最上层）；SipView 折叠 key 改 Call-ID + CSeq；`ALLOWED_HOSTS` 校验改为含 `*` 即拦；`audit.log` 加 5 MiB × 3 轮转；单任务删除写审计；health 磁盘告警阈值改为剩余 < 100 MB 即 degraded；`getMaxUploadMb` 缓存 5 分钟过期；purge 预告名单变化时再次提示；`ConfirmDialog` / `getMaxUploadMb` / `translateValidationDetail` 补前端单测。
+- 已知未做（后续任务）：SIP 时序完整虚拟化（先用过滤预设缩小范围）；SIP/RTP 全量物化改流式分批提交（已做 `_load_sip` 分批 flush 与 `sip_rows` 及时释放）；任务缓存版本号仍取 `completed_at`（后端暂无 `revision` 字段，重分析不更新该字段时旧缓存可能误命中）。后端测试已按新行为更新、未在本机执行（无 pytest/fastapi/tshark），发布前须在 Windows 开发机跑全量 pytest；Docker 实跑启动守卫未验证（无 Docker 环境）。
 
 ## [1.4.3]
 

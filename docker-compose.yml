@@ -7,8 +7,14 @@ services:
       HOST: 0.0.0.0
       PORT: 8788
       DATA_DIR: /app/data
-      # 默认仅通过本机前端代理访问。对外开放前必须配置认证、TLS 和明确的 Host 白名单。
-      # ALLOWED_HOSTS: analyzer.example.com
+      # N-P0-1：HOST=0.0.0.0 对外监听时，启动守卫要求 ALLOWED_HOSTS 必须显式配置，
+      # 否则后端启动即拒绝（SystemExit）。容器内直连来源是前端 nginx，Host 头由
+      # nginx 原样透传 $host（不带端口），浏览器经 127.0.0.1:8080 / localhost:8080
+      # 访问时后端收到的 Host 就是 127.0.0.1 / localhost；backend 是容器间直连
+      # （如健康检查、容器内调用）用的服务名。改动本行后须同步改 Dockerfile 的
+      # 默认值。对外开放前必须显式配置：把这里改成自己的域名，并配好认证与 TLS，
+      # 不要把本行改回 '*'。
+      ALLOWED_HOSTS: backend,localhost,127.0.0.1
     volumes:
       - ./data:/app/data
     restart: unless-stopped
