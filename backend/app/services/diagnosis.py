@@ -281,6 +281,16 @@ def _verdict_rank(d):
     )
 
 
+def _is_observation(d) -> bool:
+    """纯观测项（如同一 SIP 事务的正常重传）。
+
+    这类诊断出现在明细里是对的，但它不是问题：
+    不能主导"一眼结论"，也不能把某个阶段说成需要关注。
+    """
+    evidence = _verdict_field(d, 'evidence')
+    return isinstance(evidence, dict) and bool(evidence.get('observation_only'))
+
+
 def build_stage_conclusions(diagnostics, sessions, streams, stats, limits) -> list[dict]:
     """把诊断按分析阶段折叠成一眼可读的阶段结论。
 
@@ -316,7 +326,8 @@ def build_stage_conclusions(diagnostics, sessions, streams, stats, limits) -> li
         if key == 'other' and not has_unmapped:
             continue
         group = [d for d in items
-                 if matches(str(_verdict_field(d, 'rule_id') or ''))]
+                 if matches(str(_verdict_field(d, 'rule_id') or ''))
+                 and not _is_observation(d)]
         if key == 'capture' and capture_limited and not group:
             group = [{'severity': WARNING if not empty_capture else UNKNOWN,
                       'evidence_level': INSUFFICIENT,
@@ -410,7 +421,10 @@ def build_verdict(diagnostics, sessions, streams, stats, limits) -> dict:
         status = 'healthy'
 
     # 排序：严重级别 -> 证据强度 -> rule_id/title（确定性）。
-    leads = sorted(items, key=_verdict_rank)[:3]
+    # 纯观测项不参与主规则排序：正常重传之类的现象不是问题，
+    # 不能因为"只有它一条"就把它顶到一眼结论的主规则位置。
+    leads = sorted((d for d in items if not _is_observation(d)),
+                   key=_verdict_rank)[:3]
     best = min((_EVIDENCE_RANK.get(
         str(_verdict_field(d, 'evidence_level') or ''), 3) for d in leads),
         default=3)
@@ -617,23 +631,44 @@ def _check_signal(sessions: list, messages: list,
                 limit=3)
             if failure and failure.get('packet_number'):
                 packets.append(failure['packet_number'])
-            out.append(Diagnostic(
-                rule_id='SIP-008',
-                severity=WARNING,
-                evidence_level=CONFIRMED,
-                title='BYE 返回 SIP %d' % code if code else '未观察到 BYE 最终响应',
-                description=('抓包中观察到匹配的 BYE 失败响应 SIP %d。' % code
-                             if code else '抓包中未观察到匹配的 BYE 最终响应，'
-                             '请核对抓包时间范围和响应方向。'),
-                session_id=sid, device_id=dev,
-                timestamp=s.get('end_time'),
-                evidence={'bye_time': s.get('end_time'), 'bye_response_code': code},
-                related_packet_ids=packets,
-                possible_causes=['对端 SIP 栈事务处理不完整',
-                                 'BYE 的响应方向未被抓包'],
-                recommendations=['要求对端修复 BYE 事务响应',
-                                 '检查是否只是抓包未覆盖响应方向'],
-            ))
+            # 同一个事实（会话结束异常）只报一条：
+            # 看到了 BYE 失败响应码 -> SIP-008（证据具体，可作已确认）；
+            # 只看到 BYE 请求、没看到任何最终响应 -> SIP-007
+            # （可能是抓包没覆盖响应方向，只作疑似）。
+            if failure is not None:
+                out.append(Diagnostic(
+                    rule_id='SIP-008',
+                    severity=WARNING,
+                    evidence_level=CONFIRMED,
+                    title='BYE 返回 SIP %d' % code,
+                    description='抓包中观察到匹配的 BYE 失败响应 SIP %d，会话结束事务未正常完成。' % code,
+                    session_id=sid, device_id=dev,
+                    timestamp=s.get('end_time'),
+                    evidence={'bye_time': s.get('end_time'), 'bye_response_code': code},
+                    related_packet_ids=packets,
+                    possible_causes=['对端 SIP 栈事务处理不完整',
+                                     'BYE 的响应方向未被抓包'],
+                    recommendations=['要求对端修复 BYE 事务响应',
+                                     '检查是否只是抓包未覆盖响应方向'],
+                ))
+            else:
+                out.append(Diagnostic(
+                    rule_id='SIP-007',
+                    severity=WARNING,
+                    evidence_level=SUSPECTED,
+                    title='会话结束事务未正常完成',
+                    description=('本次抓包观察到 BYE 请求，但未观察到与该 BYE 匹配的最终响应，'
+                                 '会话结束事务未正常完成；也可能是抓包未覆盖响应方向。'),
+                    session_id=sid, device_id=dev,
+                    timestamp=s.get('end_time'),
+                    evidence={'bye_time': s.get('end_time'), 'bye_response_code': None,
+                              'end_reason': 'abnormal', 'call_ids': call_ids},
+                    related_packet_ids=packets,
+                    possible_causes=['对端未处理 BYE 事务',
+                                     'BYE 的响应方向未被抓包'],
+                    recommendations=['核对抓包时间范围与响应方向',
+                                     '确认对端是否收到了 BYE 并回复'],
+                ))
     return out
 
 
@@ -1309,6 +1344,7 @@ def _parse_diagnostics(groups: dict) -> list:
                 related_packet_ids=list(entry['packets']),
                 evidence={'errors': list(entry['samples']),
                           'error_kinds': list(kinds), 'count': count,
+                          'packets': list(entry['packets']),
                           'parse_limitation': True},
                 possible_causes=['抓包截断或只抓到报文片段',
                                  '报文格式与本解析器支持的 SIP 变体不同'],
@@ -1326,12 +1362,69 @@ def _parse_diagnostics(groups: dict) -> list:
                 session_id=session_id, timestamp=entry['timestamp'],
                 related_packet_ids=list(entry['packets']),
                 evidence={'errors': list(entry['samples']),
-                          'error_kinds': list(kinds), 'count': count},
+                          'error_kinds': list(kinds), 'count': count,
+                          'packets': list(entry['packets'])},
                 possible_causes=['对端发送了不符合 SIP 语法的报文',
                                  '抓包内容不完整导致字段缺失'],
                 recommendations=['打开关联报文核对原文',
                                  '核对对端 SIP 栈的报文生成逻辑'],
             ))
+    return out
+
+
+# SDP-002 的证据字段：精确关联与弱关联共用同一套字段，
+# 这样根因推理（root_cause）读证据的方式保持不变。
+_SDP002_EVIDENCE_KEYS = ('transport', 'ports', 'addresses',
+                         'negotiated_address', 'negotiated_transport',
+                         'negotiated_port')
+
+
+def _negotiation_comparison(session: dict, stream: dict) -> dict:
+    """比较 SDP 协商值与实际捕获到的媒体端点。
+
+    comparable 表示两侧信息齐全、可以做比较：协商地址缺失或为 0.0.0.0
+    （未指定）时不算 —— 那属于协商缺失，由其它规则负责。
+    """
+    expected = session.get('negotiated_transport')
+    port = session.get('negotiated_port')
+    ports = [stream.get('source_port'), stream.get('destination_port')]
+    address = session.get('negotiated_ip')
+    endpoints = [stream.get('source_ip'), stream.get('destination_ip')]
+    try:
+        ip = ip_address(address)
+        address_differs = (not ip.is_unspecified and all(endpoints)
+                           and ip not in [ip_address(v) for v in endpoints])
+    except ValueError:
+        ip = None
+        address_differs = False
+    return {
+        'transport': stream.get('transport'),
+        'ports': ports,
+        'addresses': endpoints,
+        'negotiated_address': address,
+        'negotiated_transport': expected,
+        'negotiated_port': port,
+        'mismatch': bool(expected and stream.get('transport')
+                         and expected != stream['transport']),
+        'address_differs': address_differs,
+        'port_mismatch': bool(port and not (port == 9 and expected == 'TCP')
+                              and all(p is not None for p in ports)
+                              and port not in ports),
+        'comparable': bool(ip is not None and not ip.is_unspecified
+                           and all(endpoints)),
+    }
+
+
+def _packet_ids(messages, limit: int = 5) -> list:
+    """取前若干个报文号，去重并保序。"""
+    out = []
+    for msg in messages:
+        packet = msg.get('packet_number')
+        if packet is None or packet in out:
+            continue
+        out.append(packet)
+        if len(out) >= limit:
+            break
     return out
 
 
@@ -1402,7 +1495,7 @@ def _observations(sessions, streams, messages, capture_end):
                          '若为同一会话内的合法再邀请，CSeq 会不同，可据此排除。'
                          % (method, len(copies))),
             session_id=session_id, timestamp=copies[0].get('timestamp'),
-            related_packet_ids=[m['packet_number'] for m in copies[:5] if m.get('packet_number')],
+            related_packet_ids=_packet_ids(copies),
             evidence={'kind': 'duplicate', 'method': method,
                       'observations': len(copies), 'endpoints': list(endpoints),
                       'via_branches': sorted({b for b in by_call.values() for b in b if b}),
@@ -1456,7 +1549,7 @@ def _observations(sessions, streams, messages, capture_end):
                                      '如怀疑重复发起请对照重传间隔与报文原文。'
                                      % len(copies)),
                         session_id=common['session_id'], timestamp=copies[0].get('timestamp'),
-                        related_packet_ids=[m['packet_number'] for m in copies[:5] if m.get('packet_number')],
+                        related_packet_ids=_packet_ids(copies),
                         evidence={**evidence, 'kind': 'retransmission',
                                   'observations': len(copies), 'endpoints': list(endpoints),
                                   'intervals_s': intervals,
@@ -1467,28 +1560,31 @@ def _observations(sessions, streams, messages, capture_end):
     for st in streams:
         common = dict(session_id=st.get('session_id'), stream_id=st.get('id'))
         session = by_id.get(st.get('session_id')) or {}
+        comparison = _negotiation_comparison(session, st)
+        differs = (comparison['mismatch'] or comparison['address_differs']
+                   or comparison['port_mismatch'])
         if st.get('link_mode') == 'exact':
-            expected = session.get('negotiated_transport')
-            port = session.get('negotiated_port')
-            ports = [st.get('source_port'), st.get('destination_port')]
-            mismatch = expected and st.get('transport') and expected != st['transport']
-            address = session.get('negotiated_ip')
-            endpoints = [st.get('source_ip'), st.get('destination_ip')]
-            try:
-                ip = ip_address(address)
-                address_differs = not ip.is_unspecified and all(endpoints) and ip not in [ip_address(v) for v in endpoints]
-            except ValueError:
-                ip = None
-                address_differs = False
-            port_mismatch = (port and not (port == 9 and expected == 'TCP')
-                             and all(p is not None for p in ports) and port not in ports)
-            if mismatch or address_differs or port_mismatch:
+            if differs:
                 yield Diagnostic(rule_id='SDP-002', severity='warning', evidence_level='suspected',
                                  title='已关联媒体流的端点或传输方式与协商值不同',
                              description='SSRC 已精确关联。可对照协商值与捕获的源、目的端点核查差异。',
-                                 evidence={'transport':st.get('transport'), 'ports':ports, 'addresses':endpoints,
-                                           'negotiated_address':address,
-                                           'negotiated_transport':expected, 'negotiated_port':port}, **common)
+                             evidence={k: comparison[k] for k in _SDP002_EVIDENCE_KEYS}, **common)
+        elif comparison['comparable'] and differs:
+            # 协商值与实际端点对不上，往往正是"关联不上"的原因本身：
+            # 只在精确关联分支里比较，就永远看不到这类场景。
+            # 弱关联只是"附近恰好有这条流"，证据强度有限：只作疑似，
+            # 且必须在描述里说明关联方式是弱的。
+            # 协商地址未指定（0.0.0.0）或缺失、实际端点缺失时不报 ——
+            # 那属于协商缺失/抓包范围，由其它规则负责。
+            yield Diagnostic(rule_id='SDP-002', severity='warning', evidence_level='suspected',
+                             title='弱关联媒体流的端点与协商值不一致',
+                             description=('该媒体流仅与本会话弱关联（link_mode=%s），'
+                                          '其端点与 SDP 协商值不同。'
+                                          '关联关系本身不牢靠，差异可能来自关联错误，'
+                                          '也可能就是真实的协商不一致，需人工核对。'
+                                          % (st.get('link_mode') or 'weak')),
+                             evidence={**{k: comparison[k] for k in _SDP002_EVIDENCE_KEYS},
+                                       'link_mode': st.get('link_mode')}, **common)
         # Ignore partial edge buckets. Require a sustained change across complete adjacent buckets.
         samples = (st.get('bitrate_samples') or [])[1:-1]
         for index in range(3, len(samples)-2):

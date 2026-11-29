@@ -32,7 +32,12 @@ def test_repeated_requests_and_orphan_responses():
     assert not matches('SIP-004', messages=[message(source_ip=None)]*4)
     event, = matches('SIP-004', messages=[other] + [req]*4)
     assert event.evidence['observations'] == 4 and 16 not in event.related_packet_ids
-    assert not matches('SIP-004', messages=[req]*3 + [message(via_branch='another')])
+    # 事务标识不同（Via 分支不同）= 请求被重新发起，不是同一事务的重传：
+    # 属于真正的重复请求，应给出 warning/suspected。
+    duplicate, = matches('SIP-004', messages=[req]*3 + [message(via_branch='another')])
+    assert duplicate.severity == 'warning'
+    assert duplicate.evidence_level == 'suspected'
+    assert duplicate.evidence['kind'] == 'duplicate'
     assert not matches('SIP-004', messages=[message(method='ACK')]*4)
     response = message(is_request=False, status_code=200)
     assert not matches('SIP-005', messages=[response,req])

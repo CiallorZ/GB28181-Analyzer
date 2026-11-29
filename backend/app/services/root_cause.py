@@ -30,7 +30,7 @@ def _families_for_root(root_stage: str) -> frozenset:
     return frozenset(families)
 
 
-_NEGOTIATION_FAMILIES = _families_for_root('negotiation')
+_NEGOTIATION_RULES = frozenset(rule_meta.rules_for_root('negotiation'))
 _QUALITY_FAMILIES = _families_for_root('media_quality')
 _CODEC_FAMILIES = _families_for_root('codec')
 
@@ -80,6 +80,17 @@ def _confirmed(d) -> bool:
 
 def _is_problem(d) -> bool:
     return _text(_field(d, 'severity')) in ('critical', 'warning')
+
+
+def _is_parser_limitation(d) -> bool:
+    """解析器局限（抓包截断/格式差异）不能作为已确认根因。
+
+    SIP-006 的解析错误里，"解析器没能识别"只说明工具没看懂这段报文，
+    不等于对端发了非法报文。诊断里用 parse_limitation 标记这一类，
+    根因推理时一律排除。
+    """
+    ev = _evidence(d)
+    return bool(ev.get('parse_limitation'))
 
 
 def _sorted(diagnostics) -> list:
@@ -230,11 +241,15 @@ def build_root_cause(diagnostics, sessions, streams, stats, limits) -> dict:
             '核对抓包点、过滤条件和时间窗，在信令与媒体路径上补抓')
 
     # 2. 信令：需要失败会话 + 已确认的 SIP 失败诊断。
+    #    只认真正指向"信令事务失败"的诊断：解析器局限（工具没看懂报文）
+    #    以及 info/insufficient 的观察项都不能当信令根因。
     for session in session_list:
         if _text(_field(session, 'signal_status')) == 'success':
             continue
         for d in diags:
-            if not _rule(d).startswith('SIP-') or not _confirmed(d) or not _matches(d, session):
+            if (not _rule(d).startswith('SIP-') or not _confirmed(d)
+                    or not _matches(d, session) or _is_parser_limitation(d)
+                    or not _is_problem(d)):
                 continue
             steps = [_signal_step(session), _sdp_step(session),
                      _title(d, 'SIP 失败响应')]
@@ -254,9 +269,13 @@ def build_root_cause(diagnostics, sessions, streams, stats, limits) -> dict:
                                      for d in diags)]
     if no_media_sessions:
         for session in no_media_sessions:
+            # 只认真正指向「协商」环节的规则：族名会跨阶段重名
+            # （SIP-006 与 SDP-004 同属 malformed），按族名挑会把信令解析
+            # 问题误当成协商不一致。解析器局限一律排除。
             mismatches = [d for d in diags
-                          if rule_meta.family_of(_rule(d)) in _NEGOTIATION_FAMILIES
-                          and _confirmed(d) and _matches(d, session)]
+                          if _rule(d) in _NEGOTIATION_RULES
+                          and _confirmed(d) and _matches(d, session)
+                          and not _is_parser_limitation(d)]
             if not mismatches:
                 continue
             steps = [_signal_step(session), _sdp_step(session)]
