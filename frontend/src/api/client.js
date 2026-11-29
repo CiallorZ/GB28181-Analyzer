@@ -86,7 +86,7 @@ function translateValidationIssue(issue) {
   return label ? `${label}填写有误，请检查后重试` : '请求参数有误，请检查后重试'
 }
 
-function translateValidationDetail(detail) {
+export function translateValidationDetail(detail) {
   if (typeof detail === 'string') return detail
   if (Array.isArray(detail)) {
     const issues = detail.filter(i => i && typeof i === 'object')
@@ -125,9 +125,11 @@ client.interceptors.response.use(
 )
 
 // 上传上限由后端下发（/health 或 /storage/usage 的 max_upload_mb），后端未
-// 下发该字段时默认 2048 MB（与后端 MAX_UPLOAD_MB 默认值一致）。结果缓存一次，
-// 避免每次上传都多打请求；后端同事加字段后无需改前端。
+// 下发该字段时默认 2048 MB（与后端 MAX_UPLOAD_MB 默认值一致）。结果缓存 5 分钟，
+// 避免每次上传都多打请求；后端改 MAX_UPLOAD_MB 并重启后，已打开的页面最多 5 分钟
+// 就会重新请求，不会一直沿用旧值。
 const DEFAULT_MAX_UPLOAD_MB = 2048
+const MAX_UPLOAD_MB_TTL_MS = 5 * 60 * 1000
 
 function readMaxUploadMb(data) {
   if (!data || typeof data !== 'object') return null
@@ -146,8 +148,11 @@ function readMaxUploadMb(data) {
 }
 
 let maxUploadMbPromise = null
+let maxUploadMbCachedAt = 0
 export function getMaxUploadMb() {
-  if (!maxUploadMbPromise) {
+  const now = Date.now()
+  if (!maxUploadMbPromise || now - maxUploadMbCachedAt >= MAX_UPLOAD_MB_TTL_MS) {
+    maxUploadMbCachedAt = now
     maxUploadMbPromise = (async () => {
       try {
         const health = await client.get('/health').then(r => r.data)
@@ -226,6 +231,7 @@ export const api = {
   cancel: (id) => client.post(`/tasks/${id}/cancel`).then(r => r.data),
   deleteTask: (id) => client.delete(`/tasks/${id}`),
   storageUsage: () => client.get('/tasks/storage/usage').then(r => r.data),
+  storageAudit: () => client.get('/tasks/storage/audit').then(r => r.data),
   storagePurge: (keep) => client.post('/tasks/storage/purge',
     null, { params: keep != null ? { keep } : {} }).then(r => r.data),
   storagePurgeAll: () => client.delete('/tasks/storage/all').then(r => r.data),
