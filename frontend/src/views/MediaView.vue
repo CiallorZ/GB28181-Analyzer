@@ -10,7 +10,10 @@ import PageNav from '../components/PageNav.vue'
 import VideoPlayer from '../components/VideoPlayer.vue'
 import { useTaskStore } from '../stores/task'
 import { cachedLoad, cacheKey, set, taskRevision } from '../utils/taskCache'
-import { captureForVideo, frameIndexSummary, seekForCapture } from '../utils/frameIndex'
+import {
+  captureForVideo, chartTsForFrame, frameIndexSummary, seekForChartTime,
+  streamOrigin
+} from '../utils/frameIndex'
 
 const store = useTaskStore()
 const streams = shallowRef([])
@@ -22,11 +25,15 @@ const previewStream = computed(() =>
   streams.value.find(stream => stream.id === previewId.value) ??
   streams.value.find(stream => stream.has_rebuilt_video) ?? streams.value[0]
 )
-const link = ref({ streamId: null, captureTs: null })
+const link = ref({ streamId: null, chartTs: null, relativeTs: null })
 const videoSeek = ref(null)
 const linkStatus = ref('')
 const linkIndexSummary = computed(() =>
   frameIndexSummary(previewStream.value?.extra?.frame_index))
+
+function streamSeriesName(stream) {
+  return stream.ssrc == null ? '流 #' + stream.id : '0x' + stream.ssrc.toString(16)
+}
 
 function seriesStreams() {
   return streams.value.filter(stream => (stream[activeMetric.value] || []).length)
@@ -34,20 +41,30 @@ function seriesStreams() {
 
 function onChartClick(params) {
   if (activeMetric.value === 'gap') return
-  const stream = seriesStreams()[params.seriesIndex]
+  // 命中区散点与折线同名（后缀仅用于区分），按名称回查流，避免
+  // seriesIndex 因“折线 + 命中区”配对而错位。
+  const name = String(params.seriesName || '').replace(/ 命中区$/, '')
+  const stream = streams.value.find(item => streamSeriesName(item) === name)
+    || seriesStreams()[Math.floor(Number(params.seriesIndex) / 2)]
   if (!stream) return
   const value = Array.isArray(params.value) ? params.value[0] : params.value
-  const captureTs = Number(value)
-  if (!Number.isFinite(captureTs)) return
+  const chartTs = Number(value)
+  if (!Number.isFinite(chartTs)) return
+  const index = stream.extra?.frame_index
+  const relative = chartTs - streamOrigin(index, stream)
   previewId.value = stream.id
-  link.value = { streamId: stream.id, captureTs }
-  const seek = seekForCapture(stream.extra?.frame_index, captureTs)
-  if (seek) {
+  link.value = { streamId: stream.id, chartTs, relativeTs: relative }
+  const seek = seekForChartTime(index, stream, chartTs)
+  if (!stream.has_rebuilt_video) {
+    videoSeek.value = null
+    linkStatus.value = `曲线 ${chartTs.toFixed(3)}s（流内 ${relative.toFixed(3)}s）· 该流没有重建视频，只高亮曲线时间点`
+  } else if (seek) {
     videoSeek.value = { time: seek.time, nonce: Date.now() }
-    linkStatus.value = `曲线 ${captureTs.toFixed(3)}s → 视频 ${seek.time.toFixed(3)}s`
+    linkStatus.value = `曲线 ${chartTs.toFixed(3)}s（流内 ${relative.toFixed(3)}s）→ 视频 ${seek.time.toFixed(3)}s`
+    if (index?.truncated) linkStatus.value += ' · 帧索引已截断'
   } else {
     videoSeek.value = null
-    linkStatus.value = stream.extra?.frame_index?.frames?.length
+    linkStatus.value = index?.frames?.length
       ? '该帧没有视频时间映射，无法定位画面'
       : '该流没有帧索引（旧任务需重新分析），只高亮曲线'
   }
@@ -60,15 +77,16 @@ function onVideoTime(seconds) {
   if (link.value.streamId && link.value.streamId !== stream.id) return
   const hit = captureForVideo(stream.extra?.frame_index, seconds)
   if (!hit) return
-  if (link.value.captureTs != null && Math.abs(link.value.captureTs - hit.time) < 0.02) return
-  link.value = { streamId: stream.id, captureTs: hit.time }
-  linkStatus.value = `视频 ${seconds.toFixed(3)}s → 抓包 ${hit.time.toFixed(3)}s`
+  if (link.value.relativeTs != null && Math.abs(link.value.relativeTs - hit.time) < 0.02) return
+  const chartTs = chartTsForFrame(stream.extra?.frame_index, stream, hit.frame)
+  link.value = { streamId: stream.id, chartTs, relativeTs: hit.time }
+  linkStatus.value = `视频 ${seconds.toFixed(3)}s → 抓包 ${chartTs.toFixed(3)}s`
   render()
 }
 
 watch(previewId, id => {
   if (link.value.streamId && link.value.streamId !== id) {
-    link.value = { streamId: null, captureTs: null }
+    link.value = { streamId: null, chartTs: null, relativeTs: null }
     videoSeek.value = null
     linkStatus.value = ''
     render()
@@ -153,20 +171,35 @@ function render() {
     return
   }
   const metric = activeMetric.value
-  const linkedTs = link.value.streamId != null ? link.value.captureTs : null
-  const series = streams.value.flatMap((st, i) => st[metric].length ? [{
-    name: st.ssrc == null ? '流 #' + st.id : '0x' + st.ssrc.toString(16),
-    type: 'line', showSymbol: false,
-    itemStyle: { color: PALETTE[i % PALETTE.length] },
-    lineStyle: { width: 2, color: PALETTE[i % PALETTE.length] },
-    data: st[metric],
-    markLine: linkedTs != null && link.value.streamId === st.id ? {
-      silent: true, symbol: 'none', animation: false,
-      label: { show: true, formatter: '联动', color: C.info, fontSize: 10 },
-      lineStyle: { color: C.info, width: 1, type: 'solid' },
-      data: [{ xAxis: linkedTs }]
-    } : undefined
-  }] : [])
+  const linkedTs = link.value.streamId != null ? link.value.chartTs : null
+  const series = streams.value.flatMap((st, i) => {
+    if (!st[metric].length) return []
+    const name = streamSeriesName(st)
+    return [{
+      name,
+      type: 'line', showSymbol: false,
+      itemStyle: { color: PALETTE[i % PALETTE.length] },
+      lineStyle: { width: 2, color: PALETTE[i % PALETTE.length] },
+      data: st[metric],
+      triggerLineEvent: true,
+      emphasis: { focus: 'series' },
+      markLine: linkedTs != null && link.value.streamId === st.id ? {
+        silent: true, symbol: 'none', animation: false,
+        label: { show: true, formatter: '联动', color: C.info, fontSize: 10 },
+        lineStyle: { color: C.info, width: 1, type: 'solid' },
+        data: [{ xAxis: linkedTs }]
+      } : undefined
+    }, {
+      // 透明命中区：折线本身在 ECharts 中命中范围很窄，数据点散点提供
+      // 12px 可点击区域，同时保留 triggerLineEvent 的整线点击能力。
+      name: name + ' 命中区',
+      type: 'scatter', symbolSize: 12, z: 10,
+      itemStyle: { color: 'rgba(0,0,0,0.001)' },
+      emphasis: { disabled: true },
+      tooltip: { show: false },
+      data: st[metric]
+    }]
+  })
 
   chart('c-' + metric, {
     backgroundColor: 'transparent',
@@ -179,7 +212,7 @@ function render() {
     legend: {
       top: 0, right: 0, itemWidth: 8, itemHeight: 8,
       textStyle: { color: C.dim, fontSize: 11 },
-      data: series.map(s => s.name)
+      data: series.filter(entry => !entry.name.endsWith(' 命中区')).map(s => s.name)
     },
     xAxis: {
       type: 'value', name: '秒',

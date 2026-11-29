@@ -1,8 +1,9 @@
 /** @vitest-environment jsdom */
 import { describe, expect, it } from 'vitest'
 import {
-  captureForVideo, frameIndexSummary, nearestFrameByCapture,
-  nearestFrameByVideo, seekForCapture
+  captureForVideo, chartTsForFrame, frameIndexSummary, nearestFrameByCapture,
+  nearestFrameByVideo, relativeCaptureTs, seekForCapture, seekForChartTime,
+  streamOrigin
 } from '../src/utils/frameIndex'
 
 const index = {
@@ -27,6 +28,16 @@ describe('frame index linkage', () => {
   it('maps capture time to a video seek and back', () => {
     expect(seekForCapture(index, 0.08)).toEqual({ frame: index.frames[2], time: 0.08 })
     expect(captureForVideo(index, 1.51).time).toBe(1.5)
+  })
+
+  it('converts between absolute chart time and stream-relative frame time', () => {
+    const shifted = { ...index, stream_start: 42.5 }
+    const stream = { start_time: 42.5 }
+    expect(streamOrigin(shifted, stream)).toBe(42.5)
+    expect(relativeCaptureTs(shifted, stream, 42.58)).toBeCloseTo(0.08)
+    expect(seekForChartTime(shifted, stream, 42.58)).toMatchObject({ time: 0.08 })
+    expect(chartTsForFrame(shifted, stream, index.frames[3])).toBe(44.0)
+    expect(seekForChartTime(index, { start_time: 0 }, 0.08)?.time).toBe(0.08)
   })
 
   it('degrades gracefully without an index', () => {

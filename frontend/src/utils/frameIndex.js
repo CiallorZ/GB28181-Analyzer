@@ -40,6 +40,24 @@ export function nearestFrameByVideo(index, videoTs) {
       ? frame : best, null)
 }
 
+export function streamOrigin(index, stream) {
+  const value = index?.stream_start ?? stream?.start_time
+  return Number.isFinite(Number(value)) ? Number(value) : 0
+}
+
+/** 曲线 x 轴是抓包绝对秒，帧索引 capture_ts 相对流起点。 */
+export function relativeCaptureTs(index, stream, chartTs) {
+  return Number(chartTs) - streamOrigin(index, stream)
+}
+
+export function chartTsForFrame(index, stream, frame) {
+  return streamOrigin(index, stream) + Number(frame?.capture_ts || 0)
+}
+
+export function seekForChartTime(index, stream, chartTs) {
+  return seekForCapture(index, relativeCaptureTs(index, stream, chartTs))
+}
+
 export function seekForCapture(index, captureTs) {
   const frame = nearestFrameByCapture(index, captureTs)
   return frame && frame.video_ts != null

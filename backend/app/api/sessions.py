@@ -316,7 +316,7 @@ def task_media_quality(task_id: int, db: Session = Depends(get_db)):
     """One task-scoped read of streams and one ordered read of their chart points."""
     st = MediaStream
     rows = db.execute(select(
-        st.id, st.session_id, st.ssrc, st.transport, st.packet_count, st.byte_count,
+        st.id, st.session_id, st.ssrc, st.transport, st.start_time, st.packet_count, st.byte_count,
         st.avg_bitrate, st.jitter_avg, st.jitter_max, st.seq_gap_packets,
         st.out_of_order_count, st.duplicate_count, st.max_gap, st.duration, st.extra,
         st.source_port, st.destination_port, st.codec, st.width, st.height,
