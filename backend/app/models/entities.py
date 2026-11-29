@@ -103,6 +103,9 @@ class AnalysisTask(Base):
     started_at: Mapped[datetime | None] = mapped_column(DateTime)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime)
     error_message: Mapped[str | None] = mapped_column(Text)
+    # 机器可读的错误分类：前端据此给出针对性处置建议（装工具 / 换抓包 / 重试），
+    # 而不是靠匹配中文文案。
+    error_code: Mapped[str | None] = mapped_column(String(40), index=True)
 
     # 分析参数（列如是否解码视频、是否生成报告）
     configuration: Mapped[dict] = mapped_column(JSON, default=dict)
@@ -192,6 +195,10 @@ class PacketIndex(Base):
         Index('ix_packet_task_protocol', 'task_id', 'protocol'),
         Index('ix_packet_task_srcport', 'task_id', 'source_port'),
         Index('ix_packet_task_dstport', 'task_id', 'destination_port'),
+        # 报文↔媒体流回填按五元组 + 时间窗过滤，缺这个复合索引时
+        # 每条流都要全表扫描一次报文表（O(流数 × 报文数)）。
+        Index('ix_packet_flow', 'task_id', 'source_ip', 'source_port',
+              'destination_ip', 'destination_port'),
     )
 
 
