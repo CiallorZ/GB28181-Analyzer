@@ -830,6 +830,7 @@ watch(openSections, () => nextTick(renderCharts), { deep: true })
         :streams="streams" :events="diagnostics" :metrics="metrics" :metrics-error="metricsError" :metrics-pending="metricsPending"
         :packets="packets" :packet-total="packetTotal" :expanded="expandedReport"
         @expand="toggleReport" />
+
       <template v-if="expandedReport">
       <!-- 进度导航 -->
       <nav class="spy glass-panel">

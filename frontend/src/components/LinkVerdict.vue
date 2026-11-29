@@ -1,0 +1,390 @@
+<script setup>
+/**
+ * 点播链路判定：把 SIP→协商→媒体→编码 四环节的状态排在一条链上。
+ *
+ * 之前工作台是自上而下的"结果瀑布"，读者需要自己把散落在各段的结论
+ * 拼成"卡在哪一环"。这里把判定链提到最前面：每个环节直接给出状态、
+ * 一句话结论和对应规则，让问题在第一屏就暴露。
+ *
+ * 环节状态来自后端 verdict.stages（规则结论），缺失时退化为按汇总统计
+ * 推导的概览，并明确标注"非规则结论"。
+ */
+import { computed } from 'vue'
+import AppIcon from './AppIcon.vue'
+
+const props = defineProps({
+  stages: { type: Array, default: () => [] },
+  derived: { type: Boolean, default: false },
+  rootCause: { type: Object, default: null },
+  actions: { type: Array, default: () => [] }
+})
+
+const STATE = {
+  ok: { label: '正常', tone: 'ok', icon: 'check' },
+  attention: { label: '需关注', tone: 'warn', icon: 'warning' },
+  blocked: { label: '阻断', tone: 'crit', icon: 'warning' },
+  observation: { label: '待观察', tone: 'info', icon: 'info' },
+  unknown: { label: '未知', tone: 'unknown', icon: 'info' }
+}
+
+const LINK_ORDER = ['signal', 'negotiation', 'media', 'codec']
+
+const LINK_LABEL = {
+  signal: '信令事务',
+  negotiation: 'SDP 协商',
+  media: '媒体链路',
+  codec: '编码与画面'
+}
+
+const links = computed(() => {
+  const list = props.stages || []
+  const byKey = {}
+  list.forEach(s => { if (s && s.key) byKey[s.key] = s })
+  return LINK_ORDER.map(key => {
+    const stage = byKey[key]
+    const state = STATE[stage?.status] || STATE.unknown
+    return {
+      key,
+      name: stage?.label || LINK_LABEL[key],
+      state,
+      summary: stage?.summary || '未观察到该环节数据',
+      evidence: (stage?.rule_ids || []).join(' · '),
+      derived: !stage
+    }
+  })
+})
+
+const brokenCount = computed(() =>
+  links.value.filter(l => l.state.tone === 'crit').length)
+const attentionCount = computed(() =>
+  links.value.filter(l => l.state.tone === 'warn').length)
+
+const chain = computed(() =>
+  Array.isArray(props.rootCause?.chain) ? props.rootCause.chain : [])
+
+const actions = computed(() => {
+  const list = props.actions
+  return Array.isArray(list) ? list.filter(a => typeof a === 'string' && a.trim()).slice(0, 4) : []
+})
+
+const confidenceLabel = computed(() => ({
+  confirmed: '已确认',
+  suspected: '疑似 · 需复核',
+  insufficient: '证据不足'
+}[props.rootCause?.confidence] || '待复核'))
+</script>
+
+<template>
+  <section class="chain-block" aria-labelledby="chain-title">
+    <div class="chain-head">
+      <h2 id="chain-title" class="chain-title">点播链路判定</h2>
+      <span class="chain-note">
+        <template v-if="derived">由任务汇总推导 · 非规则结论</template>
+        <template v-else>逐环节核对 · 状态来自规则结论</template>
+      </span>
+      <span class="spacer"></span>
+      <span v-if="brokenCount" class="chain-tally crit">{{ brokenCount }} 环节阻断</span>
+      <span v-else-if="attentionCount" class="chain-tally warn">{{ attentionCount }} 环节需关注</span>
+      <span v-else class="chain-tally ok">全链路正常</span>
+    </div>
+
+    <ol class="chain-links">
+      <li v-for="l in links" :key="l.key" class="chain-link" :class="l.state.tone">
+        <div class="chain-link-top">
+          <span class="chain-link-name">{{ l.name }}</span>
+          <span class="chain-link-state">
+            <AppIcon :name="l.state.icon" />{{ l.state.label }}
+          </span>
+        </div>
+        <p class="chain-link-sum">{{ l.summary }}</p>
+        <p v-if="l.evidence" class="chain-link-ev">{{ l.evidence }}</p>
+        <p v-else class="chain-link-ev chain-link-none">—</p>
+      </li>
+    </ol>
+
+    <!-- 根因链与下一步检查：说明"为什么"和"接下来做什么" -->
+    <div v-if="rootCause || actions.length" class="chain-detail">
+      <section v-if="rootCause" class="chain-panel">
+        <header class="chain-panel-head">
+          <span class="chain-panel-title">根因链</span>
+          <span class="chain-panel-tag" :class="rootCause.confidence">
+            {{ confidenceLabel }}
+          </span>
+        </header>
+        <ol v-if="chain.length" class="chain-steps">
+          <li v-for="(step, i) in chain" :key="i" :class="{ 'chain-step-break': i === chain.length - 1 && chain.length > 1 }">
+            {{ step }}
+          </li>
+        </ol>
+        <p v-else class="chain-panel-empty">尚未形成根因链，需补充覆盖信令与媒体路径的抓包。</p>
+        <p v-if="rootCause.next_check" class="chain-next">
+          下一步 · {{ rootCause.next_check }}
+        </p>
+      </section>
+
+      <section v-if="actions.length" class="chain-panel">
+        <header class="chain-panel-head">
+          <span class="chain-panel-title">下一步检查</span>
+          <span class="chain-panel-tag">{{ actions.length }} 项</span>
+        </header>
+        <ol class="chain-actions">
+          <li v-for="(action, i) in actions" :key="i">
+            <b>{{ i + 1 }}</b><span>{{ action }}</span>
+          </li>
+        </ol>
+      </section>
+    </div>
+  </section>
+</template>
+
+<style scoped>
+.chain-block { margin-bottom: 20px; }
+
+.chain-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.chain-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: .01em;
+  color: var(--text);
+}
+.chain-note { font-size: 11.5px; color: var(--text-4); }
+.chain-tally {
+  font-family: var(--font-data);
+  font-size: 11px;
+  font-weight: 650;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  color: var(--text-3);
+}
+.chain-tally.crit { background: var(--critical-soft); color: var(--critical); }
+.chain-tally.warn { background: var(--warning-soft); color: var(--warning); }
+.chain-tally.ok { background: var(--ok-soft); color: var(--ok); }
+
+.chain-links {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.chain-link {
+  position: relative;
+  min-width: 0;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 13px 14px 12px;
+  overflow: hidden;
+  transition: border-color var(--dur) var(--ease), transform var(--dur) var(--ease);
+}
+.chain-link::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 3px;
+  background: var(--unknown);
+}
+.chain-link.ok::before { background: var(--ok); }
+.chain-link.warn::before { background: var(--warning); }
+.chain-link.crit::before { background: var(--critical); }
+.chain-link:hover {
+  transform: translateY(-1px);
+  border-color: var(--line-2);
+}
+
+.chain-link-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.chain-link-name {
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.chain-link-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: .04em;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  color: var(--text-3);
+  white-space: nowrap;
+}
+.chain-link.ok .chain-link-state { background: var(--ok-soft); color: var(--ok); }
+.chain-link.warn .chain-link-state { background: var(--warning-soft); color: var(--warning); }
+.chain-link.crit .chain-link-state { background: var(--critical-soft); color: var(--critical); }
+.chain-link.info .chain-link-state { background: var(--info-soft); color: var(--info); }
+
+.chain-link-sum {
+  margin: 7px 0 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+.chain-link-ev {
+  margin: 8px 0 0;
+  font-family: var(--font-data);
+  font-size: 11px;
+  color: var(--text-4);
+  overflow-wrap: anywhere;
+}
+.chain-link-none { color: var(--text-4); }
+
+/* ---------- 根因链与下一步检查 ---------- */
+.chain-detail {
+  margin-top: 10px;
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 10px;
+}
+.chain-panel {
+  min-width: 0;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+.chain-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 14px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--line);
+}
+.chain-panel-title {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--text);
+}
+.chain-panel-tag {
+  font-size: 10.5px;
+  font-weight: 650;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  color: var(--text-3);
+  white-space: nowrap;
+}
+.chain-panel-tag.confirmed { background: var(--ok-soft); color: var(--ok); }
+.chain-panel-tag.suspected { background: var(--warning-soft); color: var(--warning); }
+.chain-panel-tag.insufficient { background: var(--surface-3); color: var(--text-3); }
+
+.chain-steps {
+  list-style: none;
+  margin: 0;
+  padding: 13px 14px 13px 14px;
+  counter-reset: cstep;
+}
+.chain-steps li {
+  position: relative;
+  counter-increment: cstep;
+  padding: 0 0 13px 30px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-2);
+}
+.chain-steps li::before {
+  content: counter(cstep);
+  position: absolute;
+  left: 0; top: 1px;
+  width: 19px; height: 19px;
+  border-radius: 50%;
+  display: grid; place-items: center;
+  font: 600 10.5px var(--font-data);
+  background: var(--surface-3);
+  color: var(--text-3);
+  border: 1px solid var(--line);
+}
+.chain-steps li::after {
+  content: "";
+  position: absolute;
+  left: 9px; top: 22px; bottom: 1px;
+  width: 1px;
+  background: var(--line);
+}
+.chain-steps li:last-child { padding-bottom: 0; }
+.chain-steps li:last-child::after { display: none; }
+.chain-step-break {
+  color: var(--text) !important;
+  font-weight: 550;
+}
+.chain-step-break::before {
+  background: var(--critical-soft);
+  color: var(--critical);
+  border-color: var(--critical);
+}
+
+.chain-panel-empty {
+  margin: 0;
+  padding: 13px 14px;
+  font-size: 12.5px;
+  color: var(--text-4);
+}
+.chain-next {
+  margin: 0;
+  padding: 10px 14px 12px;
+  font-size: 12px;
+  color: var(--text-3);
+  border-top: 1px solid var(--line);
+}
+
+.chain-actions {
+  list-style: none;
+  margin: 0;
+  padding: 13px 14px;
+  display: grid;
+  gap: 9px;
+}
+.chain-actions li {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  gap: 9px;
+  align-items: start;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-2);
+}
+.chain-actions b {
+  font: 600 10.5px var(--font-data);
+  color: var(--brand-lt);
+  background: var(--brand-soft);
+  border-radius: 4px;
+  width: 18px; height: 18px;
+  display: grid; place-items: center;
+  margin-top: 1px;
+}
+
+@media (max-width: 1100px) {
+  .chain-links { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .chain-detail { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 560px) {
+  .chain-links { grid-template-columns: minmax(0, 1fr); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chain-link { transition: none; }
+  .chain-link:hover { transform: none; }
+}
+</style>
