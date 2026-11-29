@@ -72,3 +72,40 @@ def test_iter_packets_exposes_offset_fields():
     # 偏移字段必须排在 SIP 字段之后，避免打乱 _load_sip 的字段下标
     assert capture.PACKET_FIELDS[-1] == 'frame.protocols'
     assert capture.SIP_FIELDS[0] == 'sip.CSeq'
+
+
+def test_offset_fields_are_probed_not_assumed():
+    """不同 tshark 版本的字段集不一致，不能假设偏移字段一定存在。
+
+    不支持时必须退回无偏移路径，而不是让 tshark 因未知字段报错退出。
+    """
+    class FakeResult:
+        stdout = ''
+
+    class FakeCompleted:
+        returncode = 0
+        stdout = ''
+
+    monkey = pytest.MonkeyPatch()
+    try:
+        # 模拟不支持偏移字段的 tshark
+        monkey.setattr(capture, '_run', lambda *a, **k: FakeCompleted())
+        monkey.setattr(capture, '_offset_fields_cache', None)
+        monkey.setattr(capture, 'TSHARK', '/usr/bin/tshark')
+        assert capture._supported_offset_fields() == []
+
+        # 模拟支持的 tshark：-G fields 输出中包含偏移字段
+        supported = '\n'.join([
+            'F\tframe.file_offset\tFrame file offset',
+            'F\tframe.cap_len\tFrame captured length',
+            'F\tframe.number\tFrame number',
+        ])
+
+        class FakeSupported:
+            stdout = supported
+
+        monkey.setattr(capture, '_run', lambda *a, **k: FakeSupported())
+        monkey.setattr(capture, '_offset_fields_cache', None)
+        assert capture._supported_offset_fields() == list(capture.OFFSET_FIELDS)
+    finally:
+        monkey.undo()
