@@ -40,9 +40,11 @@ const packets = Number(argValue('--packets', 50200))
 const sip = Number(argValue('--sip', 5000))
 // 仅用于演示“超限即失败”：默认按视口自动计算，CI 不传该参数。
 const rowsCap = Math.max(0, Number(argValue('--rows-cap', 0)) || 0)
-const PYTHON = resolve(ROOT, argValue('--python',
+const pythonArg = argValue('--python',
   existsSync(join(ROOT, 'backend', '.venv', 'Scripts', 'python.exe'))
-    ? 'backend/.venv/Scripts/python.exe' : 'python'))
+    ? 'backend/.venv/Scripts/python.exe' : 'python')
+// 带路径分隔符的按仓库相对路径解析；裸命令（CI 的 `python`）交给 PATH。
+const PYTHON = /[\\/]/.test(pythonArg) ? resolve(ROOT, pythonArg) : pythonArg
 // Windows 开发机用 Edge；GitHub Actions 的 ubuntu 镜像自带 Chrome。
 const EDGE = [process.env.EDGE_PATH,
   'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
