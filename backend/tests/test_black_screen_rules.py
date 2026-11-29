@@ -191,3 +191,33 @@ def test_sdp005_points_root_cause_at_negotiation():
         [_diag('SDP-005', severity='critical', level='confirmed', session_id=1)],
         [_session()], [_stream()], {'count': 100}, [])
     assert rc['failure_stage'] == 'negotiation'
+
+
+# ---------------- SIP-001 观察窗口保护 ----------------
+
+def test_sip001_is_info_when_capture_window_too_short():
+    """抓包只有 2 秒时不能断言"INVITE 没收到响应"。"""
+    events = diagnosis._check_signal(
+        [_session(signal_status='incomplete', start_time=0.0)], [], capture_end=2.0)
+    hits = [e for e in events if e.rule_id == 'SIP-001']
+    assert len(hits) == 1
+    assert hits[0].severity == 'info'
+    assert hits[0].evidence_level == 'insufficient'
+    assert hits[0].evidence['window_seconds'] == 2.0
+
+
+def test_sip001_stays_critical_when_window_is_long_enough():
+    events = diagnosis._check_signal(
+        [_session(signal_status='incomplete', start_time=0.0)], [], capture_end=60.0)
+    hits = [e for e in events if e.rule_id == 'SIP-001']
+    assert len(hits) == 1
+    assert hits[0].severity == 'critical'
+    assert hits[0].evidence_level == 'suspected'
+
+
+def test_sip001_without_capture_end_keeps_original_behaviour():
+    """拿不到抓包窗口时保持原判定，不因缺少信息而降级。"""
+    events = diagnosis._check_signal(
+        [_session(signal_status='incomplete', start_time=0.0)], [], capture_end=None)
+    hits = [e for e in events if e.rule_id == 'SIP-001']
+    assert hits and hits[0].severity == 'critical'

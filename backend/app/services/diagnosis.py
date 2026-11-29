@@ -174,7 +174,7 @@ def diagnose(task_data: dict) -> list[Diagnostic]:
             stream_by_session.setdefault(sid, []).append(s)
 
     # ---- 信令层规则 ----
-    out += _check_signal(sessions, messages)
+    out += _check_signal(sessions, messages, task_data.get('capture_end'))
 
     # ---- SDP 层规则 ----
     out += _check_sdp(sessions)
@@ -496,7 +496,8 @@ def _packets_of(messages: list, call_ids: list, predicate, limit: int = 5
     return ids
 
 
-def _check_signal(sessions: list, messages: list) -> list[Diagnostic]:
+def _check_signal(sessions: list, messages: list,
+                  capture_end: float | None = None) -> list[Diagnostic]:
     out = []
     for s in sessions:
         sid = s.get('id')
@@ -504,8 +505,39 @@ def _check_signal(sessions: list, messages: list) -> list[Diagnostic]:
         signal_status = s.get('signal_status')
         call_ids = s.get('call_ids') or []
 
-        # SIP-001 INVITE 无最终响应
-        if signal_status == 'incomplete':
+        # SIP-001 INVITE 无最终响应。
+        # 观察窗口太短时不能断言"没有响应"——抓包可能只是没覆盖到。
+        # SIP-002（REGISTER）已有同类保护，这里补齐 INVITE。
+        window = None
+        if capture_end is not None and s.get('start_time') is not None:
+            window = capture_end - s['start_time']
+        too_short = window is not None and window < 32
+
+        if signal_status == 'incomplete' and too_short:
+            out.append(Diagnostic(
+                rule_id='SIP-001',
+                severity=INFO,
+                evidence_level=INSUFFICIENT,
+                title='观察窗口内未见 INVITE 最终响应',
+                description=('设备 %s 的 INVITE 没有观察到最终响应，'
+                             '但本次抓包在该请求之后只覆盖了 %.1f 秒，'
+                             '不足以判断是设备未响应还是抓包未覆盖。'
+                             % (dev or '未知', window)),
+                session_id=sid, device_id=dev,
+                timestamp=s.get('start_time'),
+                evidence={'signal_status': signal_status,
+                          'call_ids': call_ids[:3],
+                          'window_seconds': round(window, 3)},
+                related_packet_ids=_packets_of(
+                    messages, call_ids,
+                    lambda m: m.get('is_request') and m.get('method') == 'INVITE',
+                    limit=3),
+                possible_causes=['抓包时长不足以覆盖响应',
+                                 '对端确实未响应'],
+                recommendations=['延长抓包时长后重新分析',
+                                 '在对端侧同时抓包确认'],
+            ))
+        elif signal_status == 'incomplete':
             out.append(Diagnostic(
                 rule_id='SIP-001',
                 severity=CRITICAL,
@@ -518,7 +550,9 @@ def _check_signal(sessions: list, messages: list) -> list[Diagnostic]:
                 session_id=sid, device_id=dev,
                 timestamp=s.get('start_time'),
                 evidence={'signal_status': signal_status,
-                          'call_ids': call_ids[:3]},
+                          'call_ids': call_ids[:3],
+                          'window_seconds': (round(window, 3)
+                                             if window is not None else None)},
                 related_packet_ids=_packets_of(
                     messages, call_ids,
                     lambda m: m.get('is_request') and m.get('method') == 'INVITE',
