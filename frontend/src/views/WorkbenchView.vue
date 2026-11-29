@@ -13,6 +13,7 @@ import { loadECharts } from '../utils/chartLoader'
 import { chartPalette } from '../utils/chartTheme'
 import { bindChartResize } from '../utils/chartResize'
 import { api } from '../api/client'
+import { metricTone, THRESHOLDS } from '../utils/metrics'
 import { useTaskStore } from '../stores/task'
 import { cachedLoad, cacheKey, clearTask, taskRevision } from '../utils/taskCache'
 import VideoPlayer from '../components/VideoPlayer.vue'
@@ -525,6 +526,10 @@ const ANALYSIS_STEPS = [
 
 /* ---------------- 派生数据 ---------------- */
 const summary = computed(() => overview.value?.summary || {})
+
+// 抖动判定阈值与媒体页、会话详情一致（utils/metrics），避免同一指标在不同页面颜色不同。
+const avgJitterTone = computed(() =>
+  metricTone(mediaStats.value?.avg_jitter, THRESHOLDS.jitterMs))
 const diagTotal = computed(() => {
   const d = summary.value.diagnostics || {}
   return (d.critical || 0) + (d.warning || 0) + (d.info || 0) + (d.unknown || 0)
@@ -954,10 +959,9 @@ watch(openSections, () => nextTick(renderCharts), { deep: true })
               </div>
               <div class="kpi-sub">所有流总和</div>
             </div>
-            <div class="kpi" :class="mediaStats.avg_jitter > 50 ? 'warning' : 'ok'">
+            <div class="kpi" :class="avgJitterTone">
               <div class="kpi-label">平均抖动</div>
-              <div class="kpi-value" :class="mediaStats.avg_jitter == null ? 'na'
-                : (mediaStats.avg_jitter > 50 ? 'warning' : 'ok')">
+              <div class="kpi-value" :class="avgJitterTone">
                 {{ mediaStats.avg_jitter != null ? mediaStats.avg_jitter : '—' }}
                 <span v-if="mediaStats.avg_jitter != null" class="kpi-unit">ms</span>
               </div>
