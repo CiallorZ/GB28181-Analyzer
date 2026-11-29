@@ -461,6 +461,76 @@ def test_cancel_terminates_owned_child_and_returns_slot(client, db, make_task, m
     assert client.get(endpoint).json()['stage'] == '已取消'
 
 
+def test_cancel_queued_tasks_frees_slot_immediately(client, db, make_task, monkeypatch):
+    """P0 走查：单 worker 跑 1 个任务，另 7 个排队任务全部取消后，
+    无需等运行任务结束即可提交新任务与重试已取消任务。
+
+    走查环境的队列上限允许 8 个登记（MAX_CONCURRENT_TASKS>=2 时
+    QUEUE_LIMIT=8），测试里把并发上限临时提到 8 来复现同一规模，
+    但运行器只给 1 个 worker，让 7 个任务真实排队。
+    """
+    from app.api import tasks as tasks_api
+    from app.services.task_runner import TaskRunner
+
+    fresh = TaskRunner(max_workers=1)
+    monkeypatch.setattr(tasks_api, 'runner', fresh)
+    monkeypatch.setattr(tasks_api.settings, 'MAX_CONCURRENT_TASKS', 8)
+    try:
+        started = threading.Event()
+        release = threading.Event()
+        ran = []
+        first_id = [None]
+
+        def fake_run(_db, task_id):
+            ran.append(task_id)
+            if task_id == first_id[0]:
+                started.set()
+                release.wait(10)
+
+        monkeypatch.setattr(analyzer, 'run_analysis', fake_run)
+
+        tasks = [make_task(name='T%d' % i, path=__file__) for i in range(8)]
+        first_id[0] = tasks[0].id
+        for t in tasks:
+            r = client.post('/api/v1/tasks/%d/analyze' % t.id)
+            assert r.status_code == 200, r.text
+        assert started.wait(5), '首个任务未启动'
+        assert fresh.pending_count() == 8
+        assert fresh.queued_count() == 7
+
+        for t in tasks[1:]:
+            r = client.post('/api/v1/tasks/%d/cancel' % t.id)
+            assert r.status_code == 200, r.text
+            assert r.json()['status'] == 'cancelled'
+        # 取消立即释放：运行器登记与 _running 占位都只剩运行中的 1 个
+        assert fresh.pending_count() == 1
+        assert fresh.queued_count() == 0
+        with tasks_api._run_lock:
+            assert list(tasks_api._running) == [tasks[0].id]
+        # DB 侧计数与运行器一致：只剩运行中的任务算活跃
+        assert client.get('/api/v1/tasks/active-count').json() == {'count': 1}
+
+        # 新任务与重试已取消任务都立即被接受，不用等运行任务结束
+        extra = make_task(name='新任务', path=__file__)
+        r = client.post('/api/v1/tasks/%d/analyze' % extra.id)
+        assert r.status_code == 200, r.text
+        r = client.post('/api/v1/tasks/%d/analyze' % tasks[1].id)
+        assert r.status_code == 200, r.text
+        assert fresh.pending_count() == 3
+        assert fresh.queued_count() == 2
+
+        release.set()
+        assert _wait_until(lambda: not _running_has(tasks[0].id))
+        assert _wait_until(lambda: not _running_has(extra.id))
+        assert _wait_until(lambda: not _running_has(tasks[1].id))
+        # 新任务与重试任务都真实执行过；被取消且未重试的没有执行
+        assert extra.id in ran and tasks[1].id in ran
+        assert all(t.id not in ran for t in tasks[2:])
+    finally:
+        release.set()
+        fresh.shutdown(wait=True)
+
+
 def test_task_without_tshark_reports_failure(client, db, make_task, monkeypatch):
     from app.parsers import capture
 
