@@ -53,23 +53,34 @@ def test_sip_001_points_at_invite():
     assert ev.related_packet_ids == [10]
 
 
-def test_sip_008_distinguishes_matching_failure_from_missing_response():
+def test_sip_007_and_sip_008_are_not_both_reported():
+    # 同一个事实（会话结束异常）只报一条：
+    # 看到 BYE 失败响应 -> SIP-008（具体状态码，可作已确认）；
+    # 只看到 BYE 请求 -> SIP-007（可能是抓包没覆盖响应方向，只作疑似）。
     request = _msg(30, method='BYE', is_request=True, cseq_number=2, via_branch='bye')
     wrong = _msg(31, method='BYE', status_code=481, cseq_number=3, via_branch='other')
     response = _msg(32, method='BYE', status_code=481, cseq_number=2, via_branch='bye')
 
-    for messages, expected_code, packets in [
-        ([request, wrong], None, [30]),
-        ([request, wrong, response], 481, [30, 32]),
-    ]:
-        events = d.diagnose({'sessions': [_session(end_reason='abnormal')],
-                             'streams': [], 'messages': messages})
-        event = next(x for x in events if x.rule_id == 'SIP-008')
-        assert event.evidence['bye_response_code'] == expected_code
-        assert event.related_packet_ids == packets
+    def rules(messages):
+        return {x.rule_id for x in d.diagnose(
+            {'sessions': [_session(end_reason='abnormal')],
+             'streams': [], 'messages': messages})}
+
+    # 没有匹配的失败响应：只有 SIP-007（没有 SIP-008）
+    assert 'SIP-007' in rules([request, wrong])
+    assert 'SIP-008' not in rules([request, wrong])
+    # 有匹配的失败响应：只有 SIP-008（没有 SIP-007）
+    assert 'SIP-008' in rules([request, wrong, response])
+    assert 'SIP-007' not in rules([request, wrong, response])
+
+    events = d.diagnose({'sessions': [_session(end_reason='abnormal')],
+                         'streams': [], 'messages': [request, wrong, response]})
+    event = next(x for x in events if x.rule_id == 'SIP-008')
+    assert event.evidence['bye_response_code'] == 481
+    assert event.related_packet_ids == [30, 32]
 
 
-def test_sip_008_points_at_bye():
+def test_sip_007_points_at_bye():
     out = d.diagnose({
         'sessions': [_session(end_reason='abnormal')],
         'streams': [],
@@ -78,8 +89,10 @@ def test_sip_008_points_at_bye():
             _msg(30, method='BYE', is_request=True),
         ],
     })
-    ev = next(x for x in out if x.rule_id == 'SIP-008')
+    ev = next(x for x in out if x.rule_id == 'SIP-007')
     assert ev.related_packet_ids == [30]
+    assert ev.evidence_level == 'suspected'
+    assert not [x for x in out if x.rule_id == 'SIP-008']
 
 
 def test_med_002_points_at_packet_after_gap():
