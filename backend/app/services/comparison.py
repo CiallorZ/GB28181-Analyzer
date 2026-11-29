@@ -52,11 +52,17 @@ def keys(row, layer, exact):
     return [key] if all(v is not None and v != '' for v in key) else []
 
 
-def align(left, right, layer):
-    """Index shared keys. Traverse each connected component once, including collisions."""
+def align(left, right, layer, allow_inferred=True):
+    """Index shared keys. Traverse each connected component once, including collisions.
+
+    allow_inferred=False 时只保留 Call-ID 精确对齐；跨抓包的设备/通道候选
+    必须由工程师在前端确认后才能进入快照。
+    """
     sides = [left, right]
     used = set()
     for exact in (True, False):
+        if not exact and not allow_inferred:
+            continue
         indexes = [defaultdict(list), defaultdict(list)]
         links = defaultdict(set)
         for side, rows in enumerate(sides):
@@ -191,7 +197,7 @@ def snapshot(sessions, streams, events, confirmed_pairs=None):
 
     auto_sessions = tuple([row for row in rows if row['id'] not in confirmed_ids[side]]
                           for side, rows in enumerate(sessions))
-    for method, aa, bb in align(*auto_sessions, 'sessions'):
+    for method, aa, bb in align(*auto_sessions, 'sessions', allow_inferred=False):
         record('sessions', method, aa, bb)
         if method in ('exact', 'inferred'):
             for sm, sa, sb in align(by_session[0].pop(aa[0]['id'], []),

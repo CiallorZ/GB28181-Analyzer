@@ -51,16 +51,19 @@ def _session_signals(session, streams):
     }
 
 
-def _interval(session):
+def _interval(session, origin=0.0):
     start = _v(session, 'start_time')
     end = _v(session, 'end_time')
     if start is None:
         return None
-    return (float(start), float(end if end is not None else start))
+    # session.start_time 是各抓包自己的相对时间；必须先加上抓包起点，
+    # 否则两份互相独立的抓包会因“0 秒都开始”被误配。
+    base = float(origin or 0.0)
+    return (base + float(start), base + float(end if end is not None else start))
 
 
-def _time_score(a, b):
-    ia, ib = _interval(a), _interval(b)
+def _time_score(a, b, origin_a=0.0, origin_b=0.0):
+    ia, ib = _interval(a, origin_a), _interval(b, origin_b)
     if not ia or not ib:
         return None, None
     if ia[0] <= ib[1] + WINDOW_SECONDS and ib[0] <= ia[1] + WINDOW_SECONDS:
@@ -85,8 +88,8 @@ def _brief(session, signals):
     }
 
 
-def _candidate(a, b, sa, sb):
-    delta, time_weight = _time_score(a, b)
+def _candidate(a, b, sa, sb, origin_a=0.0, origin_b=0.0):
+    delta, time_weight = _time_score(a, b, origin_a, origin_b)
     if delta is None:
         return None
     evidence = []
@@ -144,14 +147,24 @@ def _candidate(a, b, sa, sb):
     }
 
 
-def candidates(sessions_a, streams_a, sessions_b, streams_b, limit=20):
-    """返回排序后的候选，绝不自动写入对比快照。"""
+def candidates(sessions_a, streams_a, sessions_b, streams_b, limit=20,
+               origin_a=None, origin_b=None):
+    """返回排序后的候选，绝不自动写入对比快照。
+
+    origin_a/origin_b 是两份抓包的绝对起点（epoch 秒）。缺失时无法把
+    各自的相对时间换算到同一基准，直接返回空候选并说明原因。
+    """
+    if origin_a is None or origin_b is None:
+        return {'items': [], 'window_seconds': WINDOW_SECONDS,
+                'auto_bound': False,
+                'reason': '缺少抓包绝对起点，无法对齐两份抓包的相对时间；不生成候选'}
     sig_a = {_v(s, 'id'): _session_signals(s, streams_a) for s in sessions_a}
     sig_b = {_v(s, 'id'): _session_signals(s, streams_b) for s in sessions_b}
     items = []
     for a in sessions_a:
         for b in sessions_b:
-            item = _candidate(a, b, sig_a[_v(a, 'id')], sig_b[_v(b, 'id')])
+            item = _candidate(a, b, sig_a[_v(a, 'id')], sig_b[_v(b, 'id')],
+                              origin_a, origin_b)
             if item:
                 items.append(item)
     items.sort(key=lambda item: (-item['score'],
@@ -171,7 +184,7 @@ def candidates(sessions_a, streams_a, sessions_b, streams_b, limit=20):
             break
     reason = None
     if not kept:
-        overlap = any(_time_score(a, b)[0] is not None
+        overlap = any(_time_score(a, b, origin_a, origin_b)[0] is not None
                       for a in sessions_a for b in sessions_b)
         reason = ('两侧会话有重叠时间窗，但没有 SSRC / Payload Type / 设备通道等'
                   '足够强的共同信号' if overlap

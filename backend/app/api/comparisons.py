@@ -149,7 +149,16 @@ def candidate_pairs(task_a_id: int = Query(..., ge=1),
 
     a_sessions, a_streams = rows(tasks[0])
     b_sessions, b_streams = rows(tasks[1])
-    return pairing.candidates(a_sessions, a_streams, b_sessions, b_streams)
+
+    def origin(task):
+        value = db.scalar(select(CaptureFile.capture_start)
+                          .where(CaptureFile.task_id == task.id)
+                          .order_by(CaptureFile.id).limit(1))
+        return value.timestamp() if value else None
+
+    return pairing.candidates(a_sessions, a_streams, b_sessions, b_streams,
+                              origin_a=origin(tasks[0]),
+                              origin_b=origin(tasks[1]))
 
 
 @router.get('/{comparison_id}')

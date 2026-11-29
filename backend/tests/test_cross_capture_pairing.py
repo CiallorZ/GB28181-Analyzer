@@ -27,7 +27,8 @@ def test_call_id_rewritten_same_ssrc_is_high_confidence_candidate():
     a = session(1, call_ids=['old-call'])
     b = session(2, start=1.0, end=11.0, call_ids=['new-call'])
     result = pairing.candidates([a], [stream(1, start=0, end=10)],
-                                [b], [stream(2, start=1, end=11)])
+                                [b], [stream(2, start=1, end=11)],
+                                origin_a=0.0, origin_b=0.0)
     item = result['items'][0]
     assert item['confidence'] == 'high'
     assert item['auto_bound'] is False
@@ -39,7 +40,8 @@ def test_payload_and_device_can_raise_medium_without_ssrc():
     a = session(1)
     b = session(2, start=1.0, end=11.0)
     result = pairing.candidates([a], [stream(1, ssrc=0x1111)],
-                                [b], [stream(2, ssrc=0x2222)])
+                                [b], [stream(2, ssrc=0x2222)],
+                                origin_a=0.0, origin_b=0.0)
     item = result['items'][0]
     keys = {e['key'] for e in item['evidence']}
     assert {'time', 'device', 'payload_type'} <= keys
@@ -50,7 +52,8 @@ def test_payload_and_device_can_raise_medium_without_ssrc():
 def test_no_overlap_returns_explicit_reason():
     a = session(1, start=0, end=5)
     b = session(2, start=20, end=25)
-    result = pairing.candidates([a], [stream(1)], [b], [stream(2)])
+    result = pairing.candidates([a], [stream(1)], [b], [stream(2)],
+                                origin_a=0.0, origin_b=0.0)
     assert result['items'] == []
     assert '时间窗' in result['reason']
     assert result['auto_bound'] is False
@@ -63,11 +66,40 @@ def test_candidates_are_sorted_and_limited_per_a_session():
     result = pairing.candidates(
         [a], [stream(1, ssrc=0x9999)],
         [b1, b2], [stream(2, ssrc=0x9999, payload_type=96),
-                   stream(3, ssrc=0x1234, payload_type=97)])
+                   stream(3, ssrc=0x1234, payload_type=97)],
+        origin_a=0.0, origin_b=0.0)
     assert len(result['items']) >= 1
     assert result['items'][0]['confidence'] == 'high'
     assert len([i for i in result['items']
                 if i['session_a']['id'] == 1]) <= 5
+
+
+def test_origins_align_shifted_capture_start():
+    a = session(1, start=5.0, end=15.0)
+    b = session(2, start=0.0, end=10.0)
+    result = pairing.candidates([a], [stream(1, start=5, end=15)],
+                                [b], [stream(2, start=0, end=10)],
+                                origin_a=100.0, origin_b=106.0)
+    assert result['items'] and result['items'][0]['time_delta'] == 0
+
+
+def test_similar_relative_times_from_different_captures_are_not_paired():
+    a = session(1, start=0, end=10)
+    b = session(2, start=0, end=10)
+    result = pairing.candidates([a], [stream(1, ssrc=0x1234)],
+                                [b], [stream(2, ssrc=0x1234)],
+                                origin_a=100.0, origin_b=1000.0)
+    assert result['items'] == []
+    assert '时间窗' in result['reason']
+
+
+def test_missing_origin_is_explicit_and_blocks_candidates():
+    a = session(1)
+    b = session(2)
+    result = pairing.candidates([a], [stream(1)], [b], [stream(2)],
+                                origin_a=None, origin_b=None)
+    assert result['items'] == []
+    assert '绝对起点' in result['reason']
 
 
 def full_session(id, call_ids, **extra):
@@ -116,6 +148,23 @@ def test_confirmed_pair_is_the_only_way_to_align_unmatched_sessions():
     assert result['streams'][0]['method'] == 'exact'
 
 
+def test_unconfirmed_candidate_with_same_device_is_not_auto_aligned():
+    a = full_session(1, ['old-call'], device_id='dev-a', channel_id='ch-a')
+    b = full_session(2, ['new-call'], device_id='dev-a', channel_id='ch-a')
+    result, summary = snapshot(([a], [b]), ([full_stream(11, 1)], [full_stream(21, 2)]),
+                               ([], []))
+    # 只有 Call-ID 精确匹配可自动；同设备/通道的候选必须人工确认。
+    assert summary['aligned_sessions'] == 0
+    assert result['sessions'] == []
+    assert result['unmatched_totals']['sessions'] == 2
+
+    pair = SimpleNamespace(session_a_id=1, session_b_id=2, confidence='medium')
+    result, summary = snapshot(([a], [b]), ([full_stream(11, 1)], [full_stream(21, 2)]),
+                               ([], []), confirmed_pairs=[pair])
+    assert summary['aligned_sessions'] == 1
+    assert result['sessions'][0]['method'] == 'confirmed'
+
+
 def test_invalid_confirmed_pair_is_ignored():
     a = full_session(1, ['a'], device_id='dev-a', channel_id='ch-a')
     b = full_session(2, ['b'], device_id='dev-b', channel_id='ch-b')
@@ -126,6 +175,7 @@ def test_invalid_confirmed_pair_is_ignored():
     assert result['sessions'] == []
 
 def _api_seed(db, task, *, device, ssrc, call_id, start=0.0):
+    from datetime import datetime, timezone
     from app.models.entities import (BusinessSession, MediaStream, SipMessage,
                                      TaskStatus)
     task.status = TaskStatus.COMPLETED
@@ -142,6 +192,8 @@ def _api_seed(db, task, *, device, ssrc, call_id, start=0.0):
         transport='UDP', source_ip='192.168.1.10', source_port=5000,
         destination_ip='10.12.0.18', destination_port=9000,
         start_time=start, end_time=start + 10, packet_count=100))
+    task.files[0].capture_start = datetime(2026, 11, 30, 10, 0, 0,
+                                           tzinfo=timezone.utc)
     db.add(SipMessage(
         task_id=task.id, session_id=session.id, timestamp=start + 0.1,
         is_request=True, method='INVITE', call_id=call_id,
@@ -163,7 +215,9 @@ def test_candidate_and_topology_api_are_read_only(client, db, make_task):
     assert body['available'] is True
     assert body['sessions'][0]['declared']['ip'] == '192.168.1.10'
     assert body['sessions'][0]['actual']['dst_ip'] == '10.12.0.18'
-    assert body['sessions'][0]['mismatches'][0]['kind'] == 'ip'
+    # 声明地址匹配实际源、端口匹配实际目的时，不应误报 IP/端口不一致。
+    assert body['sessions'][0]['mismatches'] == []
+    assert body['sessions'][0]['nat'] is None
 
     candidates = client.get('/api/v1/comparisons/candidates',
                             params={'task_a_id': a_task.id,

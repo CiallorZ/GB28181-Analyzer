@@ -62,7 +62,7 @@ def test_tolerance(field, a, b, expected):
 
 
 def test_media_and_rules_respect_local_alignment():
-    sessions = ([session(1), session(2, device=None)], [session(9)])
+    sessions = ([session(1, ['x']), session(2, ['y'], device=None)], [session(9, ['x'])])
     streams = ([stream(10,1,0), stream(11,1,None,payload_type=97), stream(12,2,999)],
                [stream(20,9,0), stream(21,9,888,payload_type=97), stream(22,9,999,payload_type=98)])
     def event(i, sid, mid, severity):
@@ -70,7 +70,7 @@ def test_media_and_rules_respect_local_alignment():
     events = ([event(1,1,10,'info'), event(2,1,11,'warning'), event(3,2,12,'critical')],
               [event(8,9,20,'info'), {**event(9,None,None,'warning'), 'rule_id':'R2'}])
     r, s = snapshot(sessions, streams, events)
-    assert [(row['method'],row['confidence']) for row in r['streams']] == [('exact','low'),('inferred','low')]
+    assert [(row['method'],row['confidence']) for row in r['streams']] == [('exact','high'),('inferred','low')]
     assert r['diagnostics'][0]['fields'] == {'count':[2,1,'different'], 'severity':['warning','info','different']}
     assert r['diagnostics'][1]['fields']['count'] == [None,1,'only_b']
     assert r['unmatched_totals'] == dict(sessions=1, streams=2, diagnostics=1)
