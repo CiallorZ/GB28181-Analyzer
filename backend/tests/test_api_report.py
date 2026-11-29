@@ -177,7 +177,7 @@ def test_standalone_html_report_redacts_by_default(client, db, make_task):
     assert 'attachment' in response.headers['content-disposition']
     body = response.text
     assert '192.168.1.10' not in body
-    assert '[IP]' in body
+    assert 'EP-A' in body or 'EP-B' in body
     assert '34020000001310000001' not in body
     assert '报告' in body and '<svg' in body
     assert 'src="http' not in body and 'href="http' not in body

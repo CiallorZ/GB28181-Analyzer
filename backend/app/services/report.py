@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import csv
 import io
+import ipaddress
 import json
 import re
 from html import escape
@@ -434,9 +435,10 @@ def build_html(task, file, sessions, streams, diagnostics) -> str:
 # ============================================================
 MAX_STANDALONE_BYTES = 1_000_000
 _IPV4 = re.compile(r'(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])')
-_IPV6 = re.compile(
-    r'(?<![0-9A-Fa-f:])(?:(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}'
-    r'|(?:[0-9A-Fa-f]{1,4}:){1,7}:|:(?::[0-9A-Fa-f]{1,4}){1,7})(?![0-9A-Fa-f:])')
+# 裸 IPv6 候选先按“含冒号的十六进制串”抓取，再用 ipaddress 严格校验；
+# 这样不会把 10:00:00 这类时间误判成 IPv6。
+_IPV6_TOKEN = re.compile(r'(?<![0-9A-Fa-f:])[0-9A-Fa-f]*:[0-9A-Fa-f:]+(?![0-9A-Fa-f:])')
+_IPV6_BRACKET = re.compile(r'\[([0-9A-Fa-f:.]+)\](?::(\d+))?')
 _DEVICE = re.compile(r'(?<!\d)\d{20}(?!\d)')
 _CRED_LINE = re.compile(
     r'(?im)^(authorization|proxy-authorization|www-authenticate)\s*:\s*.*$')
@@ -445,13 +447,53 @@ _CRED_KV = re.compile(
     r'["\']?\s*[=:]\s*(?:"[^"]*"|\'[^\']*\'|[^\s,;]+)')
 
 
+def _endpoint_label(options, host: str) -> str:
+    """为同一份报告中的端点分配稳定匿名标签（EP-A/EP-B...）。"""
+    endpoints = options.setdefault('_endpoints', {})
+    try:
+        normalized = ipaddress.ip_address(host).compressed
+    except ValueError:
+        normalized = host
+    if normalized not in endpoints:
+        index = len(endpoints)
+        label = 'EP-' + (chr(ord('A') + index) if index < 26 else str(index + 1))
+        endpoints[normalized] = label
+    return endpoints[normalized]
+
+
+def _replace_ipv6(match, options):
+    token = match.group(0)
+    # 去掉可能的端口（裸 IPv6 不会带端口；带端口由 bracket 分支处理）。
+    host = token
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return token
+    return _endpoint_label(options, host)
+
+
+def _replace_bracket(match, options):
+    host, port = match.group(1), match.group(2)
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return match.group(0)
+    label = _endpoint_label(options, host)
+    return f'[{label}]:{port}' if port else f'[{label}]'
+
+
 def _redact_text(value, options) -> str:
-    """按脱敏选项处理动态文本；认证字段始终移除。"""
+    """按脱敏选项处理动态文本；认证字段始终移除。
+
+    IP 不归并成同一个占位符，而是按首次出现分配 EP-A/EP-B，保证 SIP
+    双向箭头、会话两端与媒体源/目的仍可区分。
+    """
     text = '' if value is None else str(value)
     options = options or {}
     if options.get('ip', True):
-        text = _IPV4.sub('[IP]', text)
-        text = _IPV6.sub('[IPv6]', text)
+        text = _IPV4.sub(lambda m: _endpoint_label(options, m.group(0)), text)
+        text = _IPV6_BRACKET.sub(lambda m: _replace_bracket(m, options), text)
+        text = _IPV6_TOKEN.sub(lambda m: _replace_ipv6(m, options), text)
     if options.get('device', True):
         text = _DEVICE.sub('[设备ID]', text)
     # 无论开关如何，凭证值都不进离线报告；关闭开关只保留一行警告。
@@ -472,7 +514,7 @@ def _trunc(value, limit, options) -> str:
 def _redact_note(options) -> str:
     parts = []
     if options.get('ip', True):
-        parts.append('IPv4/IPv6 已替换为占位符')
+        parts.append('IPv4/IPv6 已替换为稳定端点标签（EP-A/EP-B…）')
     if options.get('device', True):
         parts.append('20 位国标设备编码已替换为 [设备ID]')
     parts.append('Authorization / WWW-Authenticate / 密码类字段始终移除')
@@ -511,7 +553,7 @@ def _sip_ladder_svg(messages, options, limit=240) -> str:
     endpoints = []
     for m in rows:
         for ip in (m.source_ip, m.destination_ip):
-            label = _redact_text(ip or '未知端点', options)
+            label = _trunc(ip or '未知端点', 80, options)
             if label not in endpoints:
                 endpoints.append(label)
     endpoints = endpoints[:6] or ['未知端点']
@@ -523,7 +565,7 @@ def _sip_ladder_svg(messages, options, limit=240) -> str:
         lane_x = [width / 2]
 
     def lane(ip):
-        label = _redact_text(ip or '未知端点', options)
+        label = _trunc(ip or '未知端点', 80, options)
         return lane_x[endpoints.index(label)] if label in endpoints else width / 2
 
     out = [f'<svg class="ladder" viewBox="0 0 {width} {height}" role="img" '
@@ -641,13 +683,13 @@ def _standalone_html(task, file, sessions, streams, diagnostics, messages,
             parts.append('<p><strong>最可能失败环节：</strong>' +
                          _h(_trunc(root['label'], 300, opts), opts) +
                          '（' + escape(LEVEL_LABEL.get(root.get('confidence'), '—')) + '）</p>')
-            chain = root.get('chain') or []
+            chain = (root.get('chain') or [])[:caps.get('chain', 50)]
             if chain:
                 parts.append('<ol>' + ''.join('<li>' + _h(_trunc(x, 500, opts), opts) + '</li>' for x in chain)
                              + '</ol>')
             if root.get('next_check'):
                 parts.append('<p><strong>下一步：</strong>' + _h(_trunc(root['next_check'], 500, opts), opts) + '</p>')
-        actions = [a for a in verdict.get('actions') or [] if str(a).strip()]
+        actions = [a for a in verdict.get('actions') or [] if str(a).strip()][:caps.get('actions', 20)]
         if actions:
             parts.append('<p><strong>建议动作</strong></p><ol>' +
                          ''.join('<li>' + _h(_trunc(a, 500, opts), opts) + '</li>' for a in actions) + '</ol>')
@@ -660,7 +702,7 @@ def _standalone_html(task, file, sessions, streams, diagnostics, messages,
             ['阶段', '状态', '结论'],
             ((_trunc(st.get('label'), 200, opts), _stage_label(st.get('status')),
                _trunc(st.get('summary'), 1000, opts))
-             for st in stages[:20]), opts))
+             for st in stages[:caps.get('stages', 20)]), opts))
 
     parts.append('<h2>结论摘要</h2>')
     parts.append(_standalone_table(
@@ -759,16 +801,19 @@ def build_standalone_html(task, file, sessions, streams, diagnostics,
     messages = list(messages or [])
     attempts = [
         ({'messages': 240, 'diagnostics': 200, 'sessions': 200,
-          'streams': 200, 'text': 1000}, ''),
+          'streams': 200, 'text': 1000, 'chain': 50, 'actions': 20, 'stages': 20}, ''),
         ({'messages': 100, 'diagnostics': 100, 'sessions': 120,
-          'streams': 120, 'text': 600},
+          'streams': 120, 'text': 600, 'chain': 20, 'actions': 10, 'stages': 20},
          '报告超过 1 MB 上限，已自动截断 SIP/诊断明细；完整数据请使用 JSON 导出。'),
         ({'messages': 40, 'diagnostics': 40, 'sessions': 80,
-          'streams': 80, 'text': 320},
+          'streams': 80, 'text': 320, 'chain': 10, 'actions': 5, 'stages': 10},
          '报告超过 1 MB 上限，已进一步截断 SIP/诊断明细；完整数据请使用 JSON 导出。'),
         ({'messages': 0, 'diagnostics': 20, 'sessions': 40,
-          'streams': 40, 'text': 160},
+          'streams': 40, 'text': 160, 'chain': 5, 'actions': 1, 'stages': 5},
          '报告超过 1 MB 上限，仅保留结论与少量明细；完整数据请使用 JSON 导出。'),
+        ({'messages': 0, 'diagnostics': 0, 'sessions': 0,
+          'streams': 0, 'text': 80, 'chain': 0, 'actions': 0, 'stages': 0},
+         '报告超过 1 MB 上限，仅保留结论与摘要；完整数据请使用 JSON 导出。'),
     ]
     html = ''
     for caps, note in attempts:
@@ -776,9 +821,32 @@ def build_standalone_html(task, file, sessions, streams, diagnostics,
                                 messages, options, caps, note)
         if len(html.encode('utf-8')) <= MAX_STANDALONE_BYTES:
             return html
-    # 最后兜底：移除所有可截断明细，只保留结论/摘要/范围。
+    # 最后兜底：保留最小可读结论；若仍超限（例如超长 utf-8 摘要），
+    # 返回固定骨架 + 截断结论，保证任何返回路径都不超过 1,000,000 字节。
     html = _standalone_html(task, file, [], [], [], [], options,
                             {'messages': 0, 'diagnostics': 0, 'sessions': 0,
-                             'streams': 0, 'text': 80},
+                             'streams': 0, 'text': 80, 'chain': 0, 'actions': 0,
+                             'stages': 0},
                             '报告超过 1 MB 上限，已移除全部明细；完整数据请使用 JSON 导出。')
-    return html
+    if len(html.encode('utf-8')) <= MAX_STANDALONE_BYTES:
+        return html
+    summary = task.summary or {}
+    verdict = summary.get('verdict') or {}
+    root = summary.get('root_cause') or {}
+    minimal = _standalone_html(
+        task, file, [], [], [], [],
+        {**options, 'ip': True, 'device': True},
+        {'messages': 0, 'diagnostics': 0, 'sessions': 0, 'streams': 0,
+         'text': 1, 'chain': 0, 'actions': 0, 'stages': 0},
+        '报告超过 1 MB 上限，已裁剪全部明细与长文本；完整数据请使用 JSON 导出。')
+    if len(minimal.encode('utf-8')) <= MAX_STANDALONE_BYTES:
+        return minimal
+    # 极端兜底：不拼接任何动态长文本，仅保留文件与结论的短摘要。
+    headline = _h(_trunc(verdict.get('headline') or '分析已完成', 200, options), options)
+    label = _h(_trunc(root.get('label') or '—', 200, options), options)
+    return ('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
+            '<title>GB28181 抓包分析报告</title></head><body>'
+            '<h1>GB28181 抓包分析报告</h1>'
+            '<p>报告超过 1 MB 上限，已裁剪全部明细与长文本；完整数据请使用 JSON 导出。</p>'
+            '<p>结论：' + headline + '</p><p>最可能失败环节：' + label + '</p>'
+            '</body></html>')

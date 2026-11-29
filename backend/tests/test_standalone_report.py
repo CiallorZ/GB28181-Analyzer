@@ -95,7 +95,9 @@ def test_report_is_self_contained_and_escaped():
     assert '192.168.1.10' not in html
     assert '10.12.0.18' not in html
     assert '34020000001310000001' not in html
-    assert '[IP]' in html and '[设备ID]' in html
+    assert 'EP-A' in html and 'EP-B' in html and '[设备ID]' in html
+    # 两个端点仍分属两条泳道，SIP 双向箭头不会被归并成自环。
+    assert html.count('EP-A') >= 2 and html.count('EP-B') >= 2
     assert 'Bearer secret-token' not in html
     assert 'secret-token' not in html
     assert 'p@ss' not in html
@@ -114,6 +116,50 @@ def test_redaction_switches_keep_values_but_credentials_still_removed():
     assert 'p@ss' not in html
     assert '本次关闭了部分脱敏' in html
 
+    only_ip = build(device=False)
+    assert 'EP-A' in only_ip and '192.168.1.10' not in only_ip
+    assert '34020000001310000001' in only_ip
+
+    only_device = build(ip=False)
+    assert '192.168.1.10' in only_device
+    assert '34020000001310000001' not in only_device
+
+
+def test_ipv6_compressed_and_port_forms_are_redacted_stably():
+    messages = [
+        message(method='INVITE', src='2001:db8::1', dst='fe80::2'),
+        message(status=200, src='fe80::2', dst='[2001:db8::1]:5060'),
+    ]
+    html = report.build_standalone_html(
+        task(summary()), file(), [session()], [stream()], [diagnostic()],
+        messages, options={'ip': True, 'device': True})
+    for raw in ('2001:db8::1', '2001:0db8:0000:0000:0000:0000:0000:0001',
+                'fe80::2', 'fe80:0000:0000:0000:0000:0000:0000:0002'):
+        assert raw not in html
+    assert 'EP-A' in html and 'EP-B' in html
+
+
+def test_endpoint_labels_are_stable_across_sections():
+    html = build()
+    import re
+    labels = re.findall(r'EP-[A-Z0-9]+', html)
+    assert labels
+    # 所有出现都用同一组稳定标签，不再残留 [IP]。
+    assert '[IP]' not in html
+    assert len(set(labels)) == 2
+
+
+def test_credentials_in_filename_and_nested_evidence_are_removed():
+    f = file()
+    f.filename = 'Authorization: Bearer file-secret 192.168.1.10.pcap'
+    message_obj = message()
+    message_obj.source_ip = '192.168.1.10'
+    html = report.build_standalone_html(
+        task(summary()), f, [session()], [stream()], [diagnostic()],
+        [message_obj], options={'ip': True, 'device': True})
+    assert 'file-secret' not in html
+    assert 'Authorization: Bearer' not in html
+
 
 def test_report_caps_at_one_megabyte_and_notes_truncation(monkeypatch):
     big_sessions = [session(device=('9' * 20) + 'x' * 4000) for _ in range(400)]
@@ -131,5 +177,22 @@ def test_report_caps_at_one_megabyte_and_notes_truncation(monkeypatch):
         task(summary()), file(), big_sessions, big_streams, big_diagnostics,
         big_messages, options={'ip': True, 'device': True})
     assert len(html.encode('utf-8')) <= 30_000
-    assert '已自动截断' in html or '已进一步截断' in html or '移除全部明细' in html
+    assert any(token in html for token in (
+        '已自动截断', '已进一步截断', '移除全部明细', '已裁剪', '仅保留结论'))
+    assert html.rstrip().endswith('</html>')
+
+
+def test_arbitrary_oversized_summary_still_capped_at_one_megabyte():
+    huge = '摘要' * 800_000  # 1.6 MB UTF-8 的异常摘要
+    summ = summary()
+    summ['verdict']['headline'] = huge
+    summ['verdict']['actions'] = [huge] * 50
+    summ['verdict']['stages'] = [{'label': huge, 'status': 'warning',
+                                  'summary': huge}] * 20
+    summ['root_cause']['chain'] = [huge] * 200
+    diags = [diagnostic(description=huge * 2) for _ in range(20)]
+    html = report.build_standalone_html(
+        task(summ), file(), [session()] * 100, [stream()] * 100, diags,
+        [message()] * 1000, options={'ip': True, 'device': True})
+    assert len(html.encode('utf-8')) <= report.MAX_STANDALONE_BYTES
     assert html.rstrip().endswith('</html>')
