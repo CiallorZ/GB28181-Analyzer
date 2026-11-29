@@ -26,7 +26,6 @@ export const useTaskStore = defineStore('task', () => {
   const activeCount = ref(0)
   const task = ref(null)
   const loading = ref(false)
-  let pollTimer = null
   let taskRequest = 0
 
   function setCurrent(id) {
@@ -55,22 +54,6 @@ export const useTaskStore = defineStore('task', () => {
 
   const isReady = computed(() =>
     task.value && task.value.status === 'completed')
-
-  function startPolling(cb) {
-    stopPolling()
-    pollTimer = setInterval(async () => {
-      try {
-        const t = await api.task(currentTaskId.value)
-        task.value = t
-        if (cb) cb(t)
-        if (!['pending', 'analyzing'].includes(t.status)) stopPolling()
-      } catch { /* 忽略轮询错误 */ }
-    }, 1200)
-  }
-
-  function stopPolling() {
-    if (pollTimer) { clearInterval(pollTimer); pollTimer = null }
-  }
 
   let activeRefresh = null
   let activeRefreshGeneration = 0
@@ -110,7 +93,7 @@ export const useTaskStore = defineStore('task', () => {
   return {
     currentTaskId, task, loading, aiPanelOpen, aiFocus, activeCount,
     isAnalyzing, isReady,
-    setCurrent, loadTask, startPolling, stopPolling, refreshActive,
+    setCurrent, loadTask, refreshActive,
     openAiPanel, closeAiPanel
   }
 })
