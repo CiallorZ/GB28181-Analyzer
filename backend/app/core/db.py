@@ -123,10 +123,47 @@ def ensure_columns() -> list[str]:
     return changed
 
 
+def ensure_indexes() -> list[str]:
+    """Create indexes declared on models but missing on an existing database.
+
+    `create_all` only creates indexes for tables it creates, so a database
+    created before an index was added never gets it. Without the composite
+    index on packet_index, linking packets to media streams degrades to a
+    full scan per stream.
+    """
+    if not settings.DATABASE_URL.startswith('sqlite'):
+        return []
+    created = []
+    with engine.begin() as connection:
+        inspector = inspect(connection)
+        tables = set(inspector.get_table_names())
+        # 直接查 sqlite_master：SQLAlchemy 反射复合索引时会加表名前缀，
+        # 与库里实际存的名字对不上，会导致每次启动都重复建索引。
+        existing_indexes = {
+            row[0] for row in connection.execute(text(
+                "select name from sqlite_master where type='index'"))}
+        for table in Base.metadata.sorted_tables:
+            if table.name not in tables:
+                continue
+            for index in table.indexes:
+                if index.name in existing_indexes:
+                    continue
+                columns = [c.name for c in index.columns]
+                if not columns:
+                    continue
+                connection.execute(text(
+                    'CREATE INDEX IF NOT EXISTS "%s" ON "%s" (%s)'
+                    % (index.name, table.name, ', '.join('"%s"' % c for c in columns))))
+                existing_indexes.add(index.name)
+                created.append('%s.%s' % (table.name, index.name))
+    return created
+
+
 def init_db():
-    """Create missing tables, then add safe additive columns."""
+    """Create missing tables, then add safe additive columns and indexes."""
     Base.metadata.create_all(engine)
     ensure_columns()
+    ensure_indexes()
 
 
 def backup_sqlite(path: Path, backup_dir: Path, marker: Path,
