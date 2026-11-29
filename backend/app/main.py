@@ -50,7 +50,9 @@ def validate_startup_security() -> None:
             '拒绝启动：CORS_ORIGINS 包含 *，与 allow_credentials=True 冲突，'
             '浏览器会把凭据发给任意来源。请把 CORS_ORIGINS 改为明确的前端'
             '地址（如 http://localhost:5173），不要用 *。')
-    if is_external_listen(settings.HOST) and settings.ALLOWED_HOSTS == ['*'] \
+    # N-P2-6：只要列表里含 '*' 就视为未限制，不能只拦恰好等于 ['*']，
+    # 否则 ALLOWED_HOSTS=*,example.com 会绕过守卫、实际仍放行全部 Host。
+    if is_external_listen(settings.HOST) and '*' in settings.ALLOWED_HOSTS \
             and not settings.ALLOWED_HOSTS_EXPLICIT:
         if not settings.ALLOW_EXTERNAL:
             raise SystemExit(
@@ -196,7 +198,9 @@ def health():
     """健康检查 —— 同时反映外部依赖状态
 
     P2-19：status 分 ok / degraded，tshark 缺失即 degraded；并探测磁盘
-    剩余、进行中的分析数与数据库可写性。
+    剩余、进行中的分析数与数据库可写性。磁盘剩余低于 DISK_FREE_WARN_MB
+    （默认 100 MB，可用环境变量覆盖）即 degraded，不再等到 0 MB 才告警；
+    阈值与降级原因随 health 一起返回（disk_free_warn_mb / degraded_reasons）。
     P2-23：不再回显工具绝对路径、DATA_DIR 与日志路径，只留可用性布尔值。
     P0-3：回显是否对外监听，以及对外监听且无鉴权时的中文安全警告。
     P1-4：下发后端唯一上传上限 max_upload_mb，供前端上传前校验。
@@ -219,7 +223,15 @@ def health():
     except Exception:
         db_writable = False
     external = is_external_listen(settings.HOST)
-    degraded = not deps['tshark'] or db_writable is False or disk_free_mb == 0
+    degraded_reasons = []
+    if not deps['tshark']:
+        degraded_reasons.append('tshark 缺失')
+    if db_writable is False:
+        degraded_reasons.append('数据库不可写')
+    if disk_free_mb is not None and disk_free_mb < settings.DISK_FREE_WARN_MB:
+        degraded_reasons.append(
+            '磁盘剩余 %.1f MB，低于告警阈值 %d MB' % (disk_free_mb, settings.DISK_FREE_WARN_MB))
+    degraded = bool(degraded_reasons)
     warning = None
     if external:
         warning = ('服务正在对外监听且无鉴权，请只在可信网络暴露，'
@@ -231,6 +243,8 @@ def health():
         'database': settings.DATABASE_URL.split('://')[0],
         'max_upload_mb': settings.MAX_UPLOAD_MB,
         'disk_free_mb': disk_free_mb,
+        'disk_free_warn_mb': settings.DISK_FREE_WARN_MB,
+        'degraded_reasons': degraded_reasons,
         'active_analyses': len(analysis_control.active_tasks),
         'db_writable': db_writable,
         'external_listen': external,
