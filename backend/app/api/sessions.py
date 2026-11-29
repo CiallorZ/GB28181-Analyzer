@@ -3,23 +3,83 @@
 """M05 / M06 会话查询与信令时序"""
 from __future__ import annotations
 
+import json
 from collections import defaultdict
-from typing import Annotated
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import func, select
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from ..core.db import get_db
 from ..models.entities import (
-    BusinessSession, DiagnosticEvent, MediaMetric, MediaStream, MediaStatus,
-    SignalStatus, SipMessage,
+    AnalysisTask, BusinessSession, DiagnosticEvent, MediaMetric, MediaStream,
+    MediaStatus, SignalStatus, SipDialog, SipMessage, TaskStatus,
 )
 from ..schemas import task as S
+from ..services import report
 from ..services.analyzer import mask_sensitive_headers
 from ..services.diagnosis import severity_order_clause
 
 router = APIRouter(tags=['sessions'])
+
+
+def _session_dialogs(db: Session, session_id: int) -> list[SipDialog]:
+    """会话名下已入库的 Dialog（按 SipDialog.session_id 关联）。"""
+    return list(db.scalars(
+        select(SipDialog).where(SipDialog.session_id == session_id)
+        .order_by(SipDialog.id)).all())
+
+
+def _session_sip_messages(db: Session, row: BusinessSession,
+                          dialogs: list[SipDialog] | None = None
+                          ) -> list[SipMessage]:
+    """会话 SIP 证据范围：Dialog 隔离，时序 / 检查器 / 会话导出共用。
+
+    精确路径：只取 dialog_id 属于本会话 Dialog 的报文 —— 同一 Call-ID
+    分叉出多个 Dialog 时，各 Dialog 的独有报文互不串扰。
+    兜底路径：dialog_id 为空的报文（解析时未能归属 Dialog，或旧库行）
+    只有同时满足下面两条之一才按 Call-ID 补入：
+      * 是创建 Dialog 前的请求（To-Tag 为空，如 INVITE），属于分叉前
+        的共享报文，不专属于任一 Dialog；无 To-Tag 的响应（如 100
+        Trying）不属于此类，不补入；
+      * 其 To-Tag 与本会话某个 Dialog 一致，或该 Call-ID 在本任务内
+        只对应一个 Dialog（无分叉，不会错归属）。
+    若会话名下没有任何 Dialog 行（旧库），退回原 Call-ID 查询，
+    保持与旧数据的兼容。
+    """
+    call_ids = row.call_ids or []
+    if dialogs is None:
+        dialogs = _session_dialogs(db, row.id)
+    base = (select(SipMessage)
+            .where(SipMessage.task_id == row.task_id)
+            .order_by(SipMessage.timestamp, SipMessage.id))
+    if not dialogs:
+        if not call_ids:
+            return []
+        return list(db.scalars(
+            base.where(SipMessage.call_id.in_(call_ids))).all())
+    dialog_ids = [d.id for d in dialogs]
+    dialog_tags = {d.to_tag for d in dialogs if d.to_tag}
+    forked = set(db.scalars(
+        select(SipDialog.call_id)
+        .where(SipDialog.task_id == row.task_id)
+        .group_by(SipDialog.call_id)
+        .having(func.count(SipDialog.id) > 1)).all())
+    safe_call_ids = [c for c in call_ids if c not in forked]
+    tag_ok = [and_(SipMessage.is_request == True,
+                   or_(SipMessage.to_tag.is_(None), SipMessage.to_tag == ''))]
+    if dialog_tags:
+        tag_ok.append(SipMessage.to_tag.in_(dialog_tags))
+    if safe_call_ids:
+        tag_ok.append(SipMessage.call_id.in_(safe_call_ids))
+    fallback = and_(
+        SipMessage.dialog_id.is_(None),
+        SipMessage.call_id.in_(call_ids),
+        or_(*tag_ok),
+    )
+    return list(db.scalars(base.where(or_(
+        SipMessage.dialog_id.in_(dialog_ids), fallback))).all())
 
 
 @router.get('/tasks/{task_id}/sessions', response_model=S.SessionList)
@@ -77,21 +137,20 @@ def session_source(session_id: int, db: Session = Depends(get_db)):
 
 @router.get('/sessions/{session_id}/sip')
 def session_sip(session_id: int, db: Session = Depends(get_db)):
-    """会话关联的 SIP 消息（M06 时序图数据源）"""
+    """会话关联的 SIP 消息（M06 时序图数据源）
+
+    证据范围与 /timeline、会话导出共用 _session_sip_messages：
+    按 Dialog 隔离，同一 Call-ID 分叉时独有报文不串会话。
+    """
     row = db.get(BusinessSession, session_id)
     if not row:
         raise HTTPException(404, '会话不存在')
 
-    call_ids = row.call_ids or []
-    if not call_ids:
+    dialogs = _session_dialogs(db, session_id)
+    if not dialogs and not (row.call_ids or []):
         return {'items': [], 'note': '该会话未关联到 SIP 消息'}
 
-    msgs = db.scalars(
-        select(SipMessage)
-        .where(SipMessage.task_id == row.task_id)
-        .where(SipMessage.call_id.in_(call_ids))
-        .order_by(SipMessage.timestamp)
-    ).all()
+    msgs = _session_sip_messages(db, row, dialogs)
 
     items = []
     for m in msgs:
@@ -103,6 +162,7 @@ def session_sip(session_id: int, db: Session = Depends(get_db)):
             'method': m.method,
             'status_code': m.status_code,
             'call_id': m.call_id,
+            'dialog_id': m.dialog_id,
             'from_tag': m.from_tag,
             'to_tag': m.to_tag,
             'cseq': ('%s %s' % (m.cseq_number, m.cseq_method)
@@ -119,7 +179,54 @@ def session_sip(session_id: int, db: Session = Depends(get_db)):
             'headers': mask_sensitive_headers(m.headers),
             'body_preview': (m.body or '')[:400],
         })
-    return {'items': items}
+    return {'items': items, 'dialog_ids': [d.id for d in dialogs]}
+
+
+@router.get('/sessions/{session_id}/report')
+def session_report(session_id: int,
+                   format: Literal['md', 'json'] = 'md',
+                   db: Session = Depends(get_db)):
+    """会话级导出（P1 产品走查 v1.4.6）：只含本会话的证据范围。
+
+    与 /sip、/timeline 共用 _session_sip_messages 的 Dialog 隔离查询，
+    所以两场会话只有一场异常时，导出该会话得到正确的结论与帧号。
+    只含结构化字段，不带原始报文头 / 正文，Authorization 从不进入导出。
+    任务级报告仍在 /tasks/{task_id}/report。
+    """
+    row = db.get(BusinessSession, session_id)
+    if not row:
+        raise HTTPException(404, '会话不存在')
+    task = db.get(AnalysisTask, row.task_id)
+    if not task or task.status != TaskStatus.COMPLETED:
+        raise HTTPException(409, '任务尚未完成分析，暂不能导出报告')
+
+    file = task.files[0] if task.files else None
+    dialogs = _session_dialogs(db, session_id)
+    messages = _session_sip_messages(db, row, dialogs)
+    streams = db.scalars(
+        select(MediaStream).where(MediaStream.session_id == session_id)
+        .order_by(MediaStream.id)).all()
+    diagnostics = db.scalars(
+        select(DiagnosticEvent)
+        .where(DiagnosticEvent.session_id == session_id)
+        .order_by(severity_order_clause(DiagnosticEvent.severity),
+                  DiagnosticEvent.id)).all()
+
+    if format == 'json':
+        payload = report.build_session_payload(
+            task, file, row, dialogs, messages, streams, diagnostics)
+        return Response(
+            json.dumps(payload, ensure_ascii=False, indent=2),
+            media_type='application/json; charset=utf-8',
+            headers={'Content-Disposition':
+                     'attachment; filename="gb28181-session-%d.json"'
+                     % session_id})
+    md = report.build_session_markdown(
+        task, file, row, dialogs, messages, streams, diagnostics)
+    return Response(
+        md, media_type='text/markdown; charset=utf-8',
+        headers={'Content-Disposition':
+                 'attachment; filename="gb28181-session-%d.md"' % session_id})
 
 
 @router.get('/sessions/{session_id}/timeline')
@@ -131,25 +238,19 @@ def session_timeline(session_id: int, db: Session = Depends(get_db)):
 
     events = []
 
-    # SIP 消息
-    call_ids = row.call_ids or []
-    if call_ids:
-        msgs = db.scalars(
-            select(SipMessage)
-            .where(SipMessage.task_id == row.task_id)
-            .where(SipMessage.call_id.in_(call_ids))
-            .order_by(SipMessage.timestamp)).all()
-        for m in msgs:
-            label = m.method if m.is_request else str(m.status_code or '')
-            events.append({
-                'type': 'sip',
-                'timestamp': m.timestamp,
-                'label': label,
-                'detail': ('%s → %s' % (m.source_ip, m.destination_ip)),
-                'packet_id': m.packet_id,
-                'session_message_id': m.id,
-                'severity': 'normal',
-            })
+    # SIP 消息（与 /sip、会话导出同一证据范围：Dialog 隔离）
+    for m in _session_sip_messages(db, row):
+        label = m.method if m.is_request else str(m.status_code or '')
+        events.append({
+            'type': 'sip',
+            'timestamp': m.timestamp,
+            'label': label,
+            'detail': ('%s → %s' % (m.source_ip, m.destination_ip)),
+            'packet_id': m.packet_id,
+            'session_message_id': m.id,
+            'dialog_id': m.dialog_id,
+            'severity': 'normal',
+        })
 
     # 媒体事件
     streams = db.scalars(
