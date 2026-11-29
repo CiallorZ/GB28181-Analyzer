@@ -57,6 +57,23 @@ const links = computed(() => {
   })
 })
 
+// 每个环节对应的证据页：点整张卡就能去看该环节的原始证据。
+// 带上首个规则 ID，落到诊断页时直接过滤到该规则。
+const STAGE_TARGET = {
+  signal: { name: 'sip' },
+  negotiation: { name: 'diagnostics' },
+  media: { name: 'media' },
+  codec: { name: 'media' }
+}
+
+function stageTarget(key, ruleIds) {
+  const target = STAGE_TARGET[key]
+  if (!target || !store.currentTaskId) return null
+  const query = { task: store.currentTaskId }
+  if (target.name === 'diagnostics' && ruleIds && ruleIds.length) query.rule = ruleIds[0]
+  return { name: target.name, query }
+}
+
 const brokenCount = computed(() =>
   links.value.filter(l => l.state.tone === 'crit').length)
 const attentionCount = computed(() =>
@@ -92,20 +109,25 @@ const confidenceLabel = computed(() => ({
     </div>
 
     <ol class="chain-links">
-      <li v-for="l in links" :key="l.key" class="chain-link" :class="l.state.tone">
-        <div class="chain-link-top">
-          <span class="chain-link-name">{{ l.name }}</span>
-          <span class="chain-link-state">
-            <AppIcon :name="l.state.icon" />{{ l.state.label }}
-          </span>
-        </div>
-        <p class="chain-link-sum">{{ l.summary }}</p>
-        <p v-if="l.ruleIds.length" class="chain-link-ev">
-          <router-link v-for="rid in l.ruleIds" :key="rid" class="chain-link-rule"
-            :to="{ name: 'diagnostics', query: { task: store.currentTaskId, rule: rid } }"
-            :title="`查看 ${rid} 的证据`">{{ rid }}</router-link>
-        </p>
-        <p v-else class="chain-link-ev chain-link-none">—</p>
+      <li v-for="(l, idx) in links" :key="l.key" class="chain-link"
+          :class="l.state.tone" :style="{ '--stagger': (idx * 45) + 'ms' }">
+        <component :is="stageTarget(l.key, l.ruleIds) ? 'router-link' : 'div'"
+                   class="chain-link-body"
+                   :to="stageTarget(l.key, l.ruleIds) || undefined"
+                   :title="stageTarget(l.key, l.ruleIds) ? '查看' + l.name + '证据' : undefined">
+          <div class="chain-link-top">
+            <span class="chain-link-name">{{ l.name }}</span>
+            <span class="chain-link-state">
+              <AppIcon :name="l.state.icon" />{{ l.state.label }}
+            </span>
+          </div>
+          <p class="chain-link-sum">{{ l.summary }}</p>
+          <p v-if="l.ruleIds.length" class="chain-link-ev">
+            <!-- 卡片本身已经是链接，内部不能再嵌套 <a>，规则 ID 作为可读线索展示 -->
+            <span v-for="rid in l.ruleIds" :key="rid" class="chain-link-rule">{{ rid }}</span>
+          </p>
+          <p v-else class="chain-link-ev chain-link-none">—</p>
+        </component>
       </li>
     </ol>
 
@@ -192,7 +214,25 @@ const confidenceLabel = computed(() => ({
   border-radius: var(--radius);
   padding: 13px 14px 12px;
   overflow: hidden;
-  transition: border-color var(--dur) var(--ease), transform var(--dur) var(--ease);
+  transition: border-color var(--dur) var(--ease), transform var(--dur) var(--ease),
+              box-shadow var(--dur) var(--ease);
+  /* 逐环节错峰入场，强化"这是一条链路"的空间连续感 */
+  animation: chain-in var(--dur-lg) var(--ease-out) backwards;
+  animation-delay: var(--stagger, 0ms);
+}
+.chain-link-body {
+  display: block;
+  color: inherit;
+  text-decoration: none;
+}
+.chain-link-body:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+  border-radius: var(--radius-sm);
+}
+@keyframes chain-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
 }
 .chain-link::before {
   content: "";
@@ -207,6 +247,7 @@ const confidenceLabel = computed(() => ({
 .chain-link:hover {
   transform: translateY(-1px);
   border-color: var(--line-2);
+  box-shadow: 0 3px 12px -8px rgb(0 0 0 / 28%);
 }
 
 .chain-link-top {
@@ -259,13 +300,13 @@ const confidenceLabel = computed(() => ({
 .chain-link-rule {
   display: inline-block;
   margin-right: 8px;
+  padding: 1px 6px;
+  border-radius: 4px;
   font-family: var(--font-data);
   font-size: 11px;
   color: var(--brand-lt);
-  text-decoration: none;
-  border-bottom: 1px solid currentColor;
+  background: var(--brand-soft);
 }
-.chain-link-rule:hover { color: var(--brand); }
 
 /* ---------- 根因链与下一步检查 ---------- */
 .chain-detail {
@@ -401,7 +442,7 @@ const confidenceLabel = computed(() => ({
   .chain-links { grid-template-columns: minmax(0, 1fr); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .chain-link { transition: none; }
+  .chain-link { transition: none; animation: none; }
   .chain-link:hover { transform: none; }
 }
 </style>

@@ -53,4 +53,8 @@ defineProps({
 .state-skeleton i:nth-child(2) { width:80%; animation-delay:100ms; }
 .state-skeleton i:nth-child(3) { width:57%; animation-delay:200ms; }
 @keyframes state-pulse { from { opacity:.5; } to { opacity:1; } }
+/* 系统开启"减少动态效果"时停止呼吸动画，骨架保持静态。 */
+@media (prefers-reduced-motion: reduce) {
+  .state-skeleton i { animation: none; }
+}
 </style>
