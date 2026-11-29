@@ -11,6 +11,8 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '../api/client'
 import { useTaskStore } from '../stores/task'
+import { STAGE_STATE } from '../utils/metrics'
+import RootCauseChain from '../components/RootCauseChain.vue'
 import { cachedLoad, cacheKey, taskRevision } from '../utils/taskCache'
 import AiConsultStatusChip from '../components/AiConsultStatusChip.vue'
 import AiFocusButton from '../components/AiFocusButton.vue'
@@ -137,17 +139,10 @@ const STAGE_ROUTE = {
   signal: 'sip', negotiation: 'sip', media: 'media',
   codec: 'media', capture: 'packets'
 }
-const STAGE_STATUS = {
-  ok: { tone: 'ok', label: '正常' }, healthy: { tone: 'ok', label: '正常' },
-  pass: { tone: 'ok', label: '正常' }, success: { tone: 'ok', label: '正常' },
-  warning: { tone: 'warning', label: '需关注' }, attention: { tone: 'warning', label: '需关注' },
-  suspected: { tone: 'warning', label: '疑似' },
-  observation: { tone: 'info', label: '待观察' }, info: { tone: 'info', label: '信息' },
-  insufficient: { tone: 'info', label: '证据不足' },
-  critical: { tone: 'critical', label: '阻断' }, blocked: { tone: 'critical', label: '阻断' },
-  fail: { tone: 'critical', label: '异常' }, failed: { tone: 'critical', label: '异常' },
-  error: { tone: 'critical', label: '异常' }
-}
+// 阶段状态的语义统一来自 utils/metrics，与工作台的链路判定共用同一份。
+const STAGE_STATUS = Object.fromEntries(
+  Object.entries(STAGE_STATE).map(([key, v]) => [key, { tone: v.tone, label: v.label }])
+)
 
 function normalizeStage(raw, index) {
   if (!raw || typeof raw !== 'object') return null
@@ -437,15 +432,8 @@ function consult() { store.openAiPanel('general') }
               </div>
               <span class="ins-rc-stage">{{ rootCause.label }}</span>
             </div>
-            <ol v-if="Array.isArray(rootCause.chain) && rootCause.chain.length" class="ins-rc-chain ins-rc-stepper">
-              <li v-for="(step, i) in rootCause.chain" :key="i">
-                <span class="ins-rc-node" aria-hidden="true">{{ i + 1 }}</span>
-                <span>{{ step }}</span>
-              </li>
-            </ol>
-            <p v-if="rootCause.next_check" class="ins-rc-next">
-              <AppIcon name="forward" /> 下一步：{{ rootCause.next_check }}
-            </p>
+            <RootCauseChain class="ins-rc" :chain="rootCause.chain"
+              :next-check="rootCause.next_check || ''" />
           </section>
 
           <!-- 5 阶段结论速览：点任一阶段展开下方完整结论 -->
@@ -558,3 +546,52 @@ function consult() { store.openAiPanel('general') }
 
 <style src="../styles/verdict.css"></style>
 <style src="../styles/insight.css"></style>
+
+<!-- 根因链共享组件的调用方样式：RootCauseChain 只负责结构，呈现由调用方决定
+     （与工作台 LinkVerdict 的 .chain-rc :deep 做法一致）。
+     这里复刻视觉重写的 stepper：编号圆节点 + 末步加粗，色调继承 section 的 --rc-tone。 -->
+<style scoped>
+.ins-rc :deep(.rc-chain) {
+  list-style: none;
+  margin: 0;
+  padding: 0 0 0 var(--space-1);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  counter-reset: rcstep;
+}
+.ins-rc :deep(.rc-chain) li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--text-2);
+  line-height: 1.5;
+  counter-increment: rcstep;
+}
+.ins-rc :deep(.rc-chain) li::before {
+  content: counter(rcstep);
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  font: 600 11px/1 var(--font-data);
+  color: var(--rc-tone);
+  background: color-mix(in srgb, var(--rc-tone) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--rc-tone) 30%, transparent);
+}
+.ins-rc :deep(.rc-chain) li:last-child {
+  font-weight: 650;
+  color: var(--text);
+}
+.ins-rc :deep(.rc-next) {
+  margin: var(--space-3) 0 0;
+  font-size: var(--fs-xs);
+}
+.ins-rc :deep(.rc-next) .app-icon {
+  color: var(--rc-tone);
+}
+</style>
