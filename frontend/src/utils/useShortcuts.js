@@ -65,6 +65,25 @@ export function focusShortcutSearch() {
   return true
 }
 
+function windowedListFor(target) {
+  const insideWindowed = target?.closest?.(
+    '[data-shortcut-list][data-shortcut-windowed]')
+  if (insideWindowed) return insideWindowed
+  // Focus is inside a non-windowed list: leave the generic row stepper alone.
+  if (target?.closest?.('[data-shortcut-list]')) return null
+  return document.querySelector('[data-shortcut-list][data-shortcut-windowed]')
+}
+
+/** 让视图自己移动大列表选中项（虚拟列表只有窗口内 DOM）。 */
+export function stepWindowedRows(delta, target) {
+  const list = windowedListFor(target)
+  if (!list) return false
+  window.dispatchEvent(new CustomEvent('workspace-shortcut-step', {
+    detail: { delta, windowed: true }
+  }))
+  return true
+}
+
 const TAB_ROUTES = [
   'overview', 'sip', 'media', 'packets', 'compare'
 ]
@@ -134,18 +153,21 @@ export function useShortcuts({
       return
     }
     if (event.key === 'j' || event.key === 'J') {
-      if (stepShortcutRow(1)) event.preventDefault()
+      if (stepWindowedRows(1, event.target) || stepShortcutRow(1)) event.preventDefault()
       return
     }
     if (event.key === 'k' || event.key === 'K') {
-      if (stepShortcutRow(-1)) event.preventDefault()
+      if (stepWindowedRows(-1, event.target) || stepShortcutRow(-1)) event.preventDefault()
       return
     }
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       // Only take over the arrow keys inside a list, so page scrolling and
       // native select controls keep working everywhere else.
       if (!event.target.closest?.('[data-shortcut-list]')) return
-      if (stepShortcutRow(event.key === 'ArrowDown' ? 1 : -1)) event.preventDefault()
+      const delta = event.key === 'ArrowDown' ? 1 : -1
+      if (stepWindowedRows(delta, event.target) || stepShortcutRow(delta)) {
+        event.preventDefault()
+      }
       return
     }
     if (event.key === 'Enter') {

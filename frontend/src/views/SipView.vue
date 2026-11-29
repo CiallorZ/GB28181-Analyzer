@@ -72,6 +72,9 @@ const methods = computed(() => {
   return [...s].sort()
 })
 
+const MESSAGE_ROW_LIMIT = 500
+const messageRows = computed(() => filtered.value.slice(0, MESSAGE_ROW_LIMIT))
+
 const filtered = computed(() => {
   let a = sip.value
   if (sipPreset.value === 'failures') {
@@ -367,7 +370,7 @@ onMounted(() => {
                 </tr>
               </thead>
               <tbody data-shortcut-list>
-                <tr v-for="m in filtered" :key="m.id"
+                <tr v-for="m in messageRows" :key="m.id"
                     data-shortcut-row
                     :class="{ active: selectedMsg?.id === m.id }"
                     tabindex="0" :aria-selected="selectedMsg?.id === m.id"
@@ -391,6 +394,9 @@ onMounted(() => {
                 </tr>
               </tbody>
             </table>
+            <p v-if="filtered.length > MESSAGE_ROW_LIMIT" class="message-limit">
+              仅显示前 {{ MESSAGE_ROW_LIMIT }} / {{ filtered.length }} 条；请用方法或 Call-ID 过滤缩小范围。
+            </p>
           </div>
         </div>
       </div>
@@ -548,6 +554,7 @@ onMounted(() => {
   letter-spacing: .01em;
 }
 .method.bad { color: var(--critical); }
+.message-limit { padding: 8px 12px; color: var(--text-4); font-size: var(--fs-xs); border-top: 1px solid var(--line); }
 .body-pre {
   background: var(--surface-2);
   border: 1px solid var(--line);

@@ -24,6 +24,8 @@ BACKEND = ROOT / 'backend'
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument('--data-dir', required=True)
+    parser.add_argument('--packets', type=int, default=120)
+    parser.add_argument('--sip', type=int, default=12)
     args = parser.parse_args()
     data_dir = Path(args.data_dir).resolve()
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -417,6 +419,37 @@ def main() -> None:
                 related_packet_ids=[], device_id=''),
         ]
         db.add_all(diagnostics)
+        db.commit()
+
+        # 可选的大规模基准数据：报文索引与 SIP 消息。默认保持演示的小样本。
+        extra_packets = max(0, args.packets - 120)
+        if extra_packets:
+            db.bulk_insert_mappings(PacketIndex, [{
+                'task_id': task.id, 'file_id': file.id, 'packet_number': 200 + i,
+                'timestamp': 42.6 + i * 0.02,
+                'source_ip': '192.168.20.44' if i % 3 else '10.12.0.18',
+                'destination_ip': '10.12.0.18' if i % 3 else '192.168.20.44',
+                'source_port': 9000, 'destination_port': 31000,
+                'transport': 'UDP', 'protocol': 'RTP', 'length': 1316,
+                'call_id': None, 'ssrc': 0x0A1B2C3D, 'session_id': s1.id,
+                'file_offset': (200 + i) * 1024, 'raw_length': 420,
+                'summary': f'RTP PT=96 seq={1000 + i}',
+            } for i in range(extra_packets)])
+        extra_sip = max(0, args.sip - 12)
+        if extra_sip:
+            db.bulk_insert_mappings(SipMessage, [{
+                'task_id': task.id, 'packet_id': 200 + i,
+                'timestamp': 1.0 + i * 0.01,
+                'is_request': i % 2 == 0,
+                'method': 'INVITE' if i % 2 == 0 else None,
+                'status_code': None if i % 2 == 0 else 180,
+                'call_id': s1.call_ids[0], 'cseq_number': 1 + i // 100,
+                'cseq_method': 'INVITE',
+                'source_ip': '10.12.0.18' if i % 2 == 0 else '192.168.20.44',
+                'destination_ip': '192.168.20.44' if i % 2 == 0 else '10.12.0.18',
+                'source_port': 5060, 'destination_port': 5060,
+                'session_id': s1.id,
+            } for i in range(extra_sip)])
         db.commit()
 
         # 第二个任务：Call-ID 被 SBC 改写、SSRC/PT 相同的“平台侧”抓包，

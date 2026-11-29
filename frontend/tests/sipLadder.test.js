@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   clampPage,
   pageCount,
+  effectivePageSize,
   pageForIndex,
   pageWindow,
   nextFocusIndex,
@@ -47,6 +48,18 @@ describe('分页数学', () => {
   it('非整数 pageSize 被安全地向下取整，不会除零', () => {
     expect(pageCount(5, 0)).toBe(5)
     expect(pageWindow(3, 2, 2.9)).toEqual({ start: 2, end: 3, page: 2 })
+  })
+})
+
+describe('长会话窗口化', () => {
+  it('超过 500 条时把渲染窗口封顶到 120 条', () => {
+    expect(effectivePageSize(5000, 1000)).toBe(120)
+    expect(effectivePageSize(501, 240)).toBe(120)
+    expect(effectivePageSize(500, 240)).toBe(240)
+    expect(effectivePageSize(5000, 60)).toBe(60)
+    const w = pageWindow(5000, 2, effectivePageSize(5000, 1000))
+    expect(w.start).toBe(120)
+    expect(w.end).toBe(240)
   })
 })
 

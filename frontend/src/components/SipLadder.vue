@@ -16,6 +16,14 @@ export function pageForIndex(index, pageSize) {
   return Math.floor(Math.max(0, Number(index) || 0) / size) + 1
 }
 
+// 超过 500 条的长会话强制窗口化，避免一次生成数千个 SVG 热区。
+// 请求的 pageSize 更小时尊重调用方；更大时封顶 120。
+export function effectivePageSize(total, requested, threshold = 500, cap = 120) {
+  const n = Math.max(0, Number(total) || 0)
+  const req = Math.max(1, Math.floor(Number(requested)) || 1)
+  return n > threshold ? Math.min(req, cap) : req
+}
+
 export function pageWindow(total, page, pageSize) {
   const size = Math.max(1, Math.floor(Number(pageSize)) || 1)
   const p = clampPage(page, pageCount(total, size))
@@ -85,7 +93,8 @@ onMounted(() => {
 onUnmounted(() => resize?.disconnect())
 
 /* ---------------- 分页窗口 ---------------- */
-const size = computed(() => Math.max(1, Math.floor(props.pageSize) || 1))
+const size = computed(() => effectivePageSize(
+  props.messages?.length || 0, props.pageSize))
 const page = ref(1)
 const totalPages = computed(() => pageCount(props.messages?.length || 0, size.value))
 const view = computed(() => pageWindow(props.messages?.length || 0, page.value, size.value))
@@ -442,7 +451,10 @@ function onWheel(e) {
 
     <div v-if="totalPages > 1" class="ladder-pager">
       <button class="btn sm" :disabled="page <= 1" @click="goPage(page - 1)">上一页</button>
-      <span class="lt-hint" aria-live="polite">第 {{ page }} / {{ totalPages }} 页 · 共 {{ messages.length }} 条</span>
+      <span class="lt-hint" aria-live="polite">
+        第 {{ page }} / {{ totalPages }} 页 · 共 {{ messages.length }} 条
+        <template v-if="messages.length > 500"> · 长会话窗口化</template>
+      </span>
       <button class="btn sm" :disabled="page >= totalPages" @click="goPage(page + 1)">下一页</button>
       <label class="lt-jump">跳到第
         <input v-model="jumpPage" class="inp sm" style="width:52px" inputmode="numeric" aria-label="跳到指定页" @keyup.enter="jumpToPage" />

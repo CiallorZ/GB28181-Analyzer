@@ -155,6 +155,21 @@ describe('useShortcuts wiring', () => {
     app.unmount()
   })
 
+  it('delegates J/K to a windowed list owner', async () => {
+    const app = mountComposable({
+      router: { push: vi.fn(() => Promise.resolve()) },
+      store: { currentTaskId: 1 }
+    })
+    host.innerHTML = '<div data-shortcut-list data-shortcut-windowed><div data-shortcut-row tabindex="0">row</div></div>'
+    const listener = vi.fn()
+    window.addEventListener('workspace-shortcut-step', listener)
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true }))
+    expect(listener).toHaveBeenCalledTimes(1)
+    expect(listener.mock.calls[0][0].detail).toMatchObject({ delta: 1, windowed: true })
+    window.removeEventListener('workspace-shortcut-step', listener)
+    app.unmount()
+  })
+
   it('dispatches Enter from a focused row so the view can jump to the packet', async () => {
     const app = mountComposable({
       router: { push: vi.fn(() => Promise.resolve()) },
