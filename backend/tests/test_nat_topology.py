@@ -36,22 +36,36 @@ def sdp(ip='192.168.1.10', port=9000):
 
 
 def test_nat_ip_inference_and_private_address():
-    data = topology.summarize([session()], [stream()], [message(sdp())])
+    data = topology.summarize(
+        [session()],
+        [stream(source_ip='1.2.3.4', source_port=5000,
+                destination_ip='10.12.0.18', destination_port=9000)],
+        [message(sdp(ip='192.168.1.10', port=9000))])
     item = data['sessions'][0]
     assert data['available'] is True
     assert item['source'] == 'sdp+rtp'
     assert item['confidence'] == 'confirmed'
-    kinds = {m['kind'] for m in item['mismatches']}
-    assert 'ip' in kinds
+    assert {m['kind'] for m in item['mismatches']} == {'ip'}
     assert item['nat']['inferred'] is True
-    assert item['nat']['public_ip'] == '10.12.0.18'
+    assert item['nat']['public_ip'] == '1.2.3.4'
     assert any(node['kind'] == 'nat' for node in item['nodes'])
+    actual_edges = [e for e in item['edges'] if e['id'].startswith('actual:')]
+    assert actual_edges[0]['target'].startswith('nat:')
     assert data['summary']['mismatched'] == 1
 
 
+def test_declared_matching_actual_source_is_not_a_mismatch():
+    data = topology.summarize([session()], [stream()],
+                              [message(sdp(ip='192.168.1.10', port=5000))])
+    item = data['sessions'][0]
+    assert item['mismatches'] == []
+    assert item['nat'] is None
+    assert item['source'] == 'sdp+rtp'
+
+
 def test_port_mismatch_without_nat_node():
-    data = topology.summarize([session()], [stream(destination_port=9100)],
-                              [message(sdp(ip='10.12.0.18', port=9000))])
+    data = topology.summarize([session()], [stream()],
+                              [message(sdp(ip='192.168.1.10', port=9100))])
     item = data['sessions'][0]
     kinds = {m['kind'] for m in item['mismatches']}
     assert kinds == {'port'}
@@ -68,9 +82,30 @@ def test_ip_mismatch_between_two_public_addresses():
         [message(sdp(ip='203.0.113.5', port=9000))])
     item = data['sessions'][0]
     assert {m['kind'] for m in item['mismatches']} == {'ip'}
-    assert item['nat']['public_ip'] == '198.51.100.8'
+    assert item['nat'] is None
     assert item['declared']['ip'] == '203.0.113.5'
     assert item['actual']['dst_ip'] == '198.51.100.8'
+
+
+def test_private_to_private_address_difference_is_not_nat():
+    data = topology.summarize(
+        [session()],
+        [stream(source_ip='192.168.1.20', source_port=5000,
+                destination_ip='10.12.0.18', destination_port=9000)],
+        [message(sdp(ip='192.168.1.10', port=9000))])
+    item = data['sessions'][0]
+    assert {m['kind'] for m in item['mismatches']} == {'ip'}
+    assert item['nat'] is None
+    assert '仅确认地址不同' in item['mismatches'][0]['message']
+
+
+def test_incomplete_five_tuple_does_not_draw_actual_path():
+    data = topology.summarize([session()], [stream(source_port=None)],
+                              [message(sdp())])
+    item = data['sessions'][0]
+    assert item['actual'] is None
+    assert 'media_missing' in {m['kind'] for m in item['mismatches']}
+    assert not any(e['id'].startswith('actual:') for e in item['edges'])
 
 
 def test_missing_sdp_media_line_is_explicit():

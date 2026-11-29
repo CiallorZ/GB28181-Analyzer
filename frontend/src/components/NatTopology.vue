@@ -227,9 +227,13 @@ function activate(key) {
 .topo-mismatches li {
   display: grid; grid-template-columns: max-content minmax(0, 1fr);
   gap: 8px; font-size: var(--fs-xs); color: var(--text-2);
-  padding-left: 8px; border-left: 2px solid var(--color-status-error);
+  padding-left: 8px; border-left: 2px solid var(--warning);
 }
-.mismatch-kind { color: var(--critical); font-weight: 650; }
+.topo-mismatches li.ip,
+.topo-mismatches li.port { border-left-color: var(--color-status-error); }
+.mismatch-kind { color: var(--warning); font-weight: 650; }
+.topo-mismatches li.ip .mismatch-kind,
+.topo-mismatches li.port .mismatch-kind { color: var(--critical); }
 .topo-text { margin-top: var(--space-2); font-size: var(--fs-xs); color: var(--text-3); }
 .topo-text summary { cursor: pointer; }
 .topo-text ul { margin: 6px 0 0; padding-left: 16px; line-height: 1.7; }

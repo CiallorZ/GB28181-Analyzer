@@ -64,6 +64,29 @@ describe('NatTopology', () => {
     expect(host.querySelector('details.topo-text')).toBeTruthy()
   })
 
+  it('uses warning/neutral styles for missing evidence, not alert red', async () => {
+    const missing = {
+      ...mismatch,
+      confidence: 'insufficient',
+      summary: '没有可用于拓扑核对的 SDP 或 RTP 数据',
+      declared: null,
+      actual: null,
+      nat: null,
+      mismatches: [
+        { kind: 'sdp_missing', declared: null, actual: null, message: '未发现 SDP 媒体行' },
+        { kind: 'media_missing', declared: null, actual: null, message: '未捕获 RTP' }
+      ]
+    }
+    await mount([missing])
+    expect(host.querySelector('.topo-card.error')).toBeNull()
+    const items = [...host.querySelectorAll('.topo-mismatches li')]
+    expect(items.map(item => item.className)).toEqual(['sdp_missing', 'media_missing'])
+    // 控制线、节点等所有声明为 button 的元素都可聚焦。
+    const buttons = [...host.querySelectorAll('[role="button"]')]
+    expect(buttons.length).toBeGreaterThanOrEqual(4)
+    expect(buttons.every(button => button.getAttribute('tabindex') === '0')).toBe(true)
+  })
+
   it('shows a clear empty state without sessions', async () => {
     await mount([])
     expect(host.textContent).toContain('没有可用于拓扑核对的会话')

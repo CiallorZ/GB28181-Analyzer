@@ -55,16 +55,30 @@ def _declared(sdp, message):
 def _actual(stream):
     if stream is None:
         return None
-    return {
+    values = {
         'src_ip': _value(stream, 'source_ip'),
         'src_port': _value(stream, 'source_port'),
         'dst_ip': _value(stream, 'destination_ip'),
         'dst_port': _value(stream, 'destination_port'),
+    }
+    # 只有完整五元组才画实线；缺任意一端时不能声称观察到了媒体路径。
+    if not (values['src_ip'] and values['src_port'] is not None
+            and values['dst_ip'] and values['dst_port'] is not None):
+        return None
+    values.update({
         'ssrc': _value(stream, 'ssrc'),
         'payload_type': _value(stream, 'payload_type'),
         'transport': _value(stream, 'transport'),
         'packet_count': _value(stream, 'packet_count'),
-    }
+    })
+    return values
+
+
+def _matches(ip, port, other_ip, other_port):
+    ip_match = bool(ip and other_ip and ip == other_ip)
+    port_match = (port is not None and other_port is not None
+                  and port == other_port)
+    return ip_match, port_match
 
 
 def _session_topology(session, streams, messages):
@@ -77,7 +91,6 @@ def _session_topology(session, streams, messages):
     declared = _declared(sdp, sdp_message)
 
     own_streams = [s for s in streams if _value(s, 'session_id') == session_id]
-    # 优先有包数、有 SSRC 的流；纯信令会话没有媒体流时保持 None。
     primary = max(own_streams, key=lambda s: (_value(s, 'packet_count') or 0),
                   default=None)
     actual = _actual(primary)
@@ -95,20 +108,30 @@ def _session_topology(session, streams, messages):
             'kind': 'media_missing',
             'declared': _addr(declared.get('ip'), declared.get('port')) if declared else None,
             'actual': None,
-            'message': '抓包中没有该会话的 RTP 流，声明地址未经实际流量验证',
+            'message': '抓包中没有完整五元组的 RTP 流，声明地址未经实际流量验证',
         })
     if declared and actual:
-        if declared['ip'] and actual['dst_ip'] and declared['ip'] != actual['dst_ip']:
+        declared_ip = declared.get('ip')
+        declared_port = declared.get('port')
+        src_ip_match, src_port_match = _matches(
+            declared_ip, declared_port, actual['src_ip'], actual['src_port'])
+        dst_ip_match, dst_port_match = _matches(
+            declared_ip, declared_port, actual['dst_ip'], actual['dst_port'])
+        if not src_ip_match and not dst_ip_match:
             mismatches.append({
-                'kind': 'ip', 'declared': declared['ip'], 'actual': actual['dst_ip'],
-                'message': f"SDP 声明 {declared['ip']}，实际 RTP 目的地址 {actual['dst_ip']}",
+                'kind': 'ip', 'declared': declared_ip,
+                'actual': f"{actual['src_ip']} → {actual['dst_ip']}",
+                'message': (f"SDP 声明 {declared_ip}，实际 RTP 源/目的为 "
+                            f"{actual['src_ip']} / {actual['dst_ip']}；"
+                            "仅确认地址不同"),
             })
-        if (declared['port'] is not None and actual['dst_port'] is not None
-                and declared['port'] != actual['dst_port']):
+        if not src_port_match and not dst_port_match:
             mismatches.append({
-                'kind': 'port',
-                'declared': declared['port'], 'actual': actual['dst_port'],
-                'message': f"SDP 声明端口 {declared['port']}，实际 RTP 目的端口 {actual['dst_port']}",
+                'kind': 'port', 'declared': declared_port,
+                'actual': f"{actual['src_port']} → {actual['dst_port']}",
+                'message': (f"SDP 声明端口 {declared_port}，实际 RTP 源/目的端口为 "
+                            f"{actual['src_port']} / {actual['dst_port']}；"
+                            "仅确认端口不同"),
             })
 
     real_mismatch = [m for m in mismatches if m['kind'] in ('ip', 'port')]
@@ -117,71 +140,89 @@ def _session_topology(session, streams, messages):
     source = 'sdp+rtp' if declared and actual else (
         'sdp_only' if declared else 'rtp_only' if actual else 'none')
 
-    # NAT 出口只在实际目的地址与声明不同、且声明地址是私网时给出推断；
-    # 不把任何公开地址强行标成 NAT。
+    # NAT 只在“SDP 为私网、抓包实际源为公网”时推断；私网对私网或
+    # 声明匹配源/目的时都只记录“地址不同/一致”，不生成 NAT 节点。
     nat = None
-    if declared and actual and real_mismatch:
-        if (_is_private(declared.get('ip'))
-                and not _is_private(actual.get('dst_ip'))):
+    if declared and actual:
+        declared_ip = declared.get('ip')
+        actual_src = actual.get('src_ip')
+        if (declared_ip and actual_src and declared_ip != actual_src
+                and _is_private(declared_ip) and not _is_private(actual_src)):
             nat = {
-                'public_ip': actual.get('dst_ip'),
-                'public_port': actual.get('dst_port'),
+                'public_ip': actual_src,
+                'public_port': actual.get('src_port'),
                 'inferred': True,
-                'basis': 'SDP 为私网地址，抓包实际目的为公网地址',
-            }
-        elif declared.get('ip') != actual.get('dst_ip'):
-            nat = {
-                'public_ip': actual.get('dst_ip'),
-                'public_port': actual.get('dst_port'),
-                'inferred': True,
-                'basis': '声明地址与抓包实际目的地址不一致',
+                'basis': 'SDP 为私网地址，抓包实际源为公网地址',
             }
 
-    device_ip = (_value(session, 'receiver_ip')
-                 or (actual or {}).get('src_ip') or '')
     platform_ip = (_value(session, 'initiator_ip')
-                   or (actual or {}).get('dst_ip') or '')
+                   or _value(sdp_message, 'source_ip') or '')
+    if nat:
+        device_ip = declared.get('ip') or _value(session, 'receiver_ip') or ''
+        device_port = declared.get('port')
+    else:
+        device_ip = ((actual or {}).get('src_ip')
+                     or _value(session, 'receiver_ip') or '')
+        device_port = ((actual or {}).get('src_port')
+                       if actual else declared.get('port') if declared else None)
     declared_addr = _addr(declared.get('ip'), declared.get('port')) if declared else None
-    actual_addr = _addr((actual or {}).get('dst_ip'), (actual or {}).get('dst_port'))
+    actual_addr = (_addr(actual.get('src_ip'), actual.get('src_port')) + ' → '
+                   + _addr(actual.get('dst_ip'), actual.get('dst_port'))
+                   if actual else None)
+    media_ip = ((actual or {}).get('dst_ip') if actual
+                else declared.get('ip') if declared else '')
+    media_port = ((actual or {}).get('dst_port') if actual
+                  else declared.get('port') if declared else None)
     nat_addr = _addr(nat.get('public_ip'), nat.get('public_port')) if nat else None
 
     nodes = [
         {'id': f'device:{session_id}', 'kind': 'device',
          'label': '前端设备',
-         'address': _addr(device_ip, (actual or {}).get('src_port')) or '地址未知',
+         'address': _addr(device_ip, device_port) or '地址未知',
          'tone': 'neutral'},
         {'id': f'platform:{session_id}', 'kind': 'platform',
          'label': 'SIP 平台', 'address': platform_ip or '地址未知',
          'tone': 'neutral'},
         {'id': f'media:{session_id}', 'kind': 'media',
          'label': '媒体接收端',
-         'address': actual_addr or declared_addr or '地址未知',
+         'address': _addr(media_ip, media_port) or '地址未知',
          'tone': 'error' if real_mismatch else 'primary'},
     ]
     if nat:
         nodes.insert(1, {'id': f'nat:{session_id}', 'kind': 'nat',
                          'label': 'NAT 出口', 'address': nat_addr,
                          'tone': 'warning'})
-    edges = [
-        {'id': f'control:{session_id}', 'source': f'platform:{session_id}',
-         'target': f'device:{session_id}', 'kind': 'control', 'label': 'SIP',
-         'mismatch': False, 'detail': 'SIP 信令控制路径'},
-        {'id': f'actual:{session_id}',
-         'source': f'device:{session_id}',
-         'target': f'media:{session_id}', 'kind': 'actual', 'label': 'RTP 实际',
-         'mismatch': bool(real_mismatch),
-         'detail': f'抓包实际流向 {actual_addr or "未捕获"}'},
-        {'id': f'declared:{session_id}',
-         'source': f'device:{session_id}',
-         'target': f'media:{session_id}', 'kind': 'declared', 'label': 'SDP 声明',
-         'mismatch': bool(real_mismatch),
-         'detail': f'SDP 声明 {declared_addr or "无媒体行"}'},
-    ]
-    if nat:
-        edges.append({'id': f'nat:{session_id}', 'source': f'nat:{session_id}',
-                      'target': f'media:{session_id}', 'kind': 'actual',
-                      'label': 'NAT 后实际', 'mismatch': True,
-                      'detail': nat['basis']})
+
+    edges = [{
+        'id': f'control:{session_id}', 'source': f'platform:{session_id}',
+        'target': f'device:{session_id}', 'kind': 'control', 'label': 'SIP 控制',
+        'mismatch': False, 'detail': f'SIP 信令控制路径（{platform_ip or "平台地址未知"}）',
+    }]
+    if actual:
+        if nat:
+            edges.append({'id': f'actual:{session_id}',
+                          'source': f'device:{session_id}',
+                          'target': f'nat:{session_id}', 'kind': 'actual',
+                          'label': 'RTP 实际', 'mismatch': bool(real_mismatch),
+                          'detail': f'抓包实际 {actual_addr}'})
+            edges.append({'id': f'nat:{session_id}',
+                          'source': f'nat:{session_id}',
+                          'target': f'media:{session_id}', 'kind': 'actual',
+                          'label': 'NAT 后实际', 'mismatch': bool(real_mismatch),
+                          'detail': nat['basis']})
+        else:
+            edges.append({'id': f'actual:{session_id}',
+                          'source': f'device:{session_id}',
+                          'target': f'media:{session_id}', 'kind': 'actual',
+                          'label': 'RTP 实际（五元组）',
+                          'mismatch': bool(real_mismatch),
+                          'detail': f'抓包实际 {actual_addr}'})
+    if declared:
+        edges.append({'id': f'declared:{session_id}',
+                      'source': f'device:{session_id}',
+                      'target': f'media:{session_id}', 'kind': 'declared',
+                      'label': 'SDP 声明', 'mismatch': bool(real_mismatch),
+                      'detail': f'SDP 声明 {declared_addr or "无媒体行"}'})
 
     return {
         'session_id': session_id,
@@ -199,7 +240,6 @@ def _session_topology(session, streams, messages):
         'summary': _summary(declared, actual, real_mismatch),
     }
 
-
 def _summary(declared, actual, mismatches) -> str:
     if not declared and not actual:
         return '没有可用于拓扑核对的 SDP 或 RTP 数据'
@@ -210,7 +250,7 @@ def _summary(declared, actual, mismatches) -> str:
     if mismatches:
         kinds = '、'.join('IP' if m['kind'] == 'ip' else '端口' for m in mismatches)
         return f"SDP 声明与实际 RTP 的 {kinds} 不一致"
-    return 'SDP 声明地址与实际 RTP 目的地址一致'
+    return 'SDP 声明地址与实际 RTP 源/目的地址一致'
 
 
 def summarize(sessions, streams, messages) -> dict:
