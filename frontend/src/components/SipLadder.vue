@@ -1,3 +1,46 @@
+<script>
+/* 纯导航辅助函数：放在模块顶层，便于不依赖 DOM 做确定性单测。 */
+export function clampPage(page, totalPages) {
+  const total = Math.max(1, Math.floor(Number(totalPages)) || 1)
+  const p = Math.floor(Number(page)) || 1
+  return Math.min(Math.max(p, 1), total)
+}
+
+export function pageCount(total, pageSize) {
+  const size = Math.max(1, Math.floor(Number(pageSize)) || 1)
+  return Math.max(1, Math.ceil(Math.max(0, Number(total) || 0) / size))
+}
+
+export function pageForIndex(index, pageSize) {
+  const size = Math.max(1, Math.floor(Number(pageSize)) || 1)
+  return Math.floor(Math.max(0, Number(index) || 0) / size) + 1
+}
+
+export function pageWindow(total, page, pageSize) {
+  const size = Math.max(1, Math.floor(Number(pageSize)) || 1)
+  const p = clampPage(page, pageCount(total, size))
+  const start = (p - 1) * size
+  return { start, end: Math.min(start + size, Math.max(0, Number(total) || 0)), page: p }
+}
+
+// 方向键在当前页内循环，首尾相接。
+export function nextFocusIndex(current, step, count) {
+  if (!(count > 0)) return -1
+  const n = Math.floor(Number(current)) || 0
+  const d = Math.floor(Number(step)) || 0
+  return ((n + d) % count + count) % count
+}
+
+export function navFocusIndex(current, key, count) {
+  if (!(count > 0)) return -1
+  if (key === 'ArrowDown') return nextFocusIndex(current, 1, count)
+  if (key === 'ArrowUp') return nextFocusIndex(current, -1, count)
+  if (key === 'Home') return 0
+  if (key === 'End') return count - 1
+  return -1
+}
+</script>
+
 <script setup>
 import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 
@@ -5,7 +48,8 @@ import { usePacketReplay } from '../utils/usePacketReplay'
 
 const props = defineProps({
   messages: { type: Array, default: () => [] },
-  contextMessages: Array
+  contextMessages: Array,
+  pageSize: { type: Number, default: 120 }
 })
 const emit = defineEmits(['select'])
 
@@ -21,26 +65,78 @@ onMounted(() => {
   resize.observe(viewport.value)
 })
 onUnmounted(() => resize?.disconnect())
+
+/* ---------------- 分页窗口 ---------------- */
+const size = computed(() => Math.max(1, Math.floor(props.pageSize) || 1))
+const page = ref(1)
+const totalPages = computed(() => pageCount(props.messages?.length || 0, size.value))
+const view = computed(() => pageWindow(props.messages?.length || 0, page.value, size.value))
+const pageStart = computed(() => view.value.start)
+const pageMessages = computed(() => (props.messages || []).slice(pageStart.value, view.value.end))
+
 const selected = ref(null)
 const zoom = ref(1)
 const density = ref(36)
 const FIRST_ROW = 72
 const { index, playing, reduced, play, pause, select } = usePacketReplay(() => props.messages.length)
-watch(() => props.messages, () => { selected.value = null; select(0) })
+
+// 消息集合变化时尽力保留原先选中项所在的页，避免视口跳回开头。
+watch(() => props.messages, (next, prev) => {
+  const previous = prev?.[selected.value]
+  let keep = -1
+  if (previous != null) {
+    keep = next.findIndex(m => m === previous)
+    if (keep < 0 && previous.packet_id != null) {
+      keep = next.findIndex(m => m.packet_id === previous.packet_id)
+    }
+  }
+  selected.value = null
+  select(0)
+  page.value = keep < 0 ? 1 : pageForIndex(keep, size.value)
+})
+// 原地增删（引用不变）或窗口尺寸变化时仍需夹紧页码，并尽量保留选中项。
+watch([() => props.messages?.length || 0, size], ([len]) => {
+  if (selected.value != null && selected.value < len) {
+    page.value = pageForIndex(selected.value, size.value)
+  }
+  page.value = clampPage(page.value, totalPages.value)
+})
+
+// roving tabindex：当前选中项（若在本页）或本页第一项是唯一 Tab 停靠点。
+const activeIndex = computed(() => {
+  const start = pageStart.value
+  return selected.value != null && selected.value >= start && selected.value < view.value.end
+    ? selected.value
+    : start
+})
+
+function goPage(next) {
+  const p = clampPage(next, totalPages.value)
+  if (p === page.value) return
+  page.value = p
+  const scroll = svgContainer.value?.closest('.ladder-scroll')
+  if (scroll) scroll.scrollTop = 0
+}
+
 const flight = computed(() => {
   const msg = props.messages[index.value]
   if (!msg) return null
+  const local = index.value - pageStart.value
+  if (local < 0 || local >= pageMessages.value.length) return null
   const x = laneX(msg.source_ip, parties.value), end = laneX(msg.destination_ip, parties.value)
-  const y = FIRST_ROW + density.value * index.value
+  const y = FIRST_ROW + density.value * local
   return { path: x === end ? `M${x} ${y}h28v10h-28` : `M${x} ${y}H${end}`, color: styleOf(msg).color, x, end, y, arrivalY: x === end ? y + 10 : y }
 })
-watch(index, i => {
+watch(index, async i => {
   if (!playing.value) return
+  const target = pageForIndex(i, size.value)
+  if (target !== page.value) page.value = target
+  await nextTick()
   const scroll = svgContainer.value?.closest('.ladder-scroll')
   const hit = svgContainer.value?.querySelector(`.hit[data-idx="${i}"]`)
   if (scroll && hit) {
-    const row = hit.getBoundingClientRect(), view = scroll.getBoundingClientRect()
-    if (row.bottom > view.bottom || row.top < view.top) scroll.scrollTop += row.top - view.top - 36
+    const row = hit.getBoundingClientRect(), viewRect = scroll.getBoundingClientRect()
+    if (row.bottom > viewRect.bottom || row.top < viewRect.top) scroll.scrollTop += row.top - viewRect.top - 36
   }
 })
 function exportSvg() {
@@ -51,7 +147,7 @@ function exportSvg() {
   return new XMLSerializer().serializeToString(copy).replace(/var\((--[\w-]+)\)/g,
     (_, token) => theme.getPropertyValue(token).trim() || 'currentColor')
 }
-defineExpose({exportSvg})
+defineExpose({ exportSvg })
 
 function esc(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({
@@ -110,15 +206,17 @@ function styleOf(m) {
   return { color: 'var(--critical)', label: code || 'ERR', marker: 'arwErr' }
 }
 
+// 画布高度只随当前页行数增长，避免大会话生成超高 SVG。
 const svgH = computed(() =>
-  Math.max(125, (props.messages || []).length * density.value + FIRST_ROW))
+  Math.max(125, pageMessages.value.length * density.value + FIRST_ROW))
 
 /* ---------------- 生成 SVG 字符串 ---------------- */
 const svgHtml = computed(() => {
   const list = parties.value
-  const msgs = props.messages || []
+  const msgs = pageMessages.value
   const H = svgH.value
   const out = []
+  const hits = []
 
   out.push(`<defs>
     <marker id="arwReq" viewBox="0 0 10 10" refX="9" refY="5"
@@ -149,10 +247,11 @@ const svgHtml = computed(() => {
       fill="var(--text-3)" font-size="11.5" font-family="monospace"><title>${esc(p.address || '地址缺失')}</title>${esc(p.address.length > 20 ? p.address.slice(0, 9) + '…' + p.address.slice(-10) : p.address || '地址缺失')}</text>`)
   })
 
-  // 消息行
-  msgs.forEach((m, i) => {
+  // 消息行（仅当前页）
+  msgs.forEach((m, local) => {
+    const i = pageStart.value + local
     const st = styleOf(m)
-    const y = FIRST_ROW + i * density.value
+    const y = FIRST_ROW + local * density.value
     const x1 = laneX(m.source_ip, list)
     const x2 = laneX(m.destination_ip, list)
     const key = !!(m.method && KEY_METHODS.has(m.method))
@@ -202,51 +301,69 @@ const svgHtml = computed(() => {
           esc(m.gb_command)}</text>`)
     }
 
-    // 透明热区（承接鼠标事件）
-    out.push(`<rect class="hit" data-idx="${i}" x="0" y="${y - density.value + 10}"
+    // 透明热区：一个页面只有一个 tabindex=0 的停靠点（roving tabindex）
+    const active = activeIndex.value === i
+    hits.push(`<rect class="hit" data-idx="${i}" x="0" y="${y - density.value + 10}"
       width="${laneWidth.value}" height="${density.value - 4}" fill="transparent"
-      role="button" tabindex="0" aria-label="${esc(st.label)}，报文 ${esc(m.packet_id || '未知')}，${esc(m.source_ip || '未知端点')} 到 ${esc(m.destination_ip || '未知端点')}" style="cursor:pointer"/>`)
+      role="option" aria-selected="${selected.value === i}" aria-posinset="${local + 1}" aria-setsize="${msgs.length}"
+      tabindex="${active ? 0 : -1}" aria-label="${esc(st.label)}，报文 ${esc(m.packet_id || '未知')}，${esc(m.source_ip || '未知端点')} 到 ${esc(m.destination_ip || '未知端点')}" style="cursor:pointer"/>`)
   })
 
-  return `<svg class="ladder-svg" viewBox="0 0 ${laneWidth.value} ${H}" role="group" aria-label="SIP 信令交互，共 ${msgs.length} 条消息"
+  // 选项统一放在 listbox 内，读屏软件可按列表语义浏览当前页。
+  out.push(`<g role="listbox" aria-label="当前页 SIP 消息，可用上下方向键浏览">${hits.join('')}</g>`)
+
+  const total = props.messages?.length || 0
+  const scope = view.value.end > view.value.start
+    ? `，当前显示第 ${view.value.start + 1} 至 ${view.value.end} 条`
+    : ''
+  return `<svg class="ladder-svg" viewBox="0 0 ${laneWidth.value} ${H}" role="group" aria-label="SIP 信令交互，共 ${total} 条消息${scope}"
     style="height:${H * zoom.value}px;width:100%;display:block"
     xmlns="http://www.w3.org/2000/svg">${out.join('')}</svg>`
 })
 
 /* ---------------- 交互 ---------------- */
-function onSvgClick(e) {
-  const t = e.target
-  if (t && t.classList?.contains('hit')) {
-    const idx = Number(t.dataset.idx)
-    const m = props.messages[idx]
-    if (m) {
-      select(idx)
-      selected.value = idx
-      emit('select', m)
-    }
-  }
+function activate(idx) {
+  const m = props.messages[idx]
+  if (!m) return
+  select(idx)
+  selected.value = idx
+  emit('select', m)
 }
 
-function onSvgKey(e) {
-  if ((e.key === 'Enter' || e.key === ' ') && e.target?.classList?.contains('hit')) {
+function onSvgClick(e) {
+  const t = e.target?.closest?.('.hit')
+  if (!t || !svgContainer.value?.contains(t)) return
+  activate(Number(t.dataset.idx))
+}
+
+async function onSvgKey(e) {
+  const hit = e.target?.closest?.('.hit')
+  if (!hit || !svgContainer.value?.contains(hit)) return
+  const idx = Number(hit.dataset.idx)
+  if (e.key === 'Enter' || e.key === ' ') {
     e.preventDefault()
-    const index = e.target.dataset.idx
-    onSvgClick(e)
-    nextTick(() => svgContainer.value?.querySelector(`.hit[data-idx="${index}"]`)?.focus())
+    activate(idx)
+    return
   }
+  const local = navFocusIndex(idx - pageStart.value, e.key, pageMessages.value.length)
+  if (local < 0) return
+  e.preventDefault()
+  const nextIdx = pageStart.value + local
+  activate(nextIdx)
+  await nextTick()
+  svgContainer.value?.querySelector(`.hit[data-idx="${nextIdx}"]`)?.focus()
 }
 
 const failures = computed(() => props.messages.flatMap((message, index) =>
   !message.is_request && message.status_code >= 400 && message.status_code < 700 ? [index] : []))
 
 async function nextFailure() {
-  const index = failures.value.find(i => i > (selected.value ?? -1)) ?? failures.value[0]
-  if (index === undefined) return
-  select(index)
-  selected.value = index
-  emit('select', props.messages[index])
+  const target = failures.value.find(i => i > (selected.value ?? -1)) ?? failures.value[0]
+  if (target === undefined) return
+  page.value = clampPage(pageForIndex(target, size.value), totalPages.value)
+  activate(target)
   await nextTick()
-  svgContainer.value?.querySelector(`.hit[data-idx="${index}"]`)?.scrollIntoView({ block: 'nearest' })
+  svgContainer.value?.querySelector(`.hit[data-idx="${target}"]`)?.scrollIntoView({ block: 'nearest' })
 }
 
 function onWheel(e) {
@@ -271,6 +388,12 @@ function onWheel(e) {
       <button class="btn xs" @click="zoom = 1">重置</button>
     </div>
 
+    <div v-if="totalPages > 1" class="ladder-pager">
+      <button class="btn-mini" :disabled="page <= 1" @click="goPage(page - 1)">上一页</button>
+      <span class="lt-hint" aria-live="polite">第 {{ page }} / {{ totalPages }} 页 · 共 {{ messages.length }} 条</span>
+      <button class="btn-mini" :disabled="page >= totalPages" @click="goPage(page + 1)">下一页</button>
+    </div>
+
     <div ref="viewport" class="ladder-scroll">
       <div class="diagram-stage" :style="{width: laneWidth * zoom+'px'}">
       <!-- eslint-disable-next-line vue/no-v-html -->
@@ -284,6 +407,20 @@ function onWheel(e) {
       </svg>
       </div>
     </div>
+
+    <!-- 读屏用的纯文本等价物：只描述当前页，不复制交互控件。 -->
+    <table v-if="messages.length" class="sr-only">
+      <caption>当前页信令消息文字列表：第 {{ view.start + 1 }} 至 {{ view.end }} 条，共 {{ messages.length }} 条</caption>
+      <thead><tr><th>方法/响应</th><th>报文</th><th>源端点</th><th>目的端点</th></tr></thead>
+      <tbody>
+        <tr v-for="(m, i) in pageMessages" :key="m.id ?? m.packet_id ?? pageStart + i">
+          <td>{{ m.is_request ? (m.method || '请求') : (m.status_code || '响应') }}</td>
+          <td>{{ m.packet_id != null ? '#' + m.packet_id : '未知' }}</td>
+          <td>{{ m.source_ip || '未知端点' }}</td>
+          <td>{{ m.destination_ip || '未知端点' }}</td>
+        </tr>
+      </tbody>
+    </table>
 
     <p v-if="messages.length" class="ladder-tip">图表可左右滑动查看完整时序</p>
 
@@ -311,10 +448,22 @@ function onWheel(e) {
   background: var(--surface-2);
   border-bottom: 1px solid var(--line);
 }
+.ladder-pager {
+  display: flex; align-items: center; justify-content: center; gap: 10px;
+  padding: 6px 12px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--line);
+}
 .lt-hint { font-size: 11.5px; color: var(--text-4); }
 .lt-zoom {
   font-size: 11.5px; color: var(--text-3);
   min-width: 38px; text-align: center;
+}
+.sr-only {
+  position: absolute; width: 1px; height: 1px;
+  padding: 0; margin: -1px; overflow: hidden;
+  clip: rect(0, 0, 0, 0); clip-path: inset(50%);
+  white-space: nowrap; border: 0;
 }
 
 .ladder-scroll {

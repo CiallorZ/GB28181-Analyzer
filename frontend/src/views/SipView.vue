@@ -23,6 +23,7 @@ const filterMethod = ref('')
 const filterCallId = ref('')
 const err = ref('')
 const selectedMsg = ref(null)
+const ladderPageSize = 120
 const loading = ref(false)
 let selectionRequest = 0
 onUnmounted(() => { selectionRequest++ })
@@ -225,7 +226,7 @@ onMounted(loadSessions)
           </div>
           <div class="sec-body tight">
             <div v-if="loading" class="empty" role="status">正在加载会话信令…</div>
-            <SipLadder v-else :key="selected || 0" :messages="filtered" @select="onPick" />
+            <SipLadder v-else :key="selected || 0" :messages="filtered" :page-size="ladderPageSize" @select="onPick" />
           </div>
         </div>
 

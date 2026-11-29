@@ -28,6 +28,17 @@ const selectedMsg = ref(null)
 const filterMethod = ref('')
 const filterCallId = ref('')
 
+// 子请求各自独立，任一失败只影响对应板块
+const panelErrors = ref({ sip: null, timeline: null, media: null, metrics: null, diagnostics: null })
+const panelKeys = ['sip', 'timeline', 'media', 'metrics', 'diagnostics']
+const panelRequests = {
+  sip: api.sessionSip,
+  timeline: api.sessionTimeline,
+  media: api.sessionMedia,
+  metrics: api.sessionMetrics,
+  diagnostics: api.sessionDiagnostics
+}
+
 const charts = {}
 async function chart(id, opt) {
   const el = document.getElementById(id)
@@ -49,28 +60,66 @@ let C = chartPalette()
 
 async function load() {
   loading.value = true
+  // 重新加载时先清空旧板块错误，避免上一次的提示残留
+  panelKeys.forEach(key => { panelErrors.value[key] = null })
   try {
     const [detail, source] = await Promise.all([api.session(sid), api.sessionSource(sid)])
     if (!active) return
     session.value = { ...detail, task_id: source.task_id }
     store.setCurrent(source.task_id)
     if (!store.task) store.loadTask(source.task_id).catch(() => {})
-    const [sipRes, tlRes, mediaRes, metricRes, diagRes] = await Promise.all([
-      api.sessionSip(sid), api.sessionTimeline(sid),
-      api.sessionMedia(sid), api.sessionMetrics(sid),
-      api.sessionDiagnostics(sid)
-    ])
-    sip.value = sipRes.items || []
-    timeline.value = tlRes.items || []
-    streams.value = mediaRes.items || []
-    metrics.value = metricRes.items || []
-    diagnostics.value = diagRes.items || []
-    await nextTick()
-    if (active) renderCharts()
+    await loadPanels()
   } catch (e) {
+    // 这里只可能是主请求（session / source）失败，此时页面确实没有数据
     err.value = e.message
   } finally {
     loading.value = false
+  }
+}
+
+// 子板块逐一汇总：每个请求独立赋值，失败只记录在该板块上
+async function loadPanels() {
+  const results = await Promise.allSettled(
+    panelKeys.map(key => Promise.resolve().then(() => panelRequests[key](sid)))
+  )
+  if (!active) return
+  panelKeys.forEach((key, i) => {
+    const result = results[i]
+    if (result.status === 'fulfilled') {
+      const items = result.value?.items || []
+      if (key === 'sip') sip.value = items
+      else if (key === 'timeline') timeline.value = items
+      else if (key === 'media') streams.value = items
+      else if (key === 'metrics') metrics.value = items
+      else if (key === 'diagnostics') diagnostics.value = items
+      panelErrors.value[key] = null
+    } else {
+      panelErrors.value[key] = result.reason?.message || '该板块加载失败'
+    }
+  })
+  await nextTick()
+  if (active) renderCharts()
+}
+
+// 单个板块重试：只重发该请求，其它已加载板块保持原样
+async function retryPanel(key) {
+  panelErrors.value[key] = null
+  try {
+    const res = await panelRequests[key](sid)
+    if (!active) return
+    const items = res?.items || []
+    if (key === 'sip') sip.value = items
+    else if (key === 'timeline') timeline.value = items
+    else if (key === 'media') streams.value = items
+    else if (key === 'metrics') metrics.value = items
+    else if (key === 'diagnostics') diagnostics.value = items
+    if (key === 'metrics') {
+      await nextTick()
+      if (active) renderCharts()
+    }
+  } catch (e) {
+    if (!active) return
+    panelErrors.value[key] = e.message || '该板块加载失败'
   }
 }
 
@@ -282,11 +331,15 @@ onUnmounted(() => {
           <span id="event-timeline-title">信令与媒体事件</span>
           <span class="count-badge">{{ timeline.length }} 条</span>
           <span class="spacer"></span>
+          <button v-if="panelErrors.timeline" class="btn-mini" @click="retryPanel('timeline')">重试</button>
           <button v-if="timeline.length > 30" class="btn-mini" @click="showAllEvents = !showAllEvents">
             {{ showAllEvents ? '收起' : '查看全部' }}
           </button>
         </div>
-        <ol v-if="visibleTimeline.length" class="event-timeline">
+        <div v-if="panelErrors.timeline" class="err-box flat" role="alert">
+          该板块加载失败{{ panelErrors.timeline ? `：${panelErrors.timeline}` : '' }}
+        </div>
+        <ol v-else-if="visibleTimeline.length" class="event-timeline">
           <li v-for="(event, index) in visibleTimeline" :key="`${event.type}-${event.timestamp}-${index}`">
             <time class="event-time mono">{{ fmt(event.timestamp, 3) }}s</time>
             <span class="event-dot" :class="event.severity"></span>
@@ -312,9 +365,13 @@ onUnmounted(() => {
             <option v-for="m in methods" :key="m" :value="m">{{ m }}</option>
           </select>
           <input v-model="filterCallId" class="mini-input" placeholder="Call-ID 过滤" />
+          <button v-if="panelErrors.sip" class="btn-mini" @click="retryPanel('sip')">重试</button>
           <button class="btn-mini" @click="downloadSvg">导出 SVG</button>
         </div>
-        <div v-panel-change="filterMethod" class="card-body timeline-body">
+        <div v-if="panelErrors.sip" class="err-box flat" role="alert">
+          该板块加载失败{{ panelErrors.sip ? `：${panelErrors.sip}` : '' }}
+        </div>
+        <div v-else v-panel-change="filterMethod" class="card-body timeline-body">
           <SipLadder ref="ladder" :messages="filteredSip" @select="selectMsg" />
         </div>
       </div>
@@ -322,16 +379,30 @@ onUnmounted(() => {
       <!-- 媒体指标 -->
       <div class="grid-2 mb-16">
         <div class="card">
-          <div class="card-head">媒体码率趋势</div>
+          <div class="card-head">
+            媒体码率趋势
+            <span class="spacer"></span>
+            <button v-if="panelErrors.metrics" class="btn-mini" @click="retryPanel('metrics')">重试</button>
+          </div>
+          <div v-if="panelErrors.metrics" class="err-box flat" role="alert">
+            该板块加载失败{{ panelErrors.metrics ? `：${panelErrors.metrics}` : '' }}
+          </div>
           <div class="chart-md" id="chart-bitrate"></div>
-          <div v-if="!metrics.some(m => m.bitrate_series?.length)" class="empty">
+          <div v-if="!panelErrors.metrics && !metrics.some(m => m.bitrate_series?.length)" class="empty">
             无媒体流，无法计算码率
           </div>
         </div>
         <div class="card">
-          <div class="card-head">RTP 抖动趋势（RFC 3550）</div>
+          <div class="card-head">
+            RTP 抖动趋势（RFC 3550）
+            <span class="spacer"></span>
+            <button v-if="panelErrors.metrics" class="btn-mini" @click="retryPanel('metrics')">重试</button>
+          </div>
+          <div v-if="panelErrors.metrics" class="err-box flat" role="alert">
+            该板块加载失败{{ panelErrors.metrics ? `：${panelErrors.metrics}` : '' }}
+          </div>
           <div class="chart-md" id="chart-jitter"></div>
-          <div v-if="!metrics.some(m => m.jitter_series?.length)" class="empty">
+          <div v-if="!panelErrors.metrics && !metrics.some(m => m.jitter_series?.length)" class="empty">
             无媒体流，无法计算抖动
           </div>
         </div>
@@ -342,8 +413,13 @@ onUnmounted(() => {
         <div class="card-head">
           媒体流
           <span class="count-badge">{{ streams.length }}</span>
+          <span class="spacer"></span>
+          <button v-if="panelErrors.media" class="btn-mini" @click="retryPanel('media')">重试</button>
         </div>
-        <div class="card-body tight">
+        <div v-if="panelErrors.media" class="err-box flat" role="alert">
+          该板块加载失败{{ panelErrors.media ? `：${panelErrors.media}` : '' }}
+        </div>
+        <div v-else class="card-body tight">
           <table class="tbl" v-if="streams.length">
             <thead>
               <tr>
@@ -385,8 +461,13 @@ onUnmounted(() => {
         <div class="card-head">
           诊断结论
           <span class="count-badge">{{ diagnostics.length }}</span>
+          <span class="spacer"></span>
+          <button v-if="panelErrors.diagnostics" class="btn-mini" @click="retryPanel('diagnostics')">重试</button>
         </div>
-        <div class="card-body">
+        <div v-if="panelErrors.diagnostics" class="err-box flat" role="alert">
+          该板块加载失败{{ panelErrors.diagnostics ? `：${panelErrors.diagnostics}` : '' }}
+        </div>
+        <div v-else class="card-body">
           <div v-if="diagnostics.length" class="diag-list">
             <div v-for="d in diagnostics" :key="d.id" class="diag" :class="d.severity">
               <div class="diag-head">
