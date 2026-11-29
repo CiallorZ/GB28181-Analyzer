@@ -528,6 +528,11 @@ def purge_preview(db: Session, *, keep_tasks: int | None = None) -> list[dict]:
                 break
             if (t.configuration or {}).get('media_purged'):
                 continue
+            # N-P2-4：与数量/天数分支一致，无文件任务不预告——否则无文件任务
+            # 也会被列为“将被清理”，且 _task_size(t)=0 扣不掉预算，循环会把
+            # 之后所有未清理任务全列进来，造成多报。
+            if not t.files:
+                continue
             _add(t.id, '磁盘预算')
             usage['total_mb'] -= round(_task_size(t) / 1024 / 1024, 1)
     return preview
