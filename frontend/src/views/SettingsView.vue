@@ -1,5 +1,6 @@
 <script setup>
 import InterfacePreferences from '../components/InterfacePreferences.vue'
+import ConfirmDialog from '../components/ConfirmDialog.vue'
 import { inject, ref, computed, nextTick, onMounted } from 'vue'
 import { api } from '../api/client'
 import PageNav from '../components/PageNav.vue'
@@ -7,11 +8,69 @@ import PageNav from '../components/PageNav.vue'
 const health = ref(null)
 const rules = ref([])
 const err = ref('')
+// 对外监听警告：后端同步在 /health 加 external_listen 与 security_warning，缺失即隐藏。
+const externalListen = computed(() => Boolean(health.value?.external_listen))
+const securityWarning = computed(() => health.value?.security_warning || '')
+const storagePolicy = ref(null)
+const auditEntries = ref(null) // null = 后端未提供审计接口，整个审计区隐藏
+
+/* ---- 自定义确认框（promise 式，替代原生 confirm()） ---- */
+const confirmState = ref(null)
+let confirmResolve = null
+function askConfirm({ title, body = '', confirmLabel = '确定', danger = false }) {
+  return new Promise((resolve) => {
+    confirmResolve = resolve
+    confirmState.value = { title, body, confirmLabel, danger }
+  })
+}
+function resolveConfirm(ok) {
+  confirmState.value = null
+  confirmResolve?.(ok)
+  confirmResolve = null
+}
+
+async function loadStoragePolicy() {
+  try {
+    const usage = await api.storageUsage()
+    storagePolicy.value = usage?.policy || null
+  } catch { storagePolicy.value = null }
+}
+
+async function loadAudit() {
+  // GET /storage/audit 由后端同事同步提供；404/失败即视为未提供，隐藏审计区。
+  try {
+    const res = await fetch('/api/v1/storage/audit')
+    if (!res.ok) throw new Error('审计接口未提供')
+    const data = await res.json()
+    const items = Array.isArray(data) ? data : (data.items || data.entries || data.audit || [])
+    auditEntries.value = Array.isArray(items) ? items : []
+  } catch { auditEntries.value = null }
+}
+
+function fmtAuditTime(e) {
+  const v = e.time || e.timestamp || e.created_at
+  if (!v) return '—'
+  const d = new Date(v)
+  return Number.isNaN(d.getTime()) ? String(v) : d.toLocaleString('zh-CN')
+}
+function fmtAuditAction(e) {
+  // 审计条目形如 {time, trigger: auto/manual/delete-all, task_id, reason, removed, freed_mb}
+  const trigger = { auto: '自动清理', manual: '手动清理', 'delete-all': '清空全部存储' }[e.trigger] || e.trigger || '清理'
+  const parts = [trigger]
+  if (e.task_id != null) parts.push(`任务 #${e.task_id}`)
+  if (e.reason) parts.push(e.reason)
+  return parts.join(' · ')
+}
+function fmtAuditFreed(e) {
+  const v = e.freed_mb ?? e.released_mb ?? e.freed
+  return v == null ? '—' : `${v} MB`
+}
 const activeTab = ref('interface')
 const { appearance, chooseAppearance } = inject('workspaceAppearance')
 const tabs = [
   { key: 'interface', label: '界面与反馈' },
   { key: 'dependencies', label: '运行依赖' },
+  { key: 'storage', label: '存储与保留' },
   { key: 'rules', label: '规则与边界' }
 ]
 const tools = ref(null)
@@ -141,7 +200,12 @@ async function testTool(item) {
 const nativeDesktop = Boolean(window.nsh)
 const installing = ref(false)
 async function installTools() {
-  if (!confirm('将通过 WinGet 联网安装缺少的 Wireshark 或 FFmpeg，并接受对应软件包协议。继续安装？')) return
+  const ok = await askConfirm({
+    title: '一键安装缺失依赖',
+    body: '将通过 WinGet 联网安装缺少的 Wireshark 或 FFmpeg，并接受对应软件包协议。继续安装？',
+    confirmLabel: '开始安装', danger: true
+  })
+  if (!ok) return
   installing.value = true
   window.nsh?.postMessage?.('install-busy')
   toolMsg.value = toolErr.value = ''
@@ -176,7 +240,12 @@ async function saveTools() {
 }
 
 async function resetTools() {
-  if (!confirm('将清空手动工具路径并恢复自动探测，继续吗？')) return
+  const ok = await askConfirm({
+    title: '恢复自动探测',
+    body: '将清空手动工具路径并恢复自动探测，继续吗？',
+    confirmLabel: '恢复', danger: true
+  })
+  if (!ok) return
   toolBusy.value = true
   toolErr.value = ''
   toolMsg.value = ''
@@ -195,7 +264,7 @@ async function resetTools() {
 
 onMounted(async () => {
   try {
-    await Promise.all([refreshHealth(), loadTools()])
+    await Promise.all([refreshHealth(), loadTools(), loadStoragePolicy(), loadAudit()])
     const r = await api.rules()
     rules.value = r.rules || []
   } catch (e) { err.value = e.message }
@@ -211,6 +280,12 @@ onMounted(async () => {
 
     <div v-if="err" class="err-box mb-14">{{ err }}</div>
 
+    <!-- 对外监听警告：/health 未返回 external_listen 时隐藏 -->
+    <div v-if="externalListen" class="ext-warn" role="alert">
+      <strong>对外监听警告</strong>
+      <p>{{ securityWarning || '当前服务正在对外监听（非本机地址），且无登录认证。局域网内任何人均可访问抓包、AI 密钥与删除接口，请仅在本机使用，或配置显式允许主机与访问令牌。' }}</p>
+    </div>
+
     <div class="settings-layout">
     <nav class="settings-tabs" role="tablist" aria-orientation="vertical" aria-label="设置分区">
       <button
@@ -225,7 +300,7 @@ onMounted(async () => {
         :tabindex="activeTab === tab.key ? 0 : -1"
         @click="activeTab = tab.key"
         @keydown="onTabKey"
-      ><AppIcon :name="{ interface: 'monitor', dependencies: 'codec', rules: 'file' }[tab.key]" />{{ tab.label }}</button>
+      ><AppIcon :name="{ interface: 'monitor', dependencies: 'codec', storage: 'storage', rules: 'file' }[tab.key]" />{{ tab.label }}</button>
     </nav>
 
     <section v-show="activeTab === 'interface'" id="settings-panel-interface"
@@ -347,6 +422,40 @@ onMounted(async () => {
     </div>
     </section>
 
+    <section v-show="activeTab === 'storage'" id="settings-panel-storage"
+             v-panel-change="activeTab" role="tabpanel" aria-labelledby="settings-tab-storage" tabindex="0">
+      <div v-if="storagePolicy" class="card mb-16">
+        <div class="card-head">保留策略</div>
+        <div class="card-body">
+          <p class="tool-help">
+            与任务列表同一来源（GET /storage/usage 的 policy）：保留最近
+            <b>{{ storagePolicy.keep_tasks }}</b> 个任务 ·
+            <b>{{ storagePolicy.keep_days }}</b> 天 · 磁盘上限
+            <b>{{ storagePolicy.disk_budget_mb }}</b> MB
+            <span v-if="'keep_uploads' in storagePolicy"> · 原始抓包{{ storagePolicy.keep_uploads ? '保留' : '不保留（清理时删除）' }}</span>。
+            自动清理在服务启动与每次分析后触发。
+          </p>
+          <router-link to="/tasks" class="btn sm">去任务列表查看将被清理的任务</router-link>
+        </div>
+      </div>
+      <div v-if="auditEntries !== null" class="card mb-16">
+        <div class="card-head">清理审计记录</div>
+        <div class="card-body tight">
+          <table v-if="auditEntries.length" class="tbl">
+            <thead><tr><th>时间</th><th>操作</th><th>释放空间</th></tr></thead>
+            <tbody>
+              <tr v-for="(e, i) in auditEntries" :key="i">
+                <td class="mono-sm">{{ fmtAuditTime(e) }}</td>
+                <td>{{ fmtAuditAction(e) }}</td>
+                <td class="num">{{ fmtAuditFreed(e) }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <p v-else class="tool-help">暂无清理审计记录。</p>
+        </div>
+      </div>
+    </section>
+
     <section v-show="activeTab === 'rules'" id="settings-panel-rules"
              v-panel-change="activeTab" role="tabpanel" aria-labelledby="settings-tab-rules" tabindex="0">
     <div class="card mb-16">
@@ -408,6 +517,10 @@ onMounted(async () => {
     </div>
     </section>
     </div>
+
+    <ConfirmDialog v-if="confirmState" :title="confirmState.title" :body="confirmState.body"
+      :confirm-label="confirmState.confirmLabel" :danger="confirmState.danger"
+      @confirm="resolveConfirm(true)" @cancel="resolveConfirm(false)" />
   </div>
 </template>
 
@@ -488,6 +601,13 @@ onMounted(async () => {
   font-size: 11px; padding: 1px 7px; border-radius: 99px;
   background: var(--panel-3); color: var(--text-3);
 }
+.ext-warn {
+  margin-bottom: 14px; padding: 12px 16px;
+  border: 1px solid var(--critical); border-left: 4px solid var(--critical);
+  border-radius: var(--radius); background: color-mix(in srgb, var(--critical) 10%, var(--surface));
+}
+.ext-warn strong { color: var(--critical); font-size: 13px; }
+.ext-warn p { margin: 4px 0 0; font-size: 12.5px; line-height: 1.7; color: var(--text-2); }
 .limits { display: flex; flex-direction: column; gap: 16px; }
 .limit-item {
   padding-left: 12px; border-left: 2px solid var(--border-2);

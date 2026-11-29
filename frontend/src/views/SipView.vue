@@ -22,6 +22,10 @@ const sip = ref([])
 const filterMethod = ref('')
 const filterCallId = ref('')
 const err = ref('')
+// 过滤预设：全部 / 只看失败响应 / 只看 INVITE 事务 / 按会话折叠（同一 CSeq 的
+// 事务只保留首条）。超大抓包仍是分页渲染，未做完整虚拟化：后续方案见 SipLadder
+// 顶部的注释（按滚动位置只渲染可见窗口行 + 保留分页）。
+const sipPreset = ref('all')
 const selectedMsg = ref(null)
 const ladderPageSize = 120
 const loading = ref(false)
@@ -67,6 +71,19 @@ const methods = computed(() => {
 
 const filtered = computed(() => {
   let a = sip.value
+  if (sipPreset.value === 'failures') {
+    a = a.filter(m => !m.is_request && Number(m.status_code) >= 400)
+  } else if (sipPreset.value === 'invite') {
+    a = a.filter(m => m.method === 'INVITE' || (m.cseq || '').includes('INVITE'))
+  } else if (sipPreset.value === 'folded') {
+    const seen = new Set()
+    a = a.filter(m => {
+      const key = m.cseq || m.id
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
+    })
+  }
   if (filterMethod.value) {
     a = a.filter(m => (m.method || String(m.status_code)) === filterMethod.value)
   }
@@ -116,7 +133,7 @@ function onPick(m) { selectedMsg.value = m }
 
 function goPacket(id) {
   if (!id) return
-  router.push({ name: 'packets', query: { number: id } })
+  router.push({ name: 'packets', query: { task: store.currentTaskId, number: id } })
 }
 
 onMounted(loadSessions)
@@ -130,6 +147,16 @@ onMounted(loadSessions)
       :crumbs="[{label:'工作台', to:'/'}, {label:'SIP 信令分析'}]">
       <template #actions>
         <AiFocusButton focus="sip" label="DeepSeek · 核对信令" />
+        <div class="preset-group" role="group" aria-label="信令过滤预设">
+          <button v-for="p in [
+            { k: 'all', l: '全部' },
+            { k: 'failures', l: '只看失败响应' },
+            { k: 'invite', l: '只看 INVITE 事务' },
+            { k: 'folded', l: '按会话折叠' }
+          ]" :key="p.k" class="btn sm" :class="{ primary: sipPreset === p.k }"
+                  :aria-pressed="sipPreset === p.k" :title="p.k === 'folded' ? '同一 CSeq 的事务只保留首条' : ''"
+                  @click="sipPreset = p.k">{{ p.l }}</button>
+        </div>
         <select v-model="filterMethod" class="inp sm" style="width:132px">
           <option value="">全部方法</option>
           <option v-for="m in methods" :key="m" :value="m">{{ m }}</option>
@@ -310,7 +337,8 @@ onMounted(loadSessions)
               <tbody>
                 <tr v-for="m in filtered" :key="m.id"
                     :class="{ active: selectedMsg?.id === m.id }"
-                    @click="onPick(m)">
+                    tabindex="0" :aria-selected="selectedMsg?.id === m.id"
+                    @click="onPick(m)" @keydown.enter.prevent="onPick(m)" @keydown.space.prevent="onPick(m)">
                   <td class="mono-sm">{{ m.timestamp.toFixed(3) }}</td>
                   <td>
                     <span class="method" :class="!m.is_request && /^[45]/.test(String(m.status_code)) ? 'bad' : ''">
@@ -343,6 +371,7 @@ onMounted(loadSessions)
   column-gap: 0;
   align-items: start;
 }
+.preset-group { display: inline-flex; gap: 4px; flex-wrap: wrap; }
 .sip-divider { align-self:stretch; }
 @media (max-width: 860px) {
   .layout { grid-template-columns: 1fr; row-gap:16px; }
