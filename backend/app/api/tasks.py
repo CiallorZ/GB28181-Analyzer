@@ -25,7 +25,7 @@ from ..models.entities import (
     MediaStream,
 )
 from ..parsers import capture
-from ..services import analyzer, report
+from ..services import analyzer, errors, report
 from ..services.diagnosis import severity_order_clause
 from ..services.task_runner import runner
 from ..schemas import task as S
@@ -179,6 +179,7 @@ def get_task(task_id: int, db: Session = Depends(get_db)):
 def _task_brief(db: Session, t: AnalysisTask) -> S.TaskBrief:
     cf = t.files[0] if t.files else None
     s = t.summary or {}
+    info = errors.error_info(t.error_code) if t.error_code else None
     return S.TaskBrief(
         id=t.id, name=t.name, status=t.status, progress=t.progress,
         stage=t.stage, created_at=t.created_at,
@@ -189,6 +190,9 @@ def _task_brief(db: Session, t: AnalysisTask) -> S.TaskBrief:
         diagnostic_count=(sum(s['diagnostics'].values())
                           if isinstance(s.get('diagnostics'), dict) else None),
         error_message=t.error_message,
+        error_code=t.error_code,
+        error_hint=info['hint'] if info else None,
+        error_retryable=info['retryable'] if info else None,
     )
 
 
@@ -199,6 +203,11 @@ def _task_detail(db: Session, t: AnalysisTask) -> S.TaskDetail:
         stage=t.stage, created_at=t.created_at,
         started_at=t.started_at, completed_at=t.completed_at,
         error_message=t.error_message,
+        error_code=t.error_code,
+        error_hint=(errors.error_info(t.error_code)['hint']
+                     if t.error_code else None),
+        error_retryable=(errors.error_info(t.error_code)['retryable']
+                         if t.error_code else None),
         configuration=t.configuration or {},
         summary=t.summary or {},
         file=S.FileInfo(

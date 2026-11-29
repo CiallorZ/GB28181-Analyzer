@@ -103,6 +103,9 @@ class AnalysisTask(Base):
     started_at: Mapped[datetime | None] = mapped_column(DateTime)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime)
     error_message: Mapped[str | None] = mapped_column(Text)
+    # 机器可读的错误分类：前端据此给出针对性处置建议（装工具 / 换抓包 / 重试），
+    # 而不是靠匹配中文文案。
+    error_code: Mapped[str | None] = mapped_column(String(40), index=True)
 
     # 分析参数（列如是否解码视频、是否生成报告）
     configuration: Mapped[dict] = mapped_column(JSON, default=dict)
