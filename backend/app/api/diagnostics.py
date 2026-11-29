@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import binascii
 import os
+import subprocess
 from xml.etree import ElementTree
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -148,7 +149,11 @@ def get_packet(packet_id: int, db: Session = Depends(get_db)):
     if task and task.files:
         path = task.files[0].stored_path
         try:
-            raw = capture.extract_raw_packet(path, row.packet_number)
+            # 有帧偏移时直接定位读取；老任务没有偏移则回退到全量扫描。
+            raw = capture.extract_raw_packet_at(
+                path, row.packet_number,
+                getattr(row, 'file_offset', 0) or 0,
+                getattr(row, 'raw_length', 0) or 0)
         except capture.CaptureError as exc:
             raise HTTPException(503, f"无法读取报文字节：{exc}。请在系统设置中检查 TShark。") from exc
         if raw:
@@ -160,11 +165,12 @@ def get_packet(packet_id: int, db: Session = Depends(get_db)):
 
 def _build_layers(path: str, number: int, raw: bytes | None = None) -> list[dict]:
     """Use TShark's declared positions and verify them against the captured bytes."""
-    import subprocess
+    from ..core import analysis_control
     if not capture.TSHARK:
         return []
     try:
-        result = subprocess.run(
+        # 走 analysis_control.run，进程可被取消、不会脱离取消机制。
+        result = analysis_control.run(
             [capture.TSHARK, '-r', path, '-Y', f'frame.number=={number}', '-T', 'pdml'],
             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
             capture_output=True, timeout=60, check=True)

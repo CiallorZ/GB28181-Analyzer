@@ -9,7 +9,6 @@ import json
 import logging
 import os
 import re
-import threading
 import uuid
 from typing import Literal
 
@@ -28,8 +27,9 @@ from ..models.entities import (
     MediaStream,
 )
 from ..parsers import capture
-from ..services import analyzer, report
+from ..services import analyzer, errors, report
 from ..services.diagnosis import severity_order_clause
+from ..services.task_runner import runner
 from ..schemas import task as S
 
 router = APIRouter(prefix='/tasks', tags=['tasks'])
@@ -188,6 +188,7 @@ def get_task(task_id: int, db: Session = Depends(get_db)):
 def _task_brief(db: Session, t: AnalysisTask) -> S.TaskBrief:
     cf = t.files[0] if t.files else None
     s = t.summary or {}
+    info = errors.error_info(t.error_code) if t.error_code else None
     return S.TaskBrief(
         id=t.id, name=t.name, status=t.status, progress=t.progress,
         stage=t.stage, created_at=t.created_at,
@@ -198,6 +199,9 @@ def _task_brief(db: Session, t: AnalysisTask) -> S.TaskBrief:
         diagnostic_count=(sum(s['diagnostics'].values())
                           if isinstance(s.get('diagnostics'), dict) else None),
         error_message=t.error_message,
+        error_code=t.error_code,
+        error_hint=info['hint'] if info else None,
+        error_retryable=info['retryable'] if info else None,
     )
 
 
@@ -208,6 +212,11 @@ def _task_detail(db: Session, t: AnalysisTask) -> S.TaskDetail:
         stage=t.stage, created_at=t.created_at,
         started_at=t.started_at, completed_at=t.completed_at,
         error_message=t.error_message,
+        error_code=t.error_code,
+        error_hint=(errors.error_info(t.error_code)['hint']
+                     if t.error_code else None),
+        error_retryable=(errors.error_info(t.error_code)['retryable']
+                         if t.error_code else None),
         configuration=t.configuration or {},
         summary=t.summary or {},
         file=S.FileInfo(
@@ -264,36 +273,12 @@ def task_report(task_id: int, format: Literal['md', 'json', 'csv', 'html'] = 'md
                      'attachment; filename="gb28181-report-%d.json"' % task_id})
 
     if format == 'csv':
-        import csv
-        import io
-        out = io.StringIO(newline='')
-        writer = csv.writer(out)
-        writer.writerow(['规则', '严重度', '诊断', '建议'])
-        for item in diagnostics:
-            cells = [item.rule_id, item.severity.value, item.title, '；'.join(map(str, item.recommendations or []))]
-            writer.writerow([("'" + str(v)) if str(v).lstrip().startswith(('=', '+', '-', '@')) else v for v in cells])
-        return Response(out.getvalue().encode('utf-8-sig'), media_type='text/csv',
+        return Response(report.build_csv(diagnostics), media_type='text/csv',
                         headers={'Content-Disposition': f'attachment; filename="diagnostics-{task_id}.csv"'})
     if format == 'html':
-        from html import escape
-        def table(headers, rows):
-            head = ''.join('<th>' + escape(h) + '</th>' for h in headers)
-            body = ''.join('<tr>' + ''.join('<td>' + escape(str(v if v is not None else '—')) +
-                           '</td>' for v in row) + '</tr>' for row in rows)
-            return '<table><thead><tr>' + head + '</tr></thead><tbody>' + body + '</tbody></table>'
-        html = ('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>抓包分析报告</title>'
-                '<style>body{max-width:1000px;margin:3em auto;padding:1em;font:16px system-ui;color:#203044}'
-                'h1{border-bottom:3px solid #d70c1a}table{border-collapse:collapse;width:100%}'
-                'td,th{padding:8px;text-align:left;border-bottom:1px solid #ddd}</style>'
-                '<h1>GB28181 抓包分析报告</h1><p>' + escape(file.filename if file else task.name) +
-                '</p><h2>会话</h2>' + table(['会话', '设备', '类型', '信令', '媒体'],
-                    ((v.id, v.device_id, v.session_type, v.signal_status.value, v.media_status.value) for v in sessions)) +
-                '<h2>媒体流</h2>' + table(['SSRC', '传输', '源端', '接收端', 'RTP 包数', '编码'],
-                    ((v.ssrc, v.transport, v.source_ip, v.destination_ip, v.packet_count, v.codec) for v in streams)) +
-                '<h2>诊断与处置</h2>' + table(['规则', '严重度', '结论', '依据', '建议'],
-                    ((v.rule_id, v.severity.value, v.title, v.description, '；'.join(map(str, v.recommendations or [])))
-                     for v in diagnostics)) + '</html>')
-        return Response(html, media_type='text/html',
+        return Response(report.build_html(task, file, sessions, streams,
+                                          diagnostics),
+                        media_type='text/html',
                         headers={'Content-Disposition': f'attachment; filename="report-{task_id}.html"'})
     if format != 'md':
         raise HTTPException(400, '不支持的格式，可选 md / json / csv / html')
@@ -328,6 +313,11 @@ def start_analyze(task_id: int, bg: BackgroundTasks,
         if task_id in _running:
             raise HTTPException(409, '任务正在分析中')
 
+        # 保留策略正在搬移/删除这个任务的抓包文件时不能启动分析：
+        # worker 会去读一个正在被移走的文件，结果必然是「文件不存在」。
+        if task_id in analysis_control.purging_tasks:
+            raise HTTPException(409, '任务正在清理中，请稍后重试')
+
         missing = [cf.filename for cf in task.files
                    if not cf.stored_path or not os.path.isfile(cf.stored_path)]
         if missing:
@@ -340,7 +330,8 @@ def start_analyze(task_id: int, bg: BackgroundTasks,
             raise HTTPException(429, '同时分析的任务过多（上限 %d）'
                                 % settings.MAX_CONCURRENT_TASKS)
         # 占位必须与"检查"在同一把锁内完成，否则两个并发请求都能通过检查
-        _running[task_id] = analysis_control.Control()
+        control = analysis_control.Control()
+        _running[task_id] = control
 
         try:
             task.status = TaskStatus.PENDING
@@ -353,7 +344,9 @@ def start_analyze(task_id: int, bg: BackgroundTasks,
             raise
 
         try:
-            threading.Thread(target=_worker, args=(task_id,), daemon=True).start()
+            # 交给运行器：池有空位立刻开始，否则真实排队等待。
+            # 这样「排队中」是真实状态，槽位也由池统一回收。
+            accepted = runner.submit(task_id, _worker, control)
         except BaseException as exc:
             _running.pop(task_id, None)
             try:
@@ -364,6 +357,10 @@ def start_analyze(task_id: int, bg: BackgroundTasks,
             except Exception:
                 db.rollback()
             raise
+        if not accepted:
+            # 队列已满：拒绝而不是无限堆积。
+            _running.pop(task_id, None)
+            raise HTTPException(429, '排队中的分析任务过多，请稍后重试')
 
     db.refresh(task)
     return _task_brief(db, task)
@@ -375,7 +372,7 @@ def _worker(task_id: int):
     token = None
     try:
         db = SessionLocal()
-        token = analysis_control.current.set(_running[task_id])
+        token = analysis_control.current.set(_running.get(task_id) or analysis_control.Control())
         analyzer.run_analysis(db, task_id)
     except analysis_control.Cancelled:
         pass          # 取消是正常终态，run_analysis 已处理
@@ -444,6 +441,10 @@ def cancel_task(task_id: int, db: Session = Depends(get_db)):
         control = _running.get(task_id)
     if control:
         control.cancel()
+    # 还没轮到执行的任务要真的从队列里撤掉，否则它稍后仍会启动。
+    # runner.cancel 自带内部锁（与 submit 串行化），不需要 _run_lock；
+    # control 已先取消，即使队列任务刚好已启动也会在检查点退出。
+    runner.cancel(task_id)
     db.refresh(task)
     return _task_brief(db, task)
 
@@ -464,14 +465,26 @@ def delete_task(task_id: int, db: Session = Depends(get_db)):
         existing_files = [cf for cf in task.files
                           if cf.stored_path and os.path.isfile(cf.stored_path)]
         freed_mb = round(retention._task_size(task) / 1024 / 1024, 2)
+        # 原子登记「清理中」：和 analyze 的准入检查在同一把锁内完成，
+        # analyze 要么先拿到锁（这里看到它在跑就拒绝删除），
+        # 要么在准入时看到 purging_tasks 而拒绝启动。
+        analysis_control.purging_tasks.add(task_id)
+    try:
         # 统一走保留策略的彻底删除：上传的抓包、rebuilt/<id> 预览与
         # 数据库记录一起清理。只删数据库会让预览视频永久留在磁盘上。
+        #
+        # 文件搬运是慢操作，必须放在 _run_lock 之外（由 retention 的
+        # retention_lock 串行化），否则一次删除会把任务准入堵住。
+        # _run_lock 不可重入：这段代码绝不能再取它。
         if not retention.delete_task_completely(db, task_id):
             raise HTTPException(404, '任务不存在')
         log_audit(trigger='delete', task_id=task_id,
                   reason='删除任务（含原始抓包）' if existing_files
                   else '删除任务（无原始抓包）',
                   removed=len(existing_files), freed_mb=freed_mb)
+    finally:
+        with _run_lock:
+            analysis_control.purging_tasks.discard(task_id)
     return None
 
 
