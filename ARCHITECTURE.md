@@ -276,3 +276,17 @@ J(i)   = J(i-1) + (|D(i-1,i)| - J(i-1)) / 16
 | 加 RTCP | 模型已留字段，`rtp_analyzer` 加解析函数 |
 | 视频重建 | `MediaStream.rebuilt_path` 已留字段 |
 | 分片上传 | `api/tasks.upload_file` 改造 |
+
+## 九、平台边界
+
+核心分析引擎（Python）与前端（Vue）是跨平台的，桌面壳与 Windows 便携打包是 Windows 专用：
+
+| 层 | 平台 | 说明 |
+|---|---|---|
+| 分析引擎 `backend/app/` | Windows / Linux / macOS | 纯 Python，外部工具通过 PATH/配置发现，进程调用用列表传参；CI 在 Ubuntu 上跑 tshark+ffmpeg 集成 |
+| 前端 `frontend/` | 浏览器 / WebView2 | 无平台假设；Docker 提供 Nginx 代理部署 |
+| 桌面壳 `desktop/src/main.rs` | Windows only | Job Object 进程组、Win32 对话框、Native Shell WebView2；非 Windows 目标给出可读提示 |
+| 扫描库 `desktop/src/lib.rs` | 跨平台 | `gb_scan_annex_b` 是纯 Rust Annex-B 扫描；`gb_pick_executable` 仅 `cfg(target_os="windows")` 编译 |
+| Windows 打包 `scripts/build-windows.ps1`、`scripts/offline/` | Windows only | PyInstaller + Go launcher + Native Shell 打包 |
+
+`desktop/Cargo.toml` 把 `windows-sys` 声明为 Windows 目标专属依赖；CI 除 Windows `cargo check` 外，还用 `x86_64-unknown-linux-gnu` 目标做跨平台编译检查，保证扫描库与壳代码不会因平台耦合而退化。

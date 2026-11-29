@@ -32,6 +32,7 @@ async function loadAll() {
   if (!tid) {
     task.value = null
     overview.value = null
+    loading.value = false
     return
   }
   const seq = ++loadSeq
@@ -383,7 +384,7 @@ function consult() { store.openAiPanel('general') }
               </div>
               <span class="ins-rc-stage">{{ rootCause.label }}</span>
             </div>
-            <ol class="ins-rc-chain">
+            <ol v-if="Array.isArray(rootCause.chain) && rootCause.chain.length" class="ins-rc-chain">
               <li v-for="(step, i) in rootCause.chain" :key="i">{{ step }}</li>
             </ol>
             <p v-if="rootCause.next_check" class="ins-rc-next">

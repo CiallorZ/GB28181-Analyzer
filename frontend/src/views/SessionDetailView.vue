@@ -46,7 +46,7 @@ async function chart(id, opt) {
   // 图表库是异步加载的，等它回来时容器可能已经因切换任务被移除
   const echarts = await loadECharts()
   if (!el.isConnected) return
-  if (!charts[id]) charts[id] = echarts.init(el)
+  if (!charts[id] || charts[id].getDom() !== el) charts[id] = echarts.init(el)
   charts[id].setOption(opt, true)
 }
 
@@ -101,12 +101,15 @@ async function loadPanels() {
   if (active) renderCharts()
 }
 
-// 单个板块重试：只重发该请求，其它已加载板块保持原样
+// 单个板块重试：只重发该请求，其它已加载板块保持原样。
+// 同一板块的并发重试用序列号防止旧响应覆盖新结果。
+const panelRetrySeq = {}
 async function retryPanel(key) {
+  const seq = (panelRetrySeq[key] = (panelRetrySeq[key] || 0) + 1)
   panelErrors.value[key] = null
   try {
     const res = await panelRequests[key](sid)
-    if (!active) return
+    if (!active || seq !== panelRetrySeq[key]) return
     const items = res?.items || []
     if (key === 'sip') sip.value = items
     else if (key === 'timeline') timeline.value = items

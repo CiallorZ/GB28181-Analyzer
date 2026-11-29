@@ -106,7 +106,8 @@ const VD_STATUS = {
   healthy: { label: '已确认正常', icon: 'check' }
 }
 const VD_CONFIDENCE = { confirmed: '已确认', suspected: '疑似', insufficient: '证据不足' }
-const verdictStatus = computed(() => VD_STATUS[verdict.value?.status] || VD_STATUS.observation)
+const verdictStatusKey = computed(() => verdict.value && VD_STATUS[verdict.value.status] ? verdict.value.status : 'observation')
+const verdictStatus = computed(() => VD_STATUS[verdictStatusKey.value])
 const verdictConfidence = computed(() => VD_CONFIDENCE[verdict.value?.confidence] || '')
 const verdictActions = computed(() => (verdict.value?.actions || []).slice(0, 3))
 
@@ -152,9 +153,9 @@ watch([() => store.currentTaskId, sevFilter, ruleFilter], () => load(), { immedi
     </section>
     <div v-if="err" class="err-box flat" role="alert">{{ err }} <button class="btn" @click="load(page > 0)">重试</button></div>
 
-    <section v-if="verdict" class="vd-banner" :class="'vd-' + verdict.status" aria-labelledby="verdict-banner-title">
+    <section v-if="verdict" class="vd-banner" :class="'vd-' + verdictStatusKey" aria-labelledby="verdict-banner-title">
       <div class="vd-banner-main">
-        <span class="vd-status" :class="'vd-' + verdict.status" role="status"
+        <span class="vd-status" :class="'vd-' + verdictStatusKey" role="status"
           :aria-label="`结论状态：${verdictStatus.label}`">
           <AppIcon :name="verdictStatus.icon" />{{ verdictStatus.label }}
         </span>

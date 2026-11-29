@@ -633,7 +633,8 @@ const VD_STATUS = {
   observation: { label: '待观察', icon: 'info' },
   healthy: { label: '已确认正常', icon: 'check' }
 }
-const verdictStatus = computed(() => VD_STATUS[verdict.value?.status] || VD_STATUS.observation)
+const verdictStatusKey = computed(() => verdict.value && VD_STATUS[verdict.value.status] ? verdict.value.status : 'observation')
+const verdictStatus = computed(() => VD_STATUS[verdictStatusKey.value])
 const verdictAction = computed(() => verdict.value?.actions?.[0] || '')
 const priorityFindings = computed(() => diagnostics.value
   .filter(d => d.severity === 'critical' || d.severity === 'warning').slice(0, 3))
@@ -863,8 +864,8 @@ watch(openSections, () => nextTick(renderCharts), { deep: true })
           <span class="spacer"></span>
           <router-link to="/diagnostics" class="btn-mini">全部诊断 <AppIcon name="forward" /></router-link>
         </div>
-        <div v-if="verdict" class="vd-strip" :class="'vd-' + verdict.status">
-          <span class="vd-status" :class="'vd-' + verdict.status" role="status"
+        <div v-if="verdict" class="vd-strip" :class="'vd-' + verdictStatusKey">
+          <span class="vd-status" :class="'vd-' + verdictStatusKey" role="status"
             :aria-label="`结论状态：${verdictStatus.label}`">
             <AppIcon :name="verdictStatus.icon" />{{ verdictStatus.label }}
           </span>

@@ -141,11 +141,10 @@ watch(index, async i => {
   }
 })
 function exportSvg() {
+  // 导出完整时序图，而不是当前分页；否则长会话会丢掉其它页。
   const original = svgContainer.value?.querySelector('svg')
-  if (!original) return ''
-  const copy = original.cloneNode(true)
-  const theme = getComputedStyle(original)
-  return new XMLSerializer().serializeToString(copy).replace(/var\((--[\w-]+)\)/g,
+  const theme = original ? getComputedStyle(original) : getComputedStyle(document.documentElement)
+  return buildSvg(props.messages || [], 0, false).replace(/var\((--[\w-]+)\)/g,
     (_, token) => theme.getPropertyValue(token).trim() || 'currentColor')
 }
 defineExpose({ exportSvg })
@@ -212,10 +211,11 @@ const svgH = computed(() =>
   Math.max(125, pageMessages.value.length * density.value + FIRST_ROW))
 
 /* ---------------- 生成 SVG 字符串 ---------------- */
-const svgHtml = computed(() => {
+// msgs 为要渲染的消息子集，start 为它们在完整列表中的起始下标。
+// 交互视图只渲染当前页；exportSvg 复用同一逻辑导出全量。
+function buildSvg(msgs, start, interactive) {
   const list = parties.value
-  const msgs = pageMessages.value
-  const H = svgH.value
+  const H = Math.max(125, msgs.length * density.value + FIRST_ROW)
   const out = []
   const hits = []
 
@@ -250,7 +250,7 @@ const svgHtml = computed(() => {
 
   // 消息行（仅当前页）
   msgs.forEach((m, local) => {
-    const i = pageStart.value + local
+    const i = start + local
     const st = styleOf(m)
     const y = FIRST_ROW + local * density.value
     const x1 = laneX(m.source_ip, list)
@@ -302,6 +302,7 @@ const svgHtml = computed(() => {
           esc(m.gb_command)}</text>`)
     }
 
+    if (!interactive) return
     // 透明热区：一个页面只有一个 tabindex=0 的停靠点（roving tabindex）
     const active = activeIndex.value === i
     hits.push(`<rect class="hit" data-idx="${i}" x="0" y="${y - density.value + 10}"
@@ -311,16 +312,18 @@ const svgHtml = computed(() => {
   })
 
   // 选项统一放在 listbox 内，读屏软件可按列表语义浏览当前页。
-  out.push(`<g role="listbox" aria-label="当前页 SIP 消息，可用上下方向键浏览">${hits.join('')}</g>`)
+  if (interactive) out.push(`<g role="listbox" aria-label="当前页 SIP 消息，可用上下方向键浏览">${hits.join('')}</g>`)
 
   const total = props.messages?.length || 0
-  const scope = view.value.end > view.value.start
+  const scope = interactive && view.value.end > view.value.start
     ? `，当前显示第 ${view.value.start + 1} 至 ${view.value.end} 条`
     : ''
   return `<svg class="ladder-svg" viewBox="0 0 ${laneWidth.value} ${H}" role="group" aria-label="SIP 信令交互，共 ${total} 条消息${scope}"
     style="height:${H * zoom.value}px;width:100%;display:block"
     xmlns="http://www.w3.org/2000/svg">${out.join('')}</svg>`
-})
+}
+
+const svgHtml = computed(() => buildSvg(pageMessages.value, pageStart.value, true))
 
 /* ---------------- 交互 ---------------- */
 function activate(idx) {
@@ -344,6 +347,9 @@ async function onSvgKey(e) {
   if (e.key === 'Enter' || e.key === ' ') {
     e.preventDefault()
     activate(idx)
+    // v-html 会重建当前行 DOM，需把焦点还给该热区，否则方向键无法继续浏览。
+    await nextTick()
+    svgContainer.value?.querySelector(`.hit[data-idx="${idx}"]`)?.focus()
     return
   }
   const local = navFocusIndex(idx - pageStart.value, e.key, pageMessages.value.length)
@@ -364,7 +370,9 @@ async function nextFailure() {
   page.value = clampPage(pageForIndex(target, size.value), totalPages.value)
   activate(target)
   await nextTick()
-  svgContainer.value?.querySelector(`.hit[data-idx="${target}"]`)?.scrollIntoView({ block: 'nearest' })
+  const hit = svgContainer.value?.querySelector(`.hit[data-idx="${target}"]`)
+  hit?.scrollIntoView({ block: 'nearest' })
+  hit?.focus()
 }
 
 function onWheel(e) {

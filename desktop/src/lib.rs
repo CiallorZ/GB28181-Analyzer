@@ -45,8 +45,11 @@ pub unsafe extern "C" fn gb_scan_annex_b(
 /// Opens a native Windows file dialog. Returns the selected UTF-16 path length,
 /// zero on cancellation, or -1 when Windows reports an error.
 ///
+/// Only compiled for Windows targets; the Annex-B scan above stays cross-platform.
+///
 /// # Safety
 /// out must hold capacity writable UTF-16 code units, initially zeroed.
+#[cfg(target_os = "windows")]
 #[no_mangle]
 pub unsafe extern "C" fn gb_pick_executable(out: *mut u16, capacity: u32) -> i32 {
     use windows_sys::Win32::UI::Controls::Dialogs::*;

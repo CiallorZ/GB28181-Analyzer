@@ -1,5 +1,19 @@
 #![windows_subsystem = "windows"]
 
+// 桌面壳仅在 Windows 上运行；扫描库（lib.rs）保持跨平台。
+// 非 Windows 目标给出可读提示，便于在 Linux/macOS 上做全仓构建检查。
+#[cfg(not(target_os = "windows"))]
+fn main() {
+    eprintln!("GB28181 Analyzer 桌面壳仅支持 Windows x64。跨平台部分（分析引擎、Docker）请使用源码或 Docker 运行。");
+}
+
+#[cfg(target_os = "windows")]
+fn main() {
+    windows_shell::main();
+}
+
+#[cfg(target_os = "windows")]
+mod windows_shell {
 use std::{
     io::{self, BufRead, BufReader},
     mem::{size_of, zeroed},
@@ -98,7 +112,7 @@ fn start() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn main() {
+pub fn main() {
     if let Err(error) = start() {
         let msg: Vec<u16> = format!("{error}\n请确认已安装 Microsoft Edge WebView2 Runtime。\0")
             .encode_utf16()
@@ -110,3 +124,4 @@ fn main() {
         std::process::exit(1);
     }
 }
+} // windows_shell
