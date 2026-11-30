@@ -2,11 +2,11 @@
 import argparse
 import hashlib
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import tempfile
-from zipfile import ZipFile, ZIP_DEFLATED
+from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile
 
 parser = argparse.ArgumentParser()
 for arg in ("app", "wireshark", "ffmpeg", "webview", "output"):

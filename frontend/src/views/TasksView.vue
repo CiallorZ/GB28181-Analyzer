@@ -479,5 +479,5 @@ onMounted(() => { loadStorage(); loadTrend() })
 .task-list .tbl th { white-space:nowrap; }
 .storage-meter { display:block; width:min(300px,100%); height:9px; margin:6px 0; }
 .storage-meter::-webkit-meter-bar { background:var(--line); border:0; }
-.storage-meter::-webkit-meter-optimum-value { background:var(--brand); border-radius:6px; }
+.storage-meter::-webkit-meter-optimum-value { background:var(--color-data-primary); border-radius:6px; }
 </style>

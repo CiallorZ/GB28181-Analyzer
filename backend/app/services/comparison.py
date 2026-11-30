@@ -25,7 +25,7 @@ LIMITATIONS = [
     '抓包点、时间窗、过滤条件不同都会造成差异。',
     '未对齐项不能视为「不存在」。',
 ]
-METHODS = '会话按 Call-ID 交集精确对齐，其次按唯一设备、通道和会话类型低置信度推断。流只在已对齐会话内按 唯一 SSRC 精确对齐，或按唯一传输方式和载荷类型低置信度推断；流继承会话的低置信度。'
+METHODS = '会话按 Call-ID 交集精确对齐，其次按唯一设备、通道和会话类型低置信度推断；候选匹配不会自动生效，工程师手动确认的配对标记为 confirmed。流只在已对齐会话内按 唯一 SSRC 精确对齐，或按唯一传输方式和载荷类型低置信度推断；流继承会话的低置信度。'
 
 
 def verdict(field, a, b):
@@ -52,11 +52,17 @@ def keys(row, layer, exact):
     return [key] if all(v is not None and v != '' for v in key) else []
 
 
-def align(left, right, layer):
-    """Index shared keys. Traverse each connected component once, including collisions."""
+def align(left, right, layer, allow_inferred=True):
+    """Index shared keys. Traverse each connected component once, including collisions.
+
+    allow_inferred=False 时只保留 Call-ID 精确对齐；跨抓包的设备/通道候选
+    必须由工程师在前端确认后才能进入快照。
+    """
     sides = [left, right]
     used = set()
     for exact in (True, False):
+        if not exact and not allow_inferred:
+            continue
         indexes = [defaultdict(list), defaultdict(list)]
         links = defaultdict(set)
         for side, rows in enumerate(sides):
@@ -101,6 +107,8 @@ def align(left, right, layer):
 
 
 def alignment_evidence(layer, method, a, b):
+    if method == 'confirmed':
+        return {'manual': True, 'confidence': 'engineer_confirmed'}
     if method == 'exact':
         if layer == 'sessions':
             return {'call_ids': sorted(keys(a, layer, True) & keys(b, layer, True))}
@@ -109,7 +117,7 @@ def alignment_evidence(layer, method, a, b):
     return {key: a[key] for key in fields}
 
 
-def snapshot(sessions, streams, events):
+def snapshot(sessions, streams, events, confirmed_pairs=None):
     result = {k: [] for k in LIMITS}
     result.update(unmatched=[], limitations=LIMITATIONS, methods=METHODS, tolerances=TOLERANCES)
     # Each bucket is bounded while scanning. Rows outside the detail budget still count.
@@ -134,6 +142,26 @@ def snapshot(sessions, streams, events):
     for side, rows in enumerate(streams):
         for row in rows:
             by_session[side][row['session_id']].append(row)
+
+    # 人工确认的候选配对只在本函数内参与一次对齐；不写入 session 行，
+    # 也不改变后续自动对齐的输入数据。
+    confirmed = []
+    confirmed_ids = [set(), set()]
+    if confirmed_pairs:
+        by_id = [{row['id']: row for row in side} for side in sessions]
+        for pair in confirmed_pairs:
+            if isinstance(pair, dict):
+                aid, bid = pair.get('session_a_id'), pair.get('session_b_id')
+                confidence = pair.get('confidence')
+            else:
+                aid, bid = pair.session_a_id, pair.session_b_id
+                confidence = getattr(pair, 'confidence', None)
+            a, b = by_id[0].get(aid), by_id[1].get(bid)
+            if not a or not b or a['id'] in confirmed_ids[0] or b['id'] in confirmed_ids[1]:
+                continue
+            confirmed_ids[0].add(a['id'])
+            confirmed_ids[1].add(b['id'])
+            confirmed.append((a, b, confidence))
 
     def record(layer, method, aa, bb, confidence=None):
         if method in ('ambiguous', 'unmatched'):
@@ -164,14 +192,23 @@ def snapshot(sessions, streams, events):
             eligible[side][int(layer == 'streams')].add(row['id'])
         retain_pair(layer, dict(a=a['id'], b=b['id'], session_a=a.get('session_id', a['id']),
                 session_b=b.get('session_id', b['id']), method=method, evidence=alignment_evidence(layer, method, a, b),
-                confidence='low' if 'inferred' in (method, confidence) else 'high', fields=cells))
+                confidence=('low' if confidence in ('low', 'inferred') or 'inferred' in method
+                        else confidence if confidence in ('high', 'medium') else 'high'), fields=cells))
 
-    for method, aa, bb in align(*sessions, 'sessions'):
+    auto_sessions = tuple([row for row in rows if row['id'] not in confirmed_ids[side]]
+                          for side, rows in enumerate(sessions))
+    for method, aa, bb in align(*auto_sessions, 'sessions', allow_inferred=False):
         record('sessions', method, aa, bb)
         if method in ('exact', 'inferred'):
             for sm, sa, sb in align(by_session[0].pop(aa[0]['id'], []),
                                     by_session[1].pop(bb[0]['id'], []), 'streams'):
                 record('streams', sm, sa, sb, method)
+    for a, b, confidence in confirmed:
+        record('sessions', 'confirmed', [a], [b], confidence=confidence)
+        for sm, sa, sb in align(by_session[0].pop(a['id'], []),
+                                by_session[1].pop(b['id'], []), 'streams'):
+            record('streams', sm, sa, sb,
+                   confidence='low' if sm == 'inferred' else None)
     for side, groups in enumerate(by_session):
         for rows in groups.values():
             record('streams', 'unmatched', [] if side else rows, rows if side else [])

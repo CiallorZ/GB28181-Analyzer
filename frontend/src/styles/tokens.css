@@ -4,14 +4,32 @@
      an earlier stylesheet defining the same custom property. */
   --app-header-height: 48px;
   --status-height: 28px;
-  --brand: #d6232a;
-  --brand-hover: #be2026;
-  --brand-active: #a71920;
-  --brand-dk: #8b141b;
-  --brand-light: #fdebec;
-  --brand-highlight: #ff646b;
-  --brand-gradient-start: #a71920;
-  --brand-gradient-end: #e83b40;
+
+  /* v1.5 semantic roles: brand red for identity + one CTA; steel blue for
+     normal data and interaction; status colours for real state only. */
+  --color-brand: #d6232a;
+  --color-brand-hover: #be2026;
+  --color-brand-active: #a71920;
+  --color-brand-soft: #fdebec;
+  --color-brand-highlight: #ff646b;
+  --color-data-primary: #2563eb;
+  --color-data-primary-strong: #1e40af;
+  --color-data-primary-soft: #e8f0fe;
+  --color-data-primary-contrast: #ffffff;
+  --color-action-bg: #2563eb;
+  --color-action-bg-hover: #1d4ed8;
+  --color-status-error: #dc2626;
+  --color-status-warn: #d97706;
+  --color-status-warn-text: #b45309;
+  --color-status-ok: #216846;
+  --brand: var(--color-brand);
+  --brand-hover: var(--color-brand-hover);
+  --brand-active: var(--color-brand-active);
+  --brand-dk: var(--color-brand-active);
+  --brand-light: var(--color-brand-soft);
+  --brand-highlight: var(--color-brand-highlight);
+  --brand-gradient-start: var(--color-brand-active);
+  --brand-gradient-end: var(--color-brand);
   --radius-xs: 4px;
   --radius-sm: 8px;
   --radius: 10px;
@@ -19,7 +37,7 @@
   --radius-xl: 16px;
   --control-height: 34px;
   --control-height-sm: 28px;
-  --focus-ring: var(--info);
+  --focus-ring: var(--color-data-primary);
   --dur-xs: 120ms;
   --dur: 160ms;
   --dur-lg: 220ms;
@@ -29,10 +47,14 @@
   --space-4: 16px;
   --space-5: 20px;
   --space-6: 24px;
-  --space-7: 40px;
+  /* 4px ladder, strictly monotonic. */
+  --space-7: 28px;
   --space-8: 32px;
   --space-9: 48px;
-  --font-sans: "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Segoe UI", sans-serif;
+  /* Font stacks are exported only here; goodui.css only declares @font-face. */
+  --font-cjk: "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
+  --font-sans: "goodui Sans", var(--font-cjk);
+  --font-heading: "goodui Display", var(--font-cjk);
   --font-mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
   --font-data: var(--font-mono);
   --fs-display: clamp(24px, 2.4vw, 30px);
@@ -46,10 +68,10 @@
   --ease-out: cubic-bezier(.16, 1, .3, 1);
   --ease: cubic-bezier(.22, .8, .3, 1);
   --ease-in-out: cubic-bezier(.4, 0, .2, 1);
-  --ink-btn: var(--brand);
-  --ink-btn-hover: var(--brand-hover);
+  --ink-btn: var(--color-data-primary);
+  --ink-btn-hover: var(--color-data-primary-strong);
   --ink-btn-text: white;
-  --brand-soft: var(--bg-selected);
+  --brand-soft: var(--color-data-primary-soft);
 }
 
 /* Responsive header height: keep here so it wins over the base value
@@ -75,21 +97,31 @@
   --text-2: #4d4950;
   --text-3: #635d63;
   --text-4: #6d656a;
-  --brand: #bb2636;
-  --brand-hover: #a51e30;
-  --brand-active: #911e2d;
-  --brand-lt: #a52435;
-  --bg-selected: #f9e8e8;
+  --color-data-primary: #2563eb;
+  --color-data-primary-strong: #1e40af;
+  --color-data-primary-soft: #e8f0fe;
+  --color-data-primary-contrast: #ffffff;
+  --color-action-bg: #2563eb;
+  --color-action-bg-hover: #1d4ed8;
+  --color-status-error: #dc2626;
+  --color-status-warn: #d97706;
+  --color-status-warn-text: #b45309;
+  --color-status-ok: #216846;
+  --brand: var(--color-brand);
+  --brand-hover: var(--color-brand-hover);
+  --brand-active: var(--color-brand-active);
+  --brand-lt: var(--color-data-primary);
+  --bg-selected: var(--color-data-primary-soft);
   --ds: #445da6;
   --ds-lt: #344d94;
   --ds-dk: #394f91;
-  --critical: #ab2929;
-  --warning: #865310;
+  --critical: var(--color-status-error);
+  --warning: var(--color-status-warn-text);
   --ok: #216846;
   --info: #275f86;
   --unknown: #605d66;
   --status-ai: #725584;
-  --chart-primary: #b92c3c;
+  --chart-primary: var(--color-data-primary);
   --chart-blue: #4868a7;
   --mast-start: #fffdfb;
   --mast-end: #f1d7d7;
@@ -98,40 +130,53 @@
   --tower-filter: none;
   --tower-opacity: .36;
   --canvas-glow: #f6eeec;
+  --panel-border: var(--line);
   --panel-shadow: 0 1px 2px rgb(55 43 43 / 4%), 0 8px 20px -16px rgb(62 46 46 / 19%);
 }
 :root, :root[data-theme="dark"] {
   color-scheme: dark;
   --bg: #161719;
   --bg-2: #1b1c1f;
-  --surface: #222326;
-  --surface-2: #292a2e;
-  --surface-3: #323337;
-  --surface-4: #404045;
+  --surface: #1f2023;
+  --surface-2: #26272b;
+  --surface-3: #2f3035;
+  --surface-4: #3c3d42;
   --bg-input: #1d1e21;
-  --bg-table-stripe: #252629;
-  --line: #38383c;
-  --line-2: #4a494e;
-  --line-strong: #737076;
+  --bg-table-stripe: #232427;
+  /* Non-active Bento panels use a 7% white hairline; hierarchy comes from
+     the two-step surface grey instead of heavy borders. */
+  --line: rgb(255 255 255 / 7%);
+  --line-2: rgb(255 255 255 / 12%);
+  --line-strong: rgb(255 255 255 / 24%);
   --text: #f2eeee;
   --text-2: #d0cacc;
   --text-3: #b6afb2;
   --text-4: #a69fa3;
-  --brand: #ba3344;
-  --brand-hover: #a72b3d;
-  --brand-active: #982637;
-  --brand-lt: #ff9ca5;
-  --bg-selected: #43292f;
+  --color-data-primary: #60a5fa;
+  --color-data-primary-strong: #bfdbfe;
+  --color-data-primary-soft: #1b2a4a;
+  --color-data-primary-contrast: #0b1220;
+  --color-action-bg: #1d4ed8;
+  --color-action-bg-hover: #2563eb;
+  --color-status-error: #f87171;
+  --color-status-warn: #fbbf24;
+  --color-status-warn-text: #fbbf24;
+  --color-status-ok: #85cdaa;
+  --brand: var(--color-brand);
+  --brand-hover: var(--color-brand-hover);
+  --brand-active: var(--color-brand-active);
+  --brand-lt: var(--color-data-primary);
+  --bg-selected: var(--color-data-primary-soft);
   --ds: #5065a7;
   --ds-lt: #afc2ff;
   --ds-dk: #435790;
-  --critical: #ff9f93;
-  --warning: #ebbf7e;
+  --critical: var(--color-status-error);
+  --warning: var(--color-status-warn-text);
   --ok: #85cdaa;
   --info: #94c4e7;
   --unknown: #b4aeb8;
   --status-ai: #caa9dc;
-  --chart-primary: #f28a95;
+  --chart-primary: var(--color-data-primary);
   --chart-blue: #a1b2f2;
   --mast-start: #242225;
   --mast-end: #472a31;
@@ -140,24 +185,25 @@
   --tower-filter: brightness(1.65) saturate(.65);
   --tower-opacity: .52;
   --canvas-glow: #242023;
+  --panel-border: var(--line);
   --panel-shadow: 0 2px 7px rgb(0 0 0 / 15%), inset 0 1px rgb(255 255 255 / 2%);
 }
 
 :root[data-theme] {
   --brand-dk: var(--brand-active);
   --brand-highlight: var(--brand-lt);
-  --brand-soft: var(--bg-selected);
-  --brand-line: color-mix(in srgb, var(--brand-lt) 30%, var(--surface));
+  --brand-soft: var(--color-data-primary-soft);
+  --brand-line: color-mix(in srgb, var(--color-data-primary) 30%, var(--surface));
   --flow: var(--chart-primary);
   --flow-soft: var(--bg-selected);
   --ds-soft: color-mix(in srgb, var(--ds-lt) 10%, var(--surface));
   --ds-line: color-mix(in srgb, var(--ds-lt) 29%, var(--surface));
   --critical-soft: color-mix(in srgb, var(--critical) 9%, var(--surface));
-  --warning-soft: color-mix(in srgb, var(--warning) 10%, var(--surface));
+  --warning-soft: color-mix(in srgb, var(--color-status-warn) 10%, var(--surface));
   --ok-soft: color-mix(in srgb, var(--ok) 9%, var(--surface));
   --info-soft: color-mix(in srgb, var(--info) 9%, var(--surface));
   --unknown-soft: color-mix(in srgb, var(--unknown) 9%, var(--surface));
-  --ink-btn: var(--brand);
-  --ink-btn-hover: var(--brand-hover);
+  --ink-btn: var(--color-data-primary);
+  --ink-btn-hover: var(--color-data-primary-strong);
   --ink-btn-text: #fff;
 }

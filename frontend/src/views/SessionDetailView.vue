@@ -16,6 +16,7 @@ import {
 import { useTaskStore } from '../stores/task'
 import SipLadder from '../components/SipLadder.vue'
 import PageNav from '../components/PageNav.vue'
+import NatTopology from '../components/NatTopology.vue'
 import {
   clearReturnContext, saveReturnContext,
   sessionReportUrl, takeRestoreScroll
@@ -27,6 +28,8 @@ const router = useRouter()
 const sid = Number(route.params.id)
 
 const session = ref(null)
+const topology = ref(null)
+const topologyError = ref('')
 const sip = ref([])
 const timeline = ref([])
 const showAllEvents = ref(false)
@@ -79,6 +82,8 @@ const filterMethod = ref('')
 const filterCallId = ref('')
 
 // 判定语义集中在 utils/metrics：同一事实在各页面显示同样的颜色。
+const sessionTopology = computed(() =>
+  topology.value?.sessions?.find(item => item.session_id === Number(sid)) || null)
 const signalTone = computed(() => signalToneOf(session.value?.signal_status))
 const mediaTone = computed(() => mediaToneOf(session.value?.media_status))
 const endReasonTone = computed(() => endReasonToneOf(session.value?.end_reason))
@@ -135,6 +140,13 @@ async function load() {
     session.value = { ...detail, task_id: source.task_id }
     store.setCurrent(source.task_id)
     if (!store.task) store.loadTask(source.task_id).catch(() => {})
+    try {
+      topology.value = await api.natTopology(source.task_id)
+      topologyError.value = ''
+    } catch {
+      topology.value = null
+      topologyError.value = '拓扑摘要读取失败，不影响其他指标'
+    }
     await loadPanels()
   } catch (e) {
     // 这里只可能是主请求（session / source）失败，此时页面确实没有数据
@@ -545,6 +557,15 @@ onUnmounted(() => {
         </div>
       </div>
 
+      <section v-if="sessionTopology" class="card mb-16" aria-labelledby="nat-topology-title">
+        <div class="card-head"><span id="nat-topology-title">地址拓扑</span>
+          <span class="count-badge">SDP 声明 vs 抓包实际</span></div>
+        <div class="card-body">
+          <NatTopology :sessions="[sessionTopology]" compact />
+        </div>
+      </section>
+      <p v-else-if="topologyError" class="hint-inline">{{ topologyError }}</p>
+
       <section class="card mb-16" aria-labelledby="event-timeline-title">
         <div class="card-head">
           <span id="event-timeline-title">信令与媒体事件</span>
@@ -894,7 +915,7 @@ onUnmounted(() => {
 .investigation-ai-button:hover { background: color-mix(in srgb, var(--ds-lt) 17%, var(--surface)); }
 .investigation-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(265px, 1fr); gap: 16px; margin-bottom: 20px; align-items: start; }
 .investigation-trace, .investigation-inspector { min-width: 0; }
-.investigation-trace .card-head { flex-wrap: wrap; border-top: 3px solid var(--brand); }
+.investigation-trace .card-head { flex-wrap: wrap; border-top: 3px solid var(--color-data-primary); }
 .investigation-trace .card-head > svg, .investigation-inspector .card-head > svg { color:var(--brand-lt); }
 @media (prefers-reduced-motion:no-preference) {
   .investigation-ai-button { transition:background-color var(--dur) var(--ease); }

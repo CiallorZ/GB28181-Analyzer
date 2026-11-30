@@ -278,3 +278,58 @@ def test_markdown_report_sanitizes_dynamic_text(client, db, make_task):
     assert "失败|标题'x' ## 伪标题" in body  # 反引号已替换，换行已折叠
     assert '`' not in body
     assert 'line1 ## 注入标题' in body
+
+
+def test_standalone_html_report_redacts_by_default(client, db, make_task):
+    task = make_task()
+    _seed(db, task)
+    stream = db.query(MediaStream).filter_by(task_id=task.id).one()
+    stream.source_ip, stream.source_port = '2001:db8::1', 50000
+    stream.destination_ip, stream.destination_port = '10.12.0.18', 9000
+    from app.models.entities import CaptureFile, SipMessage
+    capture = db.query(CaptureFile).filter_by(task_id=task.id).one()
+    capture.filename = '现场-192.168.1.10.pcapng'
+    diag = db.query(DiagnosticEvent).filter_by(task_id=task.id).one()
+    diag.description = ('Proxy-Authenticate: Basic realm="camera" '
+                        '媒体 2001:db8::1:50000 发往 192.168.0.0/24')
+    diag.evidence = {'Authorization': 'Bearer nested-secret',
+                     'headers': 'Authentication-Info: nextnonce="abc"'}
+    db.add(SipMessage(task_id=task.id, timestamp=0.5, is_request=True,
+                      method='INVITE', call_id='call-1',
+                      source_ip='10.12.0.18', destination_ip='192.168.1.10'))
+    db.commit()
+    response = client.get('/api/v1/tasks/%d/report?format=html' % task.id)
+    assert response.status_code == 200
+    assert response.headers['content-type'].startswith('text/html')
+    assert 'attachment' in response.headers['content-disposition']
+    body = response.text
+    for raw in ('192.168.1.10', '10.12.0.18', '2001:db8::1',
+                '2001:db8::1:50000', '192.168.0.0/24'):
+        assert raw not in body
+    for secret in ('nested-secret', 'nextnonce', 'camera'):
+        assert secret not in body
+    assert 'EP-A.pcapng' in body
+    assert 'EP-A' in body or 'EP-B' in body
+    assert '34020000001310000001' not in body
+    assert '报告' in body and '<svg' in body
+    assert 'src="http' not in body and 'href="http' not in body
+
+    # 同一份样本：两种关断组合下认证值仍不出现，地址按开关保留。
+    for query in ('redact_ip=false&redact_device=false',
+                  'redact_ip=false&redact_device=true',
+                  'redact_ip=true&redact_device=false'):
+        combo = client.get('/api/v1/tasks/%d/report?format=html&%s'
+                           % (task.id, query)).text
+        for secret in ('nested-secret', 'nextnonce', 'camera'):
+            assert secret not in combo
+        if 'redact_ip=false' in query:
+            assert '192.168.1.10' in combo
+            assert '2001:db8::1' in combo
+        else:
+            assert '192.168.1.10' not in combo
+            assert '2001:db8::1' not in combo
+
+    open_body = client.get('/api/v1/tasks/%d/report?format=html&redact_ip=false&redact_device=false' % task.id).text
+    assert '192.168.1.10' in open_body
+    assert '34020000001310000001' in open_body
+    assert '本次关闭了部分脱敏' in open_body

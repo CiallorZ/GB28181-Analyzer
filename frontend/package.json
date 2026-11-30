@@ -1,6 +1,6 @@
 {
   "name": "gb28181-analyzer-frontend",
-  "version": "1.4.6",
+  "version": "1.7.0",
   "private": true,
   "engines": {
     "node": ">=20"

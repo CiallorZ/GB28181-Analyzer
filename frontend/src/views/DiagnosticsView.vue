@@ -1,5 +1,5 @@
 <script setup>
-import { ref, watch, computed } from 'vue'
+import { ref, watch, computed, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api/client'
 import AiFocusButton from '../components/AiFocusButton.vue'
@@ -124,6 +124,14 @@ watch(ruleFilter, value => {
   if (value === current) return
   router.replace({ query: value ? { ...route.query, rule: value } : { ...route.query, rule: undefined } })
 })
+
+// Enter on the focused diagnostic card opens its first related raw packet.
+function onShortcutEnter() {
+  const packet = selectedFinding.value?.related_packet_ids?.[0]
+  if (packet) goPacket(store.currentTaskId, packet)
+}
+onMounted(() => window.addEventListener('workspace-shortcut-enter', onShortcutEnter))
+onUnmounted(() => window.removeEventListener('workspace-shortcut-enter', onShortcutEnter))
 </script>
 
 <template>
@@ -210,7 +218,7 @@ watch(ruleFilter, value => {
       </div>
 
       <!-- 诊断列表 -->
-      <div class="diag-list">
+      <div class="diag-list" data-shortcut-list>
         <details class="rule-group" v-for="[rule, events] in groups" :key="rule" :open="rule === firstRule">
           <summary>
             <span class="badge" :class="topSeverity(events)">{{ severityLabel[topSeverity(events)] }}</span>
@@ -218,7 +226,8 @@ watch(ruleFilter, value => {
             <span class="sum-name">{{ ruleName[rule] }}</span>
             <span class="sum-count">{{ events.length }} 条</span>
           </summary>
-          <div v-for="d in events" :key="d.id" class="diag-card" :class="d.severity">
+          <div v-for="d in events" :key="d.id" class="diag-card" :class="d.severity"
+               data-shortcut-row tabindex="-1" :data-finding-id="d.id" @focus="selectedId = d.id">
             <button class="diag-head" type="button" :aria-expanded="!!expanded[d.id]" @click="toggle(d.id)">
               <span class="badge" :class="d.severity">{{ severityLabel[d.severity] || d.severity }}</span>
               <span class="rule-id mono">{{ d.rule_id }}</span>

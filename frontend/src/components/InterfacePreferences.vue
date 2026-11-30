@@ -89,6 +89,6 @@ import { feedback, hapticsAvailable, preferences, setPreference } from '../store
 .miniature { display:grid; grid-template:7px 19px / 1fr 1fr; gap:4px; padding:6px; background:var(--surface-2); border:1px solid var(--line); border-radius:4px; }
 .miniature i { grid-column:1/-1; width:40%; background:var(--text-3); border-radius:2px; }
 .miniature b { background:var(--surface); border:1px solid var(--line-2); border-radius:3px; }
-.miniature.swiss { border-top:2px solid var(--brand); }.miniature.swiss i { background:var(--brand); }.miniature.glass { background:linear-gradient(115deg,var(--bg-selected),var(--ds-soft)); }.miniature.glass b { background:color-mix(in srgb,var(--surface) 50%,transparent); }
+.miniature.swiss { border-top:2px solid var(--color-data-primary); }.miniature.swiss i { background:var(--color-data-primary); }.miniature.glass { background:linear-gradient(115deg,var(--bg-selected),var(--ds-soft)); }.miniature.glass b { background:color-mix(in srgb,var(--surface) 50%,transparent); }
 .material-name { display: flex; align-items: center; justify-content: space-between; margin: 6px 1px 0; font-size: var(--fs-sm); }.material-name svg { width: 14px; height: 14px; color: var(--brand-lt); }
 </style>

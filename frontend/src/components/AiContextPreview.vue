@@ -220,7 +220,7 @@ onMounted(async () => {
   cursor: pointer;
 }
 .pv-more:hover { text-decoration: underline; text-underline-offset: 2px; }
-.pv-more:focus-visible { outline: 2px solid var(--ds); outline-offset: 1px; }
+.pv-more:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 .pv-code pre {
   margin: 0;
   padding: 11px 12px;

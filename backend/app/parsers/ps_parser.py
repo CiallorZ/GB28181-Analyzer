@@ -68,6 +68,8 @@ class VideoInfo:
     keyframe_times: list = field(default_factory=list)      # 相对流起点秒数
     keyframe_gop_seconds: list = field(default_factory=list)  # 相邻关键帧间隔
     frame_sizes: list = field(default_factory=list)   # 抽样后的大小分布
+    # 内部用：访问单元在 ES 中的字节范围，供 analyze_ps 建帧索引。
+    au_spans: list = field(default_factory=list)
 
     warnings: list = field(default_factory=list)
 
@@ -111,6 +113,9 @@ class PsAnalysis:
     audio: AudioInfo = field(default_factory=AudioInfo)
     pts_list: list = field(default_factory=list)
     warnings: list = field(default_factory=list)
+    # 可选的 PS 帧索引；json 序列化仍只走 to_dict，保持接口向后兼容。
+    frame_index: dict = field(default_factory=lambda: {
+        'source': 'ps', 'frames': [], 'truncated': False})
 
     def to_dict(self) -> dict:
         return {
@@ -521,6 +526,9 @@ def analyze_es(es: bytes, start_time: float = 0.0) -> VideoInfo:
             info.b_frame_count += 1
         else:
             info.p_frame_count += 1
+        if len(info.au_spans) < 6000:
+            info.au_spans.append({'start': au_start, 'size': au_bytes,
+                                  'kind': au_kind})
 
     for nal, nal_start in nal_spans:
         if not nal:
@@ -599,7 +607,11 @@ def estimate_fps(es_len: int, duration: float, frame_count: int) -> float | None
 # ---------------------------------------------------------------
 def analyze_ps(payloads: list, timestamps: list | None = None,
                rtp_timestamps: list | None = None,
-               clock_rate: int | None = None) -> PsAnalysis:
+               clock_rate: int | None = None,
+               first_pkt_ts: list | None = None,
+               packet_numbers: list | None = None,
+               rtp_seqs: list | None = None,
+               stream_start: float | None = None) -> PsAnalysis:
     """对一条流的多个 RTP payload 做 PS 解封装
 
     payloads: [bytes, ...]  每个 RTP 包的载荷
@@ -690,6 +702,9 @@ def analyze_ps(payloads: list, timestamps: list | None = None,
             out.video, es_marks, clock_rate,
             origin_arrival=timestamps[0] if timestamps else None,
             origin_rtp=rtp_timestamps[0] if rtp_timestamps else None)
+        out.frame_index = _build_frame_index(
+            out.video, es_marks, clock_rate, first_pkt_ts,
+            packet_numbers, rtp_seqs, stream_start)
     else:
         out.video.warnings.append('未提取到视频 ES（可能是纯音频流或非 PS 封装）')
 
@@ -708,6 +723,69 @@ def _wrap_delta(value: int, base: int) -> int:
     """32 位 RTP 时间戳的有符号差值，跨回绕仍得到正的前进量"""
     delta = (value - base) & 0xFFFFFFFF
     return delta - (1 << 32) if delta & 0x80000000 else delta
+
+
+def _build_frame_index(video: VideoInfo, es_marks: list,
+                       clock_rate: int | None,
+                       first_pkt_ts: list | None,
+                       packet_numbers: list | None,
+                       rtp_seqs: list | None,
+                       stream_start: float | None) -> dict:
+    """把 PS 访问单元映射到 RTP 包与真实抓包时间。
+
+    AU 的起始字节通过 es_marks（每个 PES 段的结束字节与对应 RTP 包的
+    到达时间/RTP 时间戳）二分定位。只输出能定位到具体 RTP 包的帧；
+    定位不到时明确标记 truncated，不猜测。
+    """
+    spans = video.au_spans
+    if not spans or not es_marks:
+        return {'source': 'ps', 'frames': [], 'truncated': bool(spans),
+                'note': '访问单元未能映射到 RTP 包'}
+    ends = [mark[0] for mark in es_marks]
+    rate = clock_rate if clock_rate and clock_rate > 0 else 90000
+    origin_capture = (first_pkt_ts[0] if first_pkt_ts
+                      else es_marks[0][1])
+    origin_rtp = (es_marks[0][2] if es_marks[0][2] is not None else None)
+    frames = []
+    for index, span in enumerate(spans):
+        pos = bisect.bisect_right(ends, span['start'])
+        if pos >= len(es_marks):
+            return {'source': 'ps', 'frames': frames, 'truncated': True,
+                    'note': '后续访问单元超出可定位的 RTP 包范围'}
+        mark = es_marks[pos]
+        source_idx = mark[3] if len(mark) > 3 else pos
+        capture = (first_pkt_ts[source_idx]
+                   if first_pkt_ts and source_idx < len(first_pkt_ts)
+                   else mark[1])
+        rtp_ts = mark[2]
+        frames.append({
+            'frame': index,
+            'capture_ts': (None if capture is None or origin_capture is None
+                           else round(capture - origin_capture, 3)
+                           if stream_start is None
+                           else round(capture - stream_start, 3)),
+            'first_pkt_ts': None if capture is None else round(capture, 6),
+            'rtp_seq': (rtp_seqs[source_idx]
+                        if rtp_seqs and source_idx < len(rtp_seqs) else None),
+            'packet_number': (packet_numbers[source_idx]
+                              if packet_numbers and source_idx < len(packet_numbers)
+                              else None),
+            'rtp_ts': rtp_ts,
+            'video_ts': (None if rtp_ts is None or origin_rtp is None
+                         else round(_wrap_delta(rtp_ts, origin_rtp) / rate, 3)),
+            'bytes': span['size'],
+            'keyframe': span['kind'] == 'I',
+            'picture': span['kind'],
+        })
+    return {'source': 'ps', 'frames': frames,
+            'truncated': len(spans) >= 6000,
+            'clock_rate': rate,
+            'stream_start': stream_start}
+
+
+def rtp_timestamps_value(rtp_timestamps=None):
+    """占位辅助：保持帧索引代码对缺失 RTP 时基的显式处理。"""
+    return None
 
 
 def _fill_keyframe_times(video: VideoInfo, es_marks: list,

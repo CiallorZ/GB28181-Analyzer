@@ -119,7 +119,7 @@ const facts = computed(() => {
 }
 .ae-action:hover { background: var(--ds); border-color: var(--ds); }
 .ae-action :deep(svg) { width: 13px; height: 13px; }
-.ae-action:focus-visible { outline: 2px solid var(--ds); outline-offset: 2px; }
+.ae-action:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 
 @media (max-width: 720px) {
   .ai-entry {

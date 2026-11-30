@@ -1,6 +1,49 @@
 # 变更记录
 
+## [1.7.0] - 2026-11-30
+
+### v1.7 极端性能与交付闭环
+
+- 原始报文改为定高虚拟列表：一次加载最多 50,000 行、只渲染可视区 ±10 行；J/K/↑/↓、Enter、选中态与详情联动保留。50,000 行基准 60.8 FPS、17 个行节点 / 327 个整页节点。
+- SIP 长会话窗口化：超过 500 条时渲染窗口封顶 120 条，保留分页、缩放/平移与跳原始帧；5,000 条基准 60.8 FPS、120 hit / 863 SVG 节点，翻页约 305 ms；消息明细表限制前 500 行。
+- 新增单文件脱敏离线 HTML 报告：内联 CSS/JS/SIP 梯形图 SVG，默认隐藏 IP 与 20 位设备编码，认证/密码字段始终移除；所有动态文本转义、无外部资源、1 MB 上限自动截断并注明。代表性报告 13,982 字节。
+- 新增 100 MB PCAP 基准脚本与手动 workflow；本机无 TShark 时如实标记 extract skipped，Python RTP 统计/帧索引 0.41 s（74,051 帧，约 180,667 包/秒）。
+- 首屏同步 JS 108.3 KB，保留 110 KB 门禁（≤100 KB 目标未达成，原因与后续压缩计划见 PR/docs）。
+
+### v1.6 协议深度与排障可视化
+
+- TCP 帧级时间对齐：TCP 分段记录捕获时间，RFC4571 帧映射首个分段；新增 RTP/PS 帧索引（帧号、抓包时间、RTP 序号/时基、关键帧），媒体页曲线与视频双向定位，无索引优雅降级。
+- NAT / SDP 拓扑：只读 `/tasks/:id/nat-topology` 与 `NatTopology.vue`，实线/虚线对照实际 RTP 与 SDP 声明，标出 IP/端口 mismatch 与 NAT 出口；接入洞察与会话详情，支持键盘、文本替代与双主题。
+- 跨抓包候选配对：只读 `/comparisons/candidates`，按 ±3 秒时间窗 + SSRC / SDP y= / Payload Type / 设备通道打分；候选默认不绑定，工程师确认后以 `confirmed_pairs` 写入快照。
+
+### v1.5 视觉降噪与前端底座
+
+- 品牌红收敛到 Logo 与唯一主 CTA，常规数据/交互/焦点统一精密钢蓝，新增 `--color-*` 语义令牌并保留旧令牌别名；修正 `--space-7/8` 阶梯倒挂，深色 Bento 面板改用 7% 白线 + 两档灰阶。
+- 全局 CSS 入口 4 → 3，`desktop-workspace.css` 合并进 `theme.css`，`insight.css` 下沉到视图 scoped 样式，`verdict.css`/`workstation.css` 按使用方 scoped 加载；字体栈只由 `tokens.css` 导出。
+- 新增 `useShortcuts`（Esc 分层关闭、`[`/`]`、Ctrl+1~5、`/`、J/K、Enter 跳转、`?` 速查）；ConfirmDialog 统一为 `role="dialog"` 并置于 AI 抽屉之上；底部状态栏加入快捷键入口。
+- 新增 `scripts/capture-uiux.mjs` 与隔离合成数据种子，覆盖工作台/总览/SIP 双主题截图、横向溢出、红色 CTA 计数与键盘行为断言；修复结果页固定导航 12px 横向溢出。
+
 ## [Unreleased]
+
+### v1.7 走查整改（第二轮）
+
+- 报告：认证头家族（Authorization / Proxy-Authorization / WWW-Authenticate / Proxy-Authenticate / Authentication-Info / Proxy-Authentication-Info 及同类）在四组开关下无条件移除，含行内 `=` 与 Bearer 空格值；IPv4 紧邻扩展名、裸 IPv6:端口、IPv4/IPv6 CIDR 均按 `ipaddress` 校验后替换，时间文本不误判。
+- 媒体：折线事件缺 `value` 时按点击像素反算时间并吸附最近采样，两点之间点击也可定位；截断索引超出覆盖范围返回 `out_of_range`，不画错误标线、不吸附末帧。
+- 拓扑：唯一实线必须来自实际五元组；SDP 声明端到 NAT 的推断路径改虚线并标证据等级；控制线与推断/实线段均可键盘操作。
+- 报文：跨页深链先加载目标页，50,200 条下 `#50100` 可见，J/K 正确步进到 `#50101` / `#50100`；筛选/倒序由页码函数与测试覆盖。
+- 基准：`bench-ui.mjs` 实测顶部/中段/底部报文行数、SIP 120 热区，超限非零退出并接入前端 CI job。
+- 媒体视频方向：`videoLinkForTime` 单测覆盖播放时间回拖、同帧去重与跨流保护；截图与默认脱敏离线样本随附 `docs/screenshots/uiux/v17`、`docs/samples/v17-offline-report-redacted.html`。
+
+### v1.7 走查整改（产品走查 P0/P1）
+
+- 报告：默认脱敏；IP 改为稳定的 `EP-A`/`EP-B` 端点标签，双向 SIP 箭头与媒体源/目的可区分；IPv6 经 `ipaddress` 严格校验（含压缩与 `[addr]:port`）；认证/密码字段在任何开关组合下移除；每条返回路径重新核对 UTF-8 字节数，超 1,000,000 字节时阶梯裁剪并以可读最小骨架兜底、明确标注截断。
+- 媒体：曲线线与标记点可点击，透明命中层兼容 Edge；曲线绝对时间与帧索引相对 `capture_ts` 按流起点换算；无索引/无视频/索引截断均有明确降级文案。
+- 拓扑：实线仅限完整 RTP 五元组；NAT 只在 SDP 私网 + 实际源公网时推断；声明与观察分列；证据不足用中性色；节点与连线支持 Tab + Enter/Space。
+- 跨抓包候选：±3 秒窗口先对齐抓包绝对起点，缺起点直接返回空候选；只有精确 Call-ID/设备通道可自动对齐，启发式候选必须人工确认。
+- 键盘与列表：Ctrl+1~5 在编辑区与 IME 组合输入中不生效；深链定位先滚动再聚焦，目标行进入视口并显示详情，J/K 与方向键从该行继续。
+- 性能门禁：100MB 基准 `--require-extract`/`--max-seconds` 显式失败并接入 CI；虚拟窗口与长 SIP 窗口上限成为自动断言。
+- 回归：后端 524 passed / 8 skipped，前端 203 passed，首屏 JS 108.4 KB（预算 110 KB）。
+
 
 - 产品走查 v1.4.6（PR #21，`docs/PRODUCT-REVIEW-v1.4.6.md`）逐项落地：P0 取消排队任务后队列容量立即释放；P1 导入前依赖指引、总览到原始证据的路径统一、会话 SIP 查询按 Dialog 隔离、会话级导出；P2 视觉收敛与大抓包基准观测。首屏 106.6 / 110 KB，前端测试 183 项通过。
 - 第三轮 code review 发版拦截与次要问题修复：B1——`TaskRunner.submit` 的 `add_done_callback` 移出锁外（已完成 Future 的回调会同步触发，持锁挂回调会死锁），补 200 次瞬间返回提交/取消回归用例；S1——会话 SIP 兜底分支只补入无 To-Tag 的请求，100 Trying 不再串入两场会话（测试补帧 22）；S2——深色/对比度措辞收紧为实际工作；S3——工作台重试只在统计成功时清错误条，媒体三段失败各记各的 key；M1——删会话导出死代码分支，注释 400 改 422；M2——冒烟脚本 `max()` 前过滤 `packet_id` 为 None 的报文；M5——CHANGELOG 的 Dialog 隔离条目改为“修复（查询层）”；M3——RTCP 区展示 `elapsed_ms` 打开耗时。M4（分块加载源码文本断言）保持现状，未补 jsdom 挂载级用例。首屏 106.7 / 110 KB，前端测试 183 项通过；后端 pytest 须在 Windows 开发机复跑（含 B1 新回归用例）。

@@ -16,6 +16,14 @@ export function pageForIndex(index, pageSize) {
   return Math.floor(Math.max(0, Number(index) || 0) / size) + 1
 }
 
+// 超过 500 条的长会话强制窗口化，避免一次生成数千个 SVG 热区。
+// 请求的 pageSize 更小时尊重调用方；更大时封顶 120。
+export function effectivePageSize(total, requested, threshold = 500, cap = 120) {
+  const n = Math.max(0, Number(total) || 0)
+  const req = Math.max(1, Math.floor(Number(requested)) || 1)
+  return n > threshold ? Math.min(req, cap) : req
+}
+
 export function pageWindow(total, page, pageSize) {
   const size = Math.max(1, Math.floor(Number(pageSize)) || 1)
   const p = clampPage(page, pageCount(total, size))
@@ -85,7 +93,8 @@ onMounted(() => {
 onUnmounted(() => resize?.disconnect())
 
 /* ---------------- 分页窗口 ---------------- */
-const size = computed(() => Math.max(1, Math.floor(props.pageSize) || 1))
+const size = computed(() => effectivePageSize(
+  props.messages?.length || 0, props.pageSize))
 const page = ref(1)
 const totalPages = computed(() => pageCount(props.messages?.length || 0, size.value))
 const view = computed(() => pageWindow(props.messages?.length || 0, page.value, size.value))
@@ -231,11 +240,11 @@ function styleOf(m) {
     const meth = m.method || 'REQ'
     if (meth === 'INVITE') return { color: 'var(--info)', label: 'INVITE', marker: 'arwReq' }
     if (meth === 'BYE') return { color: 'var(--text-2)', label: 'BYE', marker: 'arwProv' }
-    if (meth === 'ACK') return { color: 'var(--ok)', label: 'ACK', marker: 'arwOk' }
+    if (meth === 'ACK') return { color: 'var(--color-data-primary)', label: 'ACK', marker: 'arwOk' }
     return { color: 'var(--info)', label: meth, marker: 'arwReq' }
   }
   const code = String(m.status_code || '')
-  if (code.startsWith('2')) return { color: 'var(--ok)', label: code + (code === '200' ? ' OK' : ''), marker: 'arwOk' }
+  if (code.startsWith('2')) return { color: 'var(--color-data-primary)', label: code + (code === '200' ? ' OK' : ''), marker: 'arwOk' }
   if (code.startsWith('1')) return { color: 'var(--text-4)', label: ({ 100: '100 Trying', 180: '180 Ringing' })[code] || code, marker: 'arwProv' }
   // 失败行不只靠红色区分：标签文字里直接写“失败”，颜色只是辅助。
   return { color: 'var(--critical)', label: (code || 'ERR') + ' 失败', marker: 'arwErr' }
@@ -260,7 +269,7 @@ function buildSvg(msgs, start, interactive) {
       <path d="M0,0 L10,5 L0,10 z" fill="var(--info)"/></marker>
     <marker id="arwOk" viewBox="0 0 10 10" refX="9" refY="5"
       markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-      <path d="M0,0 L10,5 L0,10 z" fill="var(--ok)"/></marker>
+      <path d="M0,0 L10,5 L0,10 z" fill="var(--color-data-primary)"/></marker>
     <marker id="arwErr" viewBox="0 0 10 10" refX="9" refY="5"
       markerWidth="6" markerHeight="6" orient="auto-start-reverse">
       <path d="M0,0 L10,5 L0,10 z" fill="var(--critical)"/></marker>
@@ -331,7 +340,7 @@ function buildSvg(msgs, start, interactive) {
     // 国标命令
     if (m.gb_command) {
       out.push(`<rect x="4" y="${y - 8}" width="72" height="15" rx="3"
-        fill="var(--brand)" opacity=".14"/>`)
+        fill="var(--color-data-primary)" opacity=".14"/>`)
       out.push(`<text x="40" y="${y + 3}" text-anchor="middle"
         fill="var(--brand-lt)" font-size="8.5" font-family="monospace">${
           esc(m.gb_command)}</text>`)
@@ -442,7 +451,10 @@ function onWheel(e) {
 
     <div v-if="totalPages > 1" class="ladder-pager">
       <button class="btn sm" :disabled="page <= 1" @click="goPage(page - 1)">上一页</button>
-      <span class="lt-hint" aria-live="polite">第 {{ page }} / {{ totalPages }} 页 · 共 {{ messages.length }} 条</span>
+      <span class="lt-hint" aria-live="polite">
+        第 {{ page }} / {{ totalPages }} 页 · 共 {{ messages.length }} 条
+        <template v-if="messages.length > 500"> · 长会话窗口化</template>
+      </span>
       <button class="btn sm" :disabled="page >= totalPages" @click="goPage(page + 1)">下一页</button>
       <label class="lt-jump">跳到第
         <input v-model="jumpPage" class="inp sm" style="width:52px" inputmode="numeric" aria-label="跳到指定页" @keyup.enter="jumpToPage" />
@@ -539,7 +551,7 @@ function onWheel(e) {
 }
 .ladder-scroll > div { min-width: 460px; }
 .ladder-tip { display: none; }
-.ladder-scroll :deep(.hit:focus-visible) { outline: 2px solid var(--brand); outline-offset: -2px; }
+.ladder-scroll :deep(.hit:focus-visible) { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 .ladder-scroll :deep(.hit:hover) { fill: var(--surface-3); fill-opacity: .28; }
 @media (max-width: 680px) {
   .ladder-tip {

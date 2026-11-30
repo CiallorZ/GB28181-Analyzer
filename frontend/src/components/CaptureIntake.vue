@@ -160,7 +160,7 @@ function drop(event) {
         <div>
           <h1>工作台</h1>
           <p>导入现场抓包，复核点播信令、媒体流与诊断证据。</p>
-          <button class="btn primary" :disabled="busy" @click="picker.click()"><AppIcon name="upload"/>{{ busy ? '正在导入 '+progress+'%' : dragging ? '松开以导入' : '导入抓包' }}</button>
+          <button class="btn brand" :disabled="busy" @click="picker.click()"><AppIcon name="upload"/>{{ busy ? '正在导入 '+progress+'%' : dragging ? '松开以导入' : '导入抓包' }}</button>
           <input ref="picker" type="file" accept=".pcap,.pcapng,.cap" hidden @change="pick">
           <div class="intake-secondary">
             <button class="btn" :disabled="busy" @click="emit('sample')"><AppIcon name="file"/>导入示例抓包</button>
@@ -281,7 +281,7 @@ function drop(event) {
 
 <style scoped>
 .capture-home { display:grid; gap:14px; padding-block:4px 24px; }
-.capture-home.dragging { outline:2px dashed var(--brand); outline-offset:4px; }
+.capture-home.dragging { outline:2px dashed var(--color-data-primary); outline-offset:4px; }
 .mast { padding:20px; border-radius:var(--radius-lg); background:var(--card); border:1px solid var(--line); }
 .mast h1 { margin:0 0 14px; }
 .metrics { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; max-width:86%; }
@@ -356,7 +356,8 @@ summary { cursor:pointer; }
 @media(max-width:720px){.intake-empty{grid-template-columns:1fr;gap:var(--space-3)}.intake-empty-art svg{width:180px}}
 @media(prefers-reduced-motion:reduce){.exchange .wire span{animation:none}.motion-toggle{display:none}.intake-progress-dot.running{animation:none}}
 .exchange-rows li { position:relative; --signal:var(--info); }
-.exchange-rows .response { --signal:var(--ok); }
+.exchange-rows .response { --signal:var(--color-data-primary); }
+.exchange-rows .provisional { --signal:var(--text-4); }
 .exchange-rows .media { --signal:var(--brand-lt); }
 .message { width:100%; padding:4px 8px; border:0; background:none; color:inherit; font:inherit; font-size:12px; text-align:left; cursor:pointer; }
 .message:hover { background:var(--surface-2); }

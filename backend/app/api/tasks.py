@@ -24,7 +24,7 @@ from ..core.db import SessionLocal, get_db
 from ..core.security import looks_like_capture
 from ..models.entities import (
     AnalysisTask, CaptureFile, DiagnosticEvent, TaskStatus, BusinessSession,
-    MediaStream,
+    MediaStream, SipMessage,
 )
 from ..parsers import capture
 from ..services import analyzer, errors, report
@@ -236,6 +236,8 @@ def _task_detail(db: Session, t: AnalysisTask) -> S.TaskDetail:
 # ---------------------------------------------------------------
 @router.get('/{task_id}/report')
 def task_report(task_id: int, format: Literal['md', 'json', 'csv', 'html'] = 'md',
+                redact_ip: bool = True, redact_device: bool = True,
+                redact_credentials: bool = True,
                 db: Session = Depends(get_db)):
     """导出分析报告：format 可选 md / json / csv / html，默认 md。
 
@@ -276,10 +278,17 @@ def task_report(task_id: int, format: Literal['md', 'json', 'csv', 'html'] = 'md
         return Response(report.build_csv(diagnostics), media_type='text/csv',
                         headers={'Content-Disposition': f'attachment; filename="diagnostics-{task_id}.csv"'})
     if format == 'html':
-        return Response(report.build_html(task, file, sessions, streams,
-                                          diagnostics),
-                        media_type='text/html',
-                        headers={'Content-Disposition': f'attachment; filename="report-{task_id}.html"'})
+        messages = db.scalars(
+            select(SipMessage).where(SipMessage.task_id == task_id)
+            .order_by(SipMessage.timestamp, SipMessage.id)).all()
+        html = report.build_standalone_html(
+            task, file, sessions, streams, diagnostics, messages,
+            options={'ip': redact_ip, 'device': redact_device})
+        return Response(html, media_type='text/html; charset=utf-8',
+                        headers={'Content-Disposition':
+                                 f'attachment; filename="gb28181-report-{task_id}.html"',
+                                 'X-Report-Redacted': 'ip=%s;device=%s;credentials=always' % (
+                                     int(redact_ip), int(redact_device))})
     if format != 'md':
         raise HTTPException(400, '不支持的格式，可选 md / json / csv / html')
 

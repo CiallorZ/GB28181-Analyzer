@@ -14,11 +14,10 @@
   font-display:swap;
 }
 
-/* Color, material and density can be set independently. */
+/* Color, material and density can be set independently.
+   Font stacks (--font-cjk/--font-sans/--font-heading/--font-mono) live only in
+   tokens.css so there is one declaration of each custom property. */
 :root {
-  --font-cjk:"PingFang SC","Microsoft YaHei UI","Microsoft YaHei","Noto Sans CJK SC",system-ui,sans-serif;
-  --font-sans:"goodui Sans",var(--font-cjk);
-  --font-heading:"goodui Display",var(--font-cjk);
   --ui-row-y:10px;
   --ui-inset:18px;
   --ui-gap:14px;

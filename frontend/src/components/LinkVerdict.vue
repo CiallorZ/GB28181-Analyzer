@@ -69,9 +69,9 @@ function stageTarget(key, ruleIds) {
 }
 
 const brokenCount = computed(() =>
-  links.value.filter(l => l.state.tone === 'crit').length)
+  links.value.filter(l => l.state.tone === 'critical').length)
 const attentionCount = computed(() =>
-  links.value.filter(l => l.state.tone === 'warn').length)
+  links.value.filter(l => l.state.tone === 'warning').length)
 
 const chain = computed(() =>
   Array.isArray(props.rootCause?.chain) ? props.rootCause.chain : [])

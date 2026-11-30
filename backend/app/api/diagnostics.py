@@ -101,7 +101,9 @@ def list_packets(task_id: int, page: int = 1, page_size: int = 100,
     """报文列表。分页：page 从 1 起，page_size 上限 500（P2-1 各端上限
     保持现状）。protocol 按大写归一后比对。"""
     page = max(1, page)
-    page_size = min(500, max(1, page_size))
+    # 报文表前端使用定高虚拟列表，允许一次加载 50k 行的窗口；
+    # 普通调用仍按自身 page_size 取数。
+    page_size = min(50000, max(1, page_size))
 
     stmt = select(PacketIndex).where(PacketIndex.task_id == task_id)
     if ip:

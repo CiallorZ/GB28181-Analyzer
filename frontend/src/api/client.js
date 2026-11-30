@@ -261,6 +261,9 @@ export const api = {
   packet: (id) => client.get(`/packets/${id}`).then(r => r.data),
 
   comparisons: (offset=0) => client.get('/comparisons', {params:{offset}}).then(r=>r.data),
+  compareCandidates: (taskAId, taskBId) => client.get('/comparisons/candidates',
+    { params: { task_a_id: taskAId, task_b_id: taskBId } }).then(r => r.data),
+  natTopology: (taskId) => client.get(`/tasks/${taskId}/nat-topology`).then(r => r.data),
   comparison: id => client.get('/comparisons/'+id).then(r=>r.data),
   compare: body => client.post('/comparisons',body).then(r=>r.data),
 

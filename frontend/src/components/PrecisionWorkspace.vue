@@ -538,12 +538,13 @@ watch(filtered, (items) => {
       ><a
         v-for="f in ['md', 'json', 'html', 'csv']"
         :key="f"
-        :href="'/api/v1/tasks/' + task.id + '/report?format=' + f"
+        :href="'/api/v1/tasks/' + task.id + '/report?format=' + f
+          + (f === 'html' ? '&redact_ip=true&redact_device=true' : '')"
         download
         >{{ f.toUpperCase() }}</a
       ><router-link to="/">新建分析 ↗</router-link>
     </footer>
   </div>
 </template>
-<style src="../styles/workstation.css"></style>
-<style src="../styles/verdict.css"></style>
+<style scoped src="../styles/workstation.css"></style>
+<style scoped src="../styles/verdict.css"></style>

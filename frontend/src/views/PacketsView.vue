@@ -1,10 +1,12 @@
 <script setup>
-import { ref, computed, watch, nextTick, onMounted } from 'vue'
+import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api/client'
 import PaneDivider from '../components/PaneDivider.vue'
 import PageNav from '../components/PageNav.vue'
 import { useTaskStore } from '../stores/task'
+import { scrollTopForIndex, virtualWindow } from '../utils/virtualList'
+import { pageForPacketNumber } from '../utils/packetPaging'
 import {
   clearReturnContext, readReturnContext, saveRestoreScroll
 } from '../router/taskNavigation'
@@ -44,7 +46,10 @@ const linkedPacket = ref(null)
 const visiblePackets = computed(() => linkedPacket.value ? [linkedPacket.value, ...items.value] : items.value)
 const total = ref(props.seedTotal || 0)
 const page = ref(1)
-const pageSize = props.embedded ? 8 : 200
+// 非嵌入视图一次取 50k 行，交给定高虚拟列表只渲染可视区；
+// 嵌入工作台只取 8 行，避免撑高卡片。
+const pageSize = props.embedded ? 8 : 50000
+const ROW_HEIGHT = 36
 const ipFilter = ref('')
 const portFilter = ref('')
 const protoFilter = ref('')
@@ -56,6 +61,68 @@ const jumpNumber = ref('')
 const selectedId = ref(null)
 const detail = ref(null)
 const detailLoading = ref(false)
+
+const listViewport = ref(null)
+const scrollTop = ref(0)
+const viewportHeight = ref(300)
+const rowWindow = computed(() => virtualWindow(
+  visiblePackets.value.length, scrollTop.value, viewportHeight.value,
+  ROW_HEIGHT, 10))
+const renderedPackets = computed(() =>
+  visiblePackets.value.slice(rowWindow.value.start, rowWindow.value.end))
+
+function resetScroll() {
+  scrollTop.value = 0
+  if (listViewport.value) listViewport.value.scrollTop = 0
+}
+
+function onListScroll(event) {
+  scrollTop.value = event.currentTarget.scrollTop
+}
+
+async function focusPacketAt(index) {
+  const list = visiblePackets.value
+  if (!list.length) return
+  const clamped = Math.max(0, Math.min(list.length - 1, index))
+  const packet = list[clamped]
+  openPacket(packet)
+  const nextTop = scrollTopForIndex(
+    clamped, scrollTop.value, viewportHeight.value, ROW_HEIGHT)
+  scrollTop.value = nextTop
+  if (listViewport.value) listViewport.value.scrollTop = nextTop
+  await nextTick()
+  const row = listViewport.value?.querySelector(
+    `[data-packet-id="${packet.id}"]`)
+  row?.focus()
+  row?.scrollIntoView({ block: 'nearest' })
+}
+
+function onShortcutStep(event) {
+  const delta = Number(event.detail?.delta) || 0
+  if (!delta) return
+  const list = visiblePackets.value
+  if (!list.length) return
+  let index = list.findIndex(packet => packet.id === selectedId.value)
+  if (index < 0) index = delta > 0 ? 0 : list.length - 1
+  else index += delta
+  focusPacketAt(index)
+}
+
+let listResize = null
+onMounted(() => {
+  window.addEventListener('workspace-shortcut-step', onShortcutStep)
+  if (listViewport.value && typeof ResizeObserver === 'function') {
+    listResize = new ResizeObserver(([entry]) => {
+      viewportHeight.value = Math.max(120, entry.contentRect.height)
+    })
+    listResize.observe(listViewport.value)
+    viewportHeight.value = Math.max(120, listViewport.value.clientHeight)
+  }
+})
+onUnmounted(() => {
+  window.removeEventListener('workspace-shortcut-step', onShortcutStep)
+  listResize?.disconnect()
+})
 
 
 let listSeq = 0
@@ -69,6 +136,7 @@ async function load() {
   const taskId = store.currentTaskId
   const seq = ++listSeq
   listLoading.value = true
+  resetScroll()
   linkedPacket.value = null
   locateFailed.value = false
   err.value = ''
@@ -89,6 +157,7 @@ async function load() {
     if (seq === listSeq && taskId === store.currentTaskId) {
       items.value = r.items
       total.value = r.total
+      resetScroll()
     }
   } catch (e) {
     if (seq === listSeq) {
@@ -166,10 +235,18 @@ const hexRows = computed(() => {
 function fmtTime(t) { return t != null ? t.toFixed(3) : '—' }
 
 let packetLookup = 0
+function targetPageForNumber(num) {
+  const filtered = Boolean(ipFilter.value || portFilter.value
+    || protoFilter.value || callIdFilter.value || props.range?.length)
+  return pageForPacketNumber(num, {
+    total: total.value, pageSize, descending: descending.value, filtered
+  })
+}
+
 async function locatePacket(value) {
   const num = Number(value)
   const taskId = store.currentTaskId
-  const seq = ++packetLookup
+  let seq = ++packetLookup
   linkedPacket.value = null
   ++detailSeq
   detailLoading.value = false
@@ -179,19 +256,34 @@ async function locatePacket(value) {
   detail.value = null
   selectedId.value = null
   try {
-    const hit = items.value.find(p => p.packet_number === num)
-    const result = hit ? null : await api.packets(taskId, {
-      page: 1, page_size: 1, number_from: num, number_to: num
-    })
-    if (seq !== packetLookup || taskId !== store.currentTaskId) return
-    const packet = hit || result.items[0]
+    let packet = items.value.find(p => p.packet_number === num)
     if (!packet) {
-      err.value = `未找到报文 #${num}`
-      locateFailed.value = true
-      return
+      // 目标不在当前页：先把目标所在页加载进来，保持窗口与索引一致。
+      const targetPage = targetPageForNumber(num)
+      if (targetPage && targetPage !== page.value) {
+        page.value = targetPage
+        await load()
+        if (taskId !== store.currentTaskId) return
+        seq = ++packetLookup
+        packet = items.value.find(p => p.packet_number === num)
+      }
     }
-    if (!hit) linkedPacket.value = packet
-    await openPacket(packet)
+    if (!packet) {
+      const result = await api.packets(taskId, {
+        page: 1, page_size: 1, number_from: num, number_to: num
+      })
+      if (seq !== packetLookup || taskId !== store.currentTaskId) return
+      packet = result.items[0]
+      if (!packet) {
+        err.value = `未找到报文 #${num}`
+        locateFailed.value = true
+        return
+      }
+      // 筛选/时间选区无法反推页码时，单条定位仍可用，但会放在列表首部。
+      linkedPacket.value = packet
+    }
+    const index = visiblePackets.value.findIndex(row => row.id === packet.id)
+    await focusPacketAt(index >= 0 ? index : 0)
   } catch (e) {
     if (seq === packetLookup) err.value = e.message
   }
@@ -204,6 +296,7 @@ watch([() => route.query.task, () => route.query.number], async ([task, number])
     detail.value = null
     items.value = []
     page.value = 1
+    resetScroll()
     await load()
     store.loadTask(taskId).catch(() => {})
   } else if (!items.value.length) {
@@ -227,7 +320,7 @@ if(props.embedded && items.value[0])openPacket(items.value[0])
         <button v-if="returnContext" class="btn sm" type="button" @click="goBackToOrigin">
           ← {{ returnContext.kind === 'session' ? `返回会话 #${returnContext.sessionId}` : '返回任务总览' }}<template v-if="returnContext.frame"> · 帧 #{{ returnContext.frame }}</template>
         </button>
-        <input v-model="ipFilter" class="inp sm" style="width:120px" placeholder="IP 过滤" @keyup.enter="page=1; load()" />
+        <input v-model="ipFilter" class="inp sm" data-shortcut-search style="width:120px" placeholder="IP 过滤" @keyup.enter="page=1; load()" />
         <input v-model="portFilter" class="inp sm" style="width:72px" placeholder="端口" @keyup.enter="page=1; load()" />
         <input v-model="protoFilter" class="inp sm" style="width:72px" placeholder="协议" @keyup.enter="page=1; load()" />
         <input v-model="callIdFilter" class="inp sm" style="width:150px" placeholder="Call-ID" @keyup.enter="page=1; load()" />
@@ -235,7 +328,7 @@ if(props.embedded && items.value[0])openPacket(items.value[0])
       </template>
     </PageNav>
 
-    <form v-if="embedded" class="packet-filters" @submit.prevent="page=1;load()"><input class="inp sm" v-model="ipFilter" placeholder="源或目的 IP" aria-label="IP 过滤"><input class="inp sm" v-model="protoFilter" placeholder="协议" aria-label="协议过滤"><button>查询</button><small v-if="range">捕获时间选区已应用</small></form>
+    <form v-if="embedded" class="packet-filters" @submit.prevent="page=1;load()"><input class="inp sm" data-shortcut-search v-model="ipFilter" placeholder="源或目的 IP" aria-label="IP 过滤"><input class="inp sm" v-model="protoFilter" placeholder="协议" aria-label="协议过滤"><button>查询</button><small v-if="range">捕获时间选区已应用</small></form>
     <div v-if="err" role="alert" class="err-box flat">{{ err }}
       <button v-if="locateFailed" class="btn sm" type="button" @click="locateFailed = false; err = ''; page = 1; load()">回到列表</button>
     </div>
@@ -263,15 +356,22 @@ if(props.embedded && items.value[0])openPacket(items.value[0])
           <span class="mono-sm">{{ page }}</span>
           <button class="mini" aria-label="下一页" :disabled="page * pageSize >= total" @click="page++; load()"><AppIcon name="next" /></button>
         </div>
-        <div class="pane-body">
-          <table class="pkt-tbl compact">
+        <div ref="listViewport" class="pane-body" @scroll="onListScroll">
+          <table class="pkt-tbl compact" :aria-rowcount="visiblePackets.length + 1">
             <thead>
               <tr><th :aria-sort="descending ? 'descending' : 'ascending'"><button aria-label="切换报文号排序" @click="descending=!descending;page=1;load()">序号 {{descending?'↓':'↑'}}</button></th><th>时间</th><th>源</th><th>目的</th><th>协议</th><th>长度</th><th>信息</th></tr>
             </thead>
-            <tbody v-if="!listLoading" class="page-content-in">
-              <tr v-for="p in visiblePackets" :key="p.id"
+            <tbody v-if="!listLoading" class="page-content-in"
+                   data-shortcut-list data-shortcut-native-enter
+                   :data-shortcut-windowed="!embedded || undefined">
+              <tr class="v-spacer" aria-hidden="true" v-if="rowWindow.top">
+                <td colspan="7" :style="{ height: rowWindow.top + 'px', padding: 0, border: 0 }"></td>
+              </tr>
+              <tr v-for="(p, ri) in renderedPackets" :key="p.id"
+                  data-shortcut-row :data-packet-id="p.id"
                   :class="{ active: selectedId === p.id }"
                   tabindex="0" :aria-selected="selectedId === p.id"
+                  :aria-rowindex="rowWindow.start + ri + 1"
                   @click="openPacket(p)" @keydown.enter.prevent="openPacket(p)" @keydown.space.prevent="openPacket(p)">
                 <td class="mono">{{ p.packet_number }}</td>
                 <td class="num">{{ fmtTime(p.timestamp) }}</td>
@@ -279,6 +379,9 @@ if(props.embedded && items.value[0])openPacket(items.value[0])
                 <td class="mono-sm truncate">{{ p.destination_ip }}</td>
                 <td><span class="proto">{{ p.protocol }}</span></td>
                 <td class="num">{{ p.length }}</td><td :title="p.summary">{{p.summary || '—'}}</td>
+              </tr>
+              <tr class="v-spacer" aria-hidden="true" v-if="rowWindow.bottom">
+                <td colspan="7" :style="{ height: rowWindow.bottom + 'px', padding: 0, border: 0 }"></td>
               </tr>
             </tbody>
           </table>
@@ -412,7 +515,7 @@ if(props.embedded && items.value[0])openPacket(items.value[0])
   border-bottom: 1px solid var(--line-2);
   font-size: 13px; font-weight: 650; flex: none;
 }
-.pane-head::before { content:''; width:3px; height:14px; background:var(--brand); border-radius:2px; }
+.pane-head::before { content:''; width:3px; height:14px; background:var(--color-data-primary); border-radius:2px; }
 .pane-body { flex: 1; overflow: auto; min-height: 0; }
 .pane-body.scroll { padding: 10px 12px; }
 
@@ -439,11 +542,14 @@ if(props.embedded && items.value[0])openPacket(items.value[0])
 /* 紧凑表（走查第 6 项）：与 theme.css 的 .tbl.compact 同一口径。 */
 .pkt-tbl.compact td { padding: 7px 8px; }
 .pkt-tbl.compact th { padding: 7px 8px; }
-.pkt-tbl tbody tr { cursor: pointer; }
+/* 虚拟列表要求固定行高：36px 由 ROW_HEIGHT 与 scrollTopForIndex 共用。 */
+.pkt-tbl tbody tr { cursor: pointer; height: 36px; }
+.pkt-tbl tbody tr td { padding-top: 0; padding-bottom: 0; height: 36px; }
+.pkt-tbl tbody tr.v-spacer td { padding: 0; border: 0; }
 .pkt-tbl tbody tr:hover { background: var(--surface-2); }
 .pkt-tbl tbody tr.active { background: var(--surface-3); }
-.pkt-tbl tbody tr.active td:first-child { box-shadow: inset 3px 0 0 var(--brand); }
-.pkt-tbl tbody tr:focus-visible { outline:2px solid var(--brand); outline-offset:-2px; }
+.pkt-tbl tbody tr.active td:first-child { box-shadow: inset 3px 0 0 var(--color-data-primary); }
+.pkt-tbl tbody tr:focus-visible { outline:2px solid var(--focus-ring); outline-offset:-2px; }
 .pkt-tbl td.num { text-align: right; font-variant-numeric: tabular-nums; }
 
 

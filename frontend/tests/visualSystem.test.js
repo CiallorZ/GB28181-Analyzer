@@ -40,7 +40,7 @@ describe('design tokens', () => {
       '--fs-body: 13px',
       '--fs-sm: 12px',
       '--fs-xs: 11px',
-      '--space-7: 40px',
+      '--space-7: 28px',
       '--space-9: 48px',
       '--shadow-lift: 0 8px 24px -12px rgb(0 0 0 / 18%)',
       '--ease-out',
@@ -73,8 +73,8 @@ describe('design tokens', () => {
   it('keeps 28px minimum hit targets for small controls', () => {
     const theme = css('theme.css')
     expect(theme).toContain('.btn.xs { height: 28px;')
-    expect(theme).toContain('height: 28px;\n  min-height: 28px;')
-    expect(css('desktop-workspace.css')).toContain('.btn.xs { min-height: 28px; }')
+    expect(theme).toMatch(/height: 28px;\r?\n {2}min-height: 28px;/)
+    expect(theme).toContain('.btn.xs { min-height: 28px; }')
   })
 })
 

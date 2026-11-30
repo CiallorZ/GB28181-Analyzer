@@ -4,15 +4,14 @@ import { createPinia } from 'pinia'
 import AppIcon from './components/AppIcon.vue'
 import App from './App.vue'
 import router from './router'
-// Import order is deliberate: theme.css and goodui.css define structure and
-// layout only; tokens.css comes last among the token/color files so its shared
-// custom properties (--radius-*, --font-*, --dur-*, --app-header-height, etc.)
-// are the deterministic single source of truth, including responsive overrides.
-// desktop-workspace.css follows with higher-specificity component overrides.
-import './styles/theme.css'
-import './styles/goodui.css'
+// Three global stylesheets only:
+//   tokens.css  design tokens and light/dark mappings
+//   goodui.css  offline type faces, material/density atoms
+//   theme.css   skeleton layout, base atoms, shared component overrides
+// Page-specific presentation lives in each view/component as <style scoped>.
 import './styles/tokens.css'
-import './styles/desktop-workspace.css'
+import './styles/goodui.css'
+import './styles/theme.css'
 import { initInterface } from './stores/interface'
 
 initInterface()

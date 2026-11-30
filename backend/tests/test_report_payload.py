@@ -113,10 +113,11 @@ def test_json_payload_streams_and_diagnostics_match_contract(client, db,
 def test_html_report_contains_device_and_rule(client, db, make_task):
     task = make_task()
     _seed(db, task)
-    response = client.get('/api/v1/tasks/%d/report?format=html' % task.id)
+    response = client.get(
+        '/api/v1/tasks/%d/report?format=html&redact_device=false' % task.id)
     assert response.status_code == 200
     assert response.headers['content-type'].startswith('text/html')
-    assert 'report-%d.html' % task.id in response.headers['content-disposition']
+    assert 'gb28181-report-%d.html' % task.id in response.headers['content-disposition']
     body = response.text
     assert DEVICE_ID in body
     assert RULE_ID in body

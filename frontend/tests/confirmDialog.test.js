@@ -44,10 +44,10 @@ afterEach(() => {
 })
 
 describe('ConfirmDialog', () => {
-  it('渲染标题与正文，role 为 alertdialog，aria-describedby 指向正文', async () => {
+  it('渲染标题与正文，role 为 dialog，aria-describedby 指向正文', async () => {
     const { host } = await mountDialog()
     await nextTick()
-    const dialog = host.querySelector('[role="alertdialog"]')
+    const dialog = host.querySelector('[role="dialog"]')
     expect(dialog).toBeTruthy()
     expect(dialog.getAttribute('aria-modal')).toBe('true')
     expect(host.textContent).toContain('删除任务')
@@ -62,7 +62,7 @@ describe('ConfirmDialog', () => {
   it('无正文时不设 aria-describedby', async () => {
     const { host } = await mountDialog({ body: '' })
     await nextTick()
-    expect(host.querySelector('[role="alertdialog"]').hasAttribute('aria-describedby')).toBe(false)
+    expect(host.querySelector('[role="dialog"]').hasAttribute('aria-describedby')).toBe(false)
   })
 
   it('挂载时聚焦取消按钮', async () => {

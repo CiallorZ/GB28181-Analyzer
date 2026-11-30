@@ -13,6 +13,7 @@ RTP 媒体流分析（M07）
 """
 from __future__ import annotations
 
+import bisect
 from dataclasses import dataclass, field
 
 CLOCK_RATE_DEFAULT = 90000     # 国标 PS 流常用 90kHz
@@ -42,6 +43,10 @@ class RtpPacket:
     payload_size: int = 0
     payload_truncated: bool = False   # 载荷只为统计保留，未进入编码分析
     packet_number: int = 0      # 原始报文号（TCP 重组时可能为 0）
+    # TCP（RFC4571）承载时，该 RTP 帧在重组缓冲区中的首个/末个 TCP 分段
+    # 捕获时间；UDP 保持 None，前端用 arrival 即可。
+    first_pkt_ts: float | None = None
+    last_pkt_ts: float | None = None
 
 
 @dataclass
@@ -90,6 +95,9 @@ class StreamStat:
     loss_confidence: str = 'observed_gap'   # observed_gap / confirmed_loss
     notes: list = field(default_factory=list)
     ps_sampled: bool = False
+    # 抓包时间 ↔ 视频/曲线联动的帧索引（UDP/TCP 通用）
+    frame_index: dict = field(default_factory=lambda: {
+        'source': 'rtp', 'frames': [], 'truncated': False})
 
 
 # ---------------------------------------------------------------
@@ -283,6 +291,11 @@ def analyze_stream(packets: list[RtpPacket], transport: str = 'UDP',
     # ---- 时间戳异常 ----
     st.ts_anomalies = _detect_ts_anomalies(packets, clock_rate)
 
+    # ---- 帧索引（TCP 的 first_pkt_ts 在解析阶段写入）----
+    st.frame_index = build_frame_index(packets, st.start_time, clock_rate)
+    st.frame_index['ssrc'] = st.ssrc
+    st.frame_index['transport'] = transport
+
     return st
 
 
@@ -367,33 +380,86 @@ def _detect_ts_anomalies(packets: list[RtpPacket],
 # RFC4571 over TCP 自研解析
 # ---------------------------------------------------------------
 def reassemble_tcp(segments: dict) -> bytes:
-    """按 seq 拼接 TCP 段。有空洞就补零（后续解析会跳过坏包）
+    """按 seq 拼接 TCP 段（兼容旧调用）。"""
+    return reassemble_tcp_with_spans(segments)[0]
 
-    segments: {seq: bytes}
+
+def reassemble_tcp_with_spans(segments: dict, seg_ts: dict | None = None,
+                              seg_last_ts: dict | None = None):
+    """拼接 TCP 段并返回每段落在缓冲区中的字节范围与捕获时间。
+
+    返回 (buf, spans)，spans 元素：
+      {start, end, first_ts, last_ts, seq}
+    空洞补零不产生 span；重叠段只记录实际追加的字节范围。
     """
     if not segments:
-        return b''
+        return b'', []
     out = bytearray()
+    spans = []
     last = None
+    first_ts = seg_ts or {}
+    last_ts = seg_last_ts or {}
     for seq in sorted(segments):
         data = segments[seq]
+        appended_from = None
         if last is None:
-            out += data
-            last = seq + len(data)
+            appended_from = 0
         elif seq > last:
             out += b'\x00' * (seq - last)     # 空洞
-            out += data
-            last = seq + len(data)
+            appended_from = 0
         elif seq < last:
             skip = last - seq
             if skip >= len(data):
                 continue
-            out += data[skip:]
-            last = seq + len(data)
+            appended_from = skip
         else:
-            out += data
-            last += len(data)
-    return bytes(out)
+            appended_from = 0
+        if appended_from is not None:
+            start = len(out)
+            payload = data[appended_from:]
+            out += payload
+            spans.append({
+                'start': start,
+                'end': len(out),
+                'first_ts': first_ts.get(seq),
+                'last_ts': last_ts.get(seq, first_ts.get(seq)),
+                'seq': seq,
+            })
+        last = seq + len(data)
+    return bytes(out), spans
+
+
+def _frame_times(spans, starts, start: int, end: int):
+    """帧字节范围 [start,end) 对应的首/末 TCP 分段捕获时间。"""
+    if not spans:
+        return None, None
+    idx = max(0, bisect.bisect_right(starts, start) - 1)
+    if idx >= len(spans) or spans[idx]['end'] <= start:
+        # 起点落在空洞里：用下一段的首时间，没有下一段则用上一段的末时间。
+        if idx + 1 < len(spans):
+            idx += 1
+        elif idx >= len(spans):
+            idx = len(spans) - 1
+    first = None
+    for span in spans[idx:]:
+        if span['start'] >= end:
+            break
+        if span['end'] <= start:
+            continue
+        if first is None:
+            first = span['first_ts']
+        last = span['last_ts']
+        if last is not None and first is None:
+            first = last
+    last_value = None
+    for span in spans[idx:]:
+        if span['start'] >= end:
+            break
+        if span['end'] > start:
+            value = span['last_ts']
+            if value is not None and (last_value is None or value > last_value):
+                last_value = value
+    return first, last_value
 
 
 MAX_RTP_PACKET = 65535     # RFC4571 的长度字段是 2 字节，上限就是 65535
@@ -401,7 +467,7 @@ DEFAULT_MAX_SCAN = 32768   # 抓包起点可能落在很长的 SIP 消息之后
 
 
 def parse_rfc4571_streams(buf: bytes, max_scan: int = DEFAULT_MAX_SCAN,
-                          min_pkts: int = 3):
+                          min_pkts: int = 3, spans: list | None = None):
     """扫描对齐偏移，按 SSRC 分组解析 RFC4571 帧
 
     返回 (offset, {ssrc: [RtpPacket]}, stats) 或 None。
@@ -423,6 +489,7 @@ def parse_rfc4571_streams(buf: bytes, max_scan: int = DEFAULT_MAX_SCAN,
     TCP 承载的码率/帧数因此系统性偏小。
     """
     best = None
+    span_starts = [span['start'] for span in (spans or [])]
     limit = min(max_scan, max(0, len(buf) - 14))
     for off in range(limit):
         if (buf[off + 2] >> 6) != 2:          # 快速过滤：RTP 版本必须为 2
@@ -468,6 +535,7 @@ def parse_rfc4571_streams(buf: bytes, max_scan: int = DEFAULT_MAX_SCAN,
             padding = pp[-1] if pp[0] & 0x20 else 0
             if pp[0] & 0x20 and (not padding or padding > L - header_length):
                 break
+            first_ts, last_ts = _frame_times(spans, span_starts, o, o + 2 + L)
             groups.setdefault(ssrc, []).append(RtpPacket(
                 seq=int.from_bytes(pp[2:4], 'big'),
                 timestamp=int.from_bytes(pp[4:8], 'big'),
@@ -476,6 +544,8 @@ def parse_rfc4571_streams(buf: bytes, max_scan: int = DEFAULT_MAX_SCAN,
                 marker=bool((pp[1] >> 7) & 1),
                 size=L,
                 payload=pp[header_length:L - padding if padding else L],
+                first_pkt_ts=first_ts,
+                last_pkt_ts=last_ts,
             ))
             o += 2 + L
 
@@ -528,3 +598,86 @@ def group_into_streams(packets: list[dict]) -> dict:
                p.get('dst_ip'), p.get('dst_port'))
         groups.setdefault(key, []).append(p)
     return groups
+
+
+# ---------------------------------------------------------------
+# 帧索引：抓包时间 ↔ 视频/媒体曲线联动
+# ---------------------------------------------------------------
+KEYFRAME_MARKERS = (
+    b'\x00\x00\x01\x65', b'\x00\x00\x00\x01\x65',   # H.264 IDR
+    b'\x00\x00\x01\x26', b'\x00\x00\x00\x01\x26',   # H.265 IDR_W_RADL
+    b'\x00\x00\x01\x27', b'\x00\x00\x00\x01\x27',   # H.265 IDR_N_LP
+)
+
+
+def looks_keyframe(payload: bytes) -> bool:
+    if not payload:
+        return False
+    head = payload[:4096]
+    return any(marker in head for marker in KEYFRAME_MARKERS)
+
+
+def _wrap_delta(value: int, base: int) -> int:
+    delta = (int(value) - int(base)) & 0xFFFFFFFF
+    return delta - (1 << 32) if delta & 0x80000000 else delta
+
+
+def build_frame_index(packets: list[RtpPacket], stream_start: float | None = None,
+                      clock_rate: int = CLOCK_RATE_DEFAULT,
+                      max_frames: int = 6000) -> dict:
+    """按 RTP 时间戳把包聚成帧，输出可扩展的帧索引。
+
+    每帧字段：frame / capture_ts（相对流起点）/ first_pkt_ts / last_pkt_ts /
+    rtp_seq / rtp_ts / video_ts（相对首帧 RTP 时基）/ packets / bytes /
+    marker / keyframe / payload_type。TCP 的 first_pkt_ts 来自实际分段，
+    UDP 回退到包到达时间。
+    """
+    if not packets:
+        return {'source': 'rtp', 'frames': [], 'truncated': False,
+                'clock_rate': clock_rate, 'stream_start': stream_start}
+    ordered = sorted(packets, key=lambda p: (p.arrival, p.seq))
+    origin = stream_start if stream_start is not None else ordered[0].arrival
+    groups = []
+    current = []
+    for p in ordered:
+        if current and p.timestamp != current[0].timestamp:
+            groups.append(current)
+            current = []
+        current.append(p)
+        if p.marker:
+            groups.append(current)
+            current = []
+    if current:
+        groups.append(current)
+
+    base_rtp = groups[0][0].timestamp if groups else 0
+    frames = []
+    for index, group in enumerate(groups[:max_frames]):
+        first = group[0]
+        first_ts = next((p.first_pkt_ts for p in group if p.first_pkt_ts is not None), None)
+        last_ts = max((p.last_pkt_ts for p in group if p.last_pkt_ts is not None),
+                      default=None)
+        capture_ts = ((first_ts if first_ts is not None else first.arrival) - origin)
+        frames.append({
+            'frame': index,
+            'capture_ts': round(capture_ts, 3),
+            'first_pkt_ts': None if first_ts is None else round(first_ts, 6),
+            'last_pkt_ts': None if last_ts is None else round(last_ts, 6),
+            'rtp_seq': first.seq,
+            'rtp_ts': first.timestamp,
+            'video_ts': round(_wrap_delta(first.timestamp, base_rtp)
+                              / max(1, clock_rate), 3),
+            'packets': len(group),
+            'bytes': sum(p.size for p in group),
+            'marker': bool(group[-1].marker),
+            'keyframe': any(looks_keyframe(p.payload) for p in group),
+            'payload_type': first.payload_type,
+        })
+    return {
+        'source': 'rtp',
+        'clock_rate': clock_rate,
+        'stream_start': None if origin is None else round(origin, 6),
+        'frames': frames,
+        'truncated': len(groups) > max_frames,
+        'total_frames': len(groups),
+    }

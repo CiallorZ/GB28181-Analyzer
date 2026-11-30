@@ -580,7 +580,7 @@ onMounted(async () => {
   font: inherit; font-size: 12.5px; cursor: pointer;
 }
 .settings-tab:hover { color: var(--text); }
-.settings-tab.on { color: var(--text); font-weight: 650; border-bottom-color: var(--brand); }
+.settings-tab.on { color: var(--text); font-weight: 650; border-bottom-color: var(--color-data-primary); }
 .tool-help {
   font-size: 12.5px; color: var(--text-3); line-height: 1.75; margin-bottom: 14px;
 }
@@ -647,7 +647,7 @@ onMounted(async () => {
 .settings-layout { display:grid; grid-template-columns:155px minmax(0,1fr); gap:var(--space-4); align-items:start; }
 .settings-tabs { flex-direction:column; border:1px solid var(--line); padding:var(--space-1); border-radius:12px; background:var(--surface); box-shadow: var(--panel-shadow); }
 .settings-tab { text-align:left; border:0; border-inline-start:3px solid transparent; border-radius:var(--radius-xs); }
-.settings-tab.on { color:var(--brand-lt); background:var(--bg-selected); border-color:var(--brand); }
+.settings-tab.on { color:var(--brand-lt); background:var(--bg-selected); border-color:var(--color-data-primary); }
 @media (max-width:720px) { .settings-layout { grid-template-columns:minmax(0,1fr); } }
 .appearance-setting { display:flex; align-items:center; justify-content:space-between; gap:8px; }
 .settings-tab { display:flex; align-items:center; gap:9px; min-height:38px; }.settings-tab svg { width:15px; }

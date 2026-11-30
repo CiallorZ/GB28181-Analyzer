@@ -1,12 +1,15 @@
 <script setup>
 import { ref, onMounted, onUnmounted, computed, watch, provide, defineAsyncComponent } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { api } from './api/client'
 import { useTaskStore } from './stores/task'
+import { useShortcuts } from './utils/useShortcuts'
+import ShortcutsHelp from './components/ShortcutsHelp.vue'
 
 const AiPanel = defineAsyncComponent(() => import('./components/AiPanel.vue'))
 const store = useTaskStore()
 const route = useRoute()
+const router = useRouter()
 const aiPanelMounted = ref(store.aiPanelOpen)
 watch(() => store.aiPanelOpen, (open) => {
   // 首次打开才下载会诊面板；之后保留组件，关闭抽屉不丢失报告和追问。
@@ -27,6 +30,14 @@ function toggleSidebar() {
   compactNav.value = !compactNav.value
   try { localStorage.setItem('workspace-sidebar', compactNav.value ? 'collapsed' : 'expanded') } catch { /* 仍可在当前会话折叠。 */ }
 }
+const helpOpen = ref(false)
+useShortcuts({
+  router,
+  store,
+  onToggleSidebar: toggleSidebar,
+  onToggleHelp: () => { helpOpen.value = !helpOpen.value },
+  isHelpOpen: () => helpOpen.value
+})
 const taskLinks = [
   ['diagnostics', 'warning', '分析结论'],
   ['sip', 'signal', 'SIP 信令'],
@@ -281,8 +292,15 @@ onUnmounted(() => {
       </div>
       <span v-if="health?.dependencies" class="tool-status">TShark {{ health.dependencies.tshark ? '可用' : '缺失' }} · FFmpeg {{ health.dependencies.ffmpeg ? '可用' : '缺失' }}</span>
       <span v-if="task" class="status-task">任务 #{{ task.id }}<template v-if="task.stage"> · {{ task.stage }}</template></span>
+      <span class="spacer"></span>
       <span v-if="health?.version" class="version">v{{ health.version }}</span>
+      <button type="button" class="shortcut-entry" :aria-expanded="helpOpen"
+              title="键盘快捷键（?）" aria-label="打开键盘快捷键速查" @click="helpOpen = true">
+        <kbd>?</kbd><span>快捷键</span>
+      </button>
     </footer>
+
+    <ShortcutsHelp v-model:open="helpOpen" />
 
     <AiPanel v-if="aiPanelMounted" :key="store.currentTaskId" :open="store.aiPanelOpen"
              @update:open="v => v ? store.openAiPanel() : store.closeAiPanel()" />
@@ -310,7 +328,8 @@ onUnmounted(() => {
 .brand-desc { font-size: var(--fs-xs); color: var(--text-3); }
 .bar-task { min-width: 0; color: var(--text-2); font-size: var(--fs-sm); }
 .bar-task .badge { white-space: nowrap; }
-.spacer, .version { margin-left: auto; }
+.spacer { margin-left: auto; }
+.version { flex: none; }
 .bar-act { flex: none; }
 .appearance, .nav-setting {
   background: var(--bg-input); color: var(--text);
@@ -335,7 +354,7 @@ onUnmounted(() => {
 }
 .sidebar .app-icon { flex: none; width: 16px; height: 16px; }
 .sidebar :is(a, button):hover { background: var(--surface-3); text-decoration: none; }
-.sidebar :is(.current, .router-link-exact-active) { color: var(--brand-lt); background: var(--bg-selected); border-inline-start-color: var(--brand); }
+.sidebar :is(.current, .router-link-exact-active) { color: var(--brand-lt); background: var(--bg-selected); border-inline-start-color: var(--color-data-primary); }
 .sidebar .nav-disabled { opacity: .55; }
 .sidebar .ai-nav { color:var(--ds-lt); background:var(--ds-soft); }
 .nav-group { padding-block: 8px; border-top: 1px solid var(--line); }
@@ -366,6 +385,20 @@ onUnmounted(() => {
 .dep-list li small { display: block; font-size: var(--fs-xs); color: var(--text-3); }
 .dep-empty, .dep-meta { margin-top: var(--space-2); font-size: var(--fs-sm); color: var(--text-3); }
 .status-task { overflow: hidden; text-overflow: ellipsis; }
+.shortcut-entry {
+  display: inline-flex; align-items: center; gap: 5px; flex: none;
+  height: 22px; padding: 0 7px; margin-left: 2px;
+  border: 1px solid var(--line-2); border-radius: var(--radius-xs);
+  background: var(--surface-2); color: var(--text-3);
+  font: inherit; font-size: 10.5px; cursor: pointer;
+}
+.shortcut-entry:hover { color: var(--text); border-color: var(--line-strong); background: var(--surface-3); }
+.shortcut-entry kbd {
+  font-family: var(--font-mono); font-size: 10px; line-height: 1;
+  padding: 1px 4px; border-radius: 3px;
+  background: var(--surface); border: 1px solid var(--line);
+}
+@media (max-width: 720px) { .shortcut-entry span { display: none; } }
 @media (max-width: 1100px) {
   .app { --sidebar-width: 56px; }
   .sidebar :is(.nav-heading, a span, button span, .nav-disabled span) {
@@ -397,7 +430,7 @@ onUnmounted(() => {
 .nav-group { border-top:0; padding-block:9px; }
 .nav-heading { font-weight:600; font-size:11px; padding-block:3px 8px; }
 .sidebar :is(a,button,.nav-disabled) { min-height:36px; margin-bottom:2px; }
-.sidebar :is(.current,.router-link-exact-active) { background:var(--bg-selected); color:var(--brand-lt); border-inline-start-color:var(--brand-lt); font-weight:650; }
+.sidebar :is(.current,.router-link-exact-active) { background:var(--bg-selected); color:var(--brand-lt); border-inline-start-color:var(--color-data-primary); font-weight:650; }
 .brand-name { letter-spacing:-.03em; }.bar .brand-logo { width:28px;height:28px; }
 .bar { box-shadow:0 1px 6px rgb(0 0 0 / 4%); }
 </style>

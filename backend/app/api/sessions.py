@@ -67,7 +67,7 @@ def _session_sip_messages(db: Session, row: BusinessSession,
         .group_by(SipDialog.call_id)
         .having(func.count(SipDialog.id) > 1)).all())
     safe_call_ids = [c for c in call_ids if c not in forked]
-    tag_ok = [and_(SipMessage.is_request == True,
+    tag_ok = [and_(SipMessage.is_request.is_(True),
                    or_(SipMessage.to_tag.is_(None), SipMessage.to_tag == ''))]
     if dialog_tags:
         tag_ok.append(SipMessage.to_tag.in_(dialog_tags))
@@ -299,7 +299,8 @@ def session_media(session_id: int, db: Session = Depends(get_db)):
         select(MediaStream).where(MediaStream.session_id == session_id)
         .order_by(MediaStream.start_time)).all()
     return S.StreamList(total=len(rows),
-                        items=[S.StreamOut.model_validate(r) for r in rows])
+                        items=_without_frame_index(
+                            [S.StreamOut.model_validate(r) for r in rows]))
 
 
 @router.get('/sessions/{session_id}/metrics')
@@ -375,6 +376,15 @@ def session_diagnostics(session_id: int, page: int = 1, page_size: int = 50,
 # ---------------------------------------------------------------
 # 任务级媒体流（M07）
 # ---------------------------------------------------------------
+def _without_frame_index(items):
+    """帧索引只在媒体质量接口按需返回，避免工作台/会话列表被大数组拖慢。"""
+    for item in items:
+        extra = getattr(item, 'extra', None)
+        if isinstance(extra, dict):
+            extra.pop('frame_index', None)
+    return items
+
+
 @router.get('/tasks/{task_id}/media', response_model=S.StreamList)
 def task_media(task_id: int, page: int = 1, page_size: int = 50,
                only_rebuilt: bool = False,
@@ -398,7 +408,8 @@ def task_media(task_id: int, page: int = 1, page_size: int = 50,
     rows = db.scalars(stmt.order_by(MediaStream.packet_count.desc(), MediaStream.id)
                       .offset((page - 1) * page_size).limit(page_size)).all()
     return S.StreamList(total=total, page=page, page_size=page_size,
-                        items=[S.StreamOut.model_validate(r) for r in rows])
+                        items=_without_frame_index(
+                            [S.StreamOut.model_validate(r) for r in rows]))
 
 
 @router.get('/tasks/{task_id}/media-quality')
@@ -406,7 +417,7 @@ def task_media_quality(task_id: int, db: Session = Depends(get_db)):
     """One task-scoped read of streams and one ordered read of their chart points."""
     st = MediaStream
     rows = db.execute(select(
-        st.id, st.session_id, st.ssrc, st.transport, st.packet_count, st.byte_count,
+        st.id, st.session_id, st.ssrc, st.transport, st.start_time, st.packet_count, st.byte_count,
         st.avg_bitrate, st.jitter_avg, st.jitter_max, st.seq_gap_packets,
         st.out_of_order_count, st.duplicate_count, st.max_gap, st.duration, st.extra,
         st.source_port, st.destination_port, st.codec, st.width, st.height,
@@ -418,7 +429,7 @@ def task_media_quality(task_id: int, db: Session = Depends(get_db)):
         item = dict(row)
         extra = item.pop('extra') or {}
         item['gaps'] = extra.get('seq_gap_events', [])
-        item['extra'] = {key: extra[key] for key in ('rtcp', 'rebuild') if key in extra}
+        item['extra'] = {key: extra[key] for key in ('rtcp', 'rebuild', 'frame_index') if key in extra}
         item.update(bitrate=[], jitter=[])
         streams[item['id']] = item
     if streams:

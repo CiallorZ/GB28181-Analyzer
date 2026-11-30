@@ -27,6 +27,7 @@ const cancelBtn = ref(null)
 const confirmBtn = ref(null)
 const dialogEl = ref(null)
 const bodyId = useId()
+const titleId = useId()
 
 // 打开的对话框栈（confirmStack.js 的模块级单例，所有实例共享）：
 // 只有栈顶响应 ESC 与 Tab 陷阱，避免 TasksView 里 purgeNotice 与 confirmState
@@ -78,9 +79,9 @@ onUnmounted(() => {
 
 <template>
   <div class="cd-overlay" @click.self="$emit('cancel')">
-    <div ref="dialogEl" class="cd-dialog" role="alertdialog" aria-modal="true"
-         :aria-label="title" :aria-describedby="body ? bodyId : undefined">
-      <h2 class="cd-title">{{ title }}</h2>
+    <div ref="dialogEl" class="cd-dialog" role="dialog" aria-modal="true"
+         :aria-labelledby="titleId" :aria-describedby="body ? bodyId : undefined">
+      <h2 :id="titleId" class="cd-title">{{ title }}</h2>
       <p v-if="body" :id="bodyId" class="cd-body">{{ body }}</p>
       <div class="cd-actions">
         <button ref="cancelBtn" type="button" class="btn" @click="$emit('cancel')">{{ cancelLabel }}</button>
@@ -92,7 +93,7 @@ onUnmounted(() => {
 
 <style scoped>
 .cd-overlay {
-  position: fixed; inset: 0; z-index: 200;
+  position: fixed; inset: 0; z-index: 5000;
   display: flex; align-items: center; justify-content: center;
   padding: 16px; background: rgba(0, 0, 0, .55);
 }

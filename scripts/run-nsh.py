@@ -2,9 +2,9 @@
 import argparse
 import asyncio
 import json
-from pathlib import Path
 import shutil
 import sys
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
