@@ -528,6 +528,13 @@ select.inp { cursor: pointer; }
 .tbl tbody tr.active td:first-child { box-shadow: inset 2px 0 0 var(--text-3); }
 .tbl td.mono { font-family: var(--font-mono); font-size: 12px; }
 .tbl td.num { text-align: right; font-variant-numeric: tabular-nums; }
+/* 紧凑表格（走查第 6 项）：SIP 与报文页的高频浏览表，行高收紧，
+   时间 / IP / 端口 / 报文号等字段保持等宽，键盘选行仍有焦点描边。 */
+.tbl.compact th { padding: 8px 10px; }
+.tbl.compact td { padding: 7px 10px; }
+.tbl.compact td.mono, .tbl.compact td.mono-sm, .tbl.compact td.num {
+  font-variant-numeric: tabular-nums;
+}
 .tbl td.center { text-align: center; }
 @media (max-width: 720px) {
   .card-body, .sec-body { overflow-x: auto; }

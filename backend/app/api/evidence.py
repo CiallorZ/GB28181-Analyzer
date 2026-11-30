@@ -1,7 +1,9 @@
 """On-demand topology, RTCP receiver reports and media capture export."""
 import ipaddress
+import logging
 import os
 import tempfile
+import time
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -14,6 +16,8 @@ from ..core.db import get_db
 from ..models.entities import AnalysisTask, BusinessSession, Device, MediaStream, SipMessage
 from ..parsers import capture
 from ..services import topology as topology_service
+
+log = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -77,6 +81,14 @@ def nat_topology(task_id: int, db: Session = Depends(get_db)):
 
 @router.get('/tasks/{task_id}/rtcp')
 def rtcp(task_id: int, db: Session = Depends(get_db)):
+    """RTCP 接收报告（按需 tshark 扫描原始抓包）。
+
+    可观测性（P2 产品走查 v1.4.6）：响应带 elapsed_ms（从收到请求到
+    解析完成，含 tshark 扫描），并记一条日志；URL 与错误体不变。
+    大抓包基准实测见走查文档：先以该耗时为准，再决定是否按分析版本
+    缓存 RTCP 结果或拆独立本地 worker。
+    """
+    started = time.monotonic()
     fields = ['frame.number', 'rtcp.ssrc.identifier', 'rtcp.ssrc.fraction',
               'rtcp.ssrc.cum_nr', 'rtcp.ssrc.jitter', 'rtcp.roundtrip-delay']
     output = tshark(['-n', '-2', '-r', source(db, task_id), '-Y', 'rtcp.ssrc.fraction',
@@ -99,7 +111,10 @@ def rtcp(task_id: int, db: Session = Depends(get_db)):
                                     lost=lost, jitter=jitter, delay=delay or None))
         except (ValueError, ZeroDivisionError):
             skipped += 1
-    return {'reports': reports, 'skipped': skipped}
+    elapsed_ms = round((time.monotonic() - started) * 1000, 1)
+    log.info('RTCP 证据：任务 #%s 打开耗时 %.1f ms，报告 %d 条，跳过 %d 行',
+             task_id, elapsed_ms, len(reports), skipped)
+    return {'reports': reports, 'skipped': skipped, 'elapsed_ms': elapsed_ms}
 
 
 @router.get('/streams/{stream_id}/capture')

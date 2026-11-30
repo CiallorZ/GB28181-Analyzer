@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from app.models.entities import (
     BusinessSession, DiagnosticEvent, DiagnosticSeverity, MediaStream,
-    TaskStatus,
+    SipMessage, TaskStatus,
 )
 
 
@@ -142,6 +142,125 @@ def test_report_localizes_insufficient_evidence(client, db, make_task):
     assert response.status_code == 200
     assert '证据等级：证据不足' in response.text
     assert 'EvidenceLevel.' not in response.text
+
+
+def _seed_two_sessions(db, task):
+    """同一任务两场会话：只有一场异常。会话导出必须只含所指会话。"""
+    task.status = TaskStatus.COMPLETED
+    task.summary = {
+        'packet_count': 126, 'session_count': 2, 'signal_success': 1,
+        'signal_success_rate': 50.0, 'sessions_with_media': 1,
+        'total_streams': 1, 'avg_first_media_latency': 0.24,
+        'avg_jitter_ms': None,
+        'diagnostics': {'critical': 1, 'warning': 0, 'info': 0},
+    }
+    bad = BusinessSession(
+        task_id=task.id, device_id='34020000001310000001',
+        channel_id='34020000001320000001', session_type='live',
+        start_time=0.0, end_time=5.0, signal_status='failed',
+        media_status='no_media', end_reason='ABNORMAL',
+        diagnostic_count=1, critical_count=1, warning_count=0,
+        call_ids=['bad-call'])
+    good = BusinessSession(
+        task_id=task.id, device_id='34020000001310000002',
+        channel_id='34020000001320000002', session_type='live',
+        start_time=6.0, end_time=9.0, signal_status='success',
+        media_status='received', end_reason='NORMAL',
+        diagnostic_count=0, critical_count=0, warning_count=0,
+        call_ids=['good-call'])
+    db.add_all([bad, good])
+    db.flush()
+    # 异常会话的报文里故意放一条原始鉴权头：导出绝不能带出它
+    db.add(SipMessage(
+        task_id=task.id, packet_id=10, timestamp=0.0, is_request=True,
+        method='INVITE', call_id='bad-call', from_tag='f1', to_tag='',
+        headers={'Authorization':
+                 'Digest username="admin", response="SECRET123"'}))
+    db.add(SipMessage(
+        task_id=task.id, packet_id=11, timestamp=0.1, is_request=False,
+        method='INVITE', status_code=500, call_id='bad-call',
+        from_tag='f1', to_tag='t1'))
+    db.add(SipMessage(
+        task_id=task.id, packet_id=20, timestamp=6.0, is_request=True,
+        method='INVITE', call_id='good-call', from_tag='f2', to_tag=''))
+    db.add(SipMessage(
+        task_id=task.id, packet_id=21, timestamp=6.1, is_request=False,
+        method='INVITE', status_code=200, call_id='good-call',
+        from_tag='f2', to_tag='t2'))
+    db.add(DiagnosticEvent(
+        task_id=task.id, session_id=bad.id, rule_id='SIG-001',
+        severity=DiagnosticSeverity.CRITICAL, evidence_level='confirmed',
+        title='信令失败', description='INVITE 收到 500。',
+        related_packet_ids=[10, 11]))
+    db.commit()
+    return bad, good
+
+
+def test_session_report_markdown_scoped_to_one_session(client, db, make_task):
+    task = make_task()
+    bad, _good = _seed_two_sessions(db, task)
+    r = client.get('/api/v1/sessions/%d/report' % bad.id)
+    assert r.status_code == 200
+    assert r.headers['content-type'].startswith('text/markdown')
+    assert 'attachment' in r.headers['content-disposition']
+    body = r.text
+    assert '# GB28181 会话摘要导出' in body
+    assert '范围：session' in body
+    # 会话身份与结论：只含异常那场
+    assert '34020000001310000001' in body
+    assert 'SIG-001' in body and '信令失败' in body
+    assert '证据等级：已确认' in body
+    assert '相关帧：#10, #11' in body
+    # 原始帧号：只含异常会话的帧
+    assert '| 10 |' in body and '| 11 |' in body
+    assert '| 20 |' not in body and '| 21 |' not in body
+    # 另一场会话的身份绝不出现
+    assert '34020000001310000002' not in body
+    # 抓包观察范围
+    assert '抓包观察范围' in body
+    # 原始报文头绝不进入导出
+    assert 'SECRET123' not in body and 'Authorization' not in body
+
+
+def test_session_report_json_payload(client, db, make_task):
+    task = make_task()
+    bad, _good = _seed_two_sessions(db, task)
+    r = client.get('/api/v1/sessions/%d/report?format=json' % bad.id)
+    assert r.status_code == 200
+    body = r.json()
+    assert body['scope'] == 'session'
+    assert body['session']['id'] == bad.id
+    assert body['session']['device_id'] == '34020000001310000001'
+    assert body['session']['signal_status'] == 'failed'
+    assert body['session']['call_ids'] == ['bad-call']
+    assert body['session']['evidence_levels'] == {'confirmed': 1}
+    assert [f['frame'] for f in body['frames']] == [10, 11]
+    assert all('headers' not in f for f in body['frames'])
+    assert 'SECRET123' not in r.text
+    assert body['diagnostics'][0]['rule_id'] == 'SIG-001'
+    assert body['diagnostics'][0]['evidence_level'] == 'confirmed'
+    assert body['diagnostics'][0]['related_packet_ids'] == [10, 11]
+    assert body['capture_scope']['filename'] is not None
+    assert body['capture_scope']['packet_count'] is None
+
+
+def test_session_report_requires_completed_task(client, db, make_task):
+    task = make_task()          # 默认 PENDING
+    s = BusinessSession(task_id=task.id, session_type='live', call_ids=[])
+    db.add(s)
+    db.commit()
+    assert client.get('/api/v1/sessions/%d/report' % s.id).status_code == 409
+
+
+def test_session_report_unknown_session(client):
+    assert client.get('/api/v1/sessions/999999/report').status_code == 404
+
+
+def test_session_report_rejects_unknown_format(client, db, make_task):
+    task = make_task()
+    bad, _good = _seed_two_sessions(db, task)
+    assert client.get('/api/v1/sessions/%d/report?format=pdf'
+                      % bad.id).status_code == 422
 
 
 def test_markdown_report_sanitizes_dynamic_text(client, db, make_task):

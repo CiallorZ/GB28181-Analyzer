@@ -23,6 +23,7 @@ import ConfirmDialog from '../components/ConfirmDialog.vue'
 import { feedback } from '../stores/interface'
 import CaptureEvidence from '../components/CaptureEvidence.vue'
 import CaptureFlow from '../components/CaptureFlow.vue'
+import { saveReturnContext, takeRestoreScroll } from '../router/taskNavigation'
 
 const PrecisionWorkspace = defineAsyncComponent(() => import('../components/PrecisionWorkspace.vue'))
 const ExportReportDialog = defineAsyncComponent(() => import('../components/ExportReportDialog.vue'))
@@ -171,6 +172,17 @@ function splitCommon() {
 }
 
 /* ---------------- 数据加载 ---------------- */
+// 分块加载（走查第 3 项）：总览是 verdict hero 的唯一结论来源，仍为关键
+// 查询，失败时整页重试；其余查询各自独立——一个非关键查询失败只影响
+// 对应板块，诊断与可用证据仍可查看，每个失败板块可单独重试。
+// 顺序上诊断随第一批返回、媒体与趋势随后按需加载，不再等全部 6 个接口。
+const SECTION_LABELS = {
+  sessions: '会话列表', diagnostics: '诊断', packets: '原始报文',
+  media: '媒体流', 'media-stats': '媒体统计', metrics: '媒体趋势'
+}
+const sectionErrors = ref({})
+const mediaPending = ref(false)
+const hasSectionErrors = computed(() => Object.keys(sectionErrors.value).length > 0)
 let loadSeq = 0
 async function loadAll() {
   if (!store.currentTaskId) return
@@ -180,6 +192,8 @@ async function loadAll() {
   loadingResults.value = true
   err.value = ''
   metricsError.value = false
+  sectionErrors.value = {}
+  mediaPending.value = false
   try {
     const current = await store.loadTask(tid)
     if (stale()) return
@@ -190,11 +204,36 @@ async function loadAll() {
     // 版本号随之改变，旧缓存自然失效。
     const rev = taskRevision(current)
     const key = name => cacheKey(tid, rev, name)
-    const [ov, ss, dg, pk, media, stats] = await Promise.all([
+    // 第一批：结论与证据入口。诊断与总览同批返回，不等媒体。
+    const stage1 = await Promise.allSettled([
       cachedLoad(key('overview'), () => api.overview(tid)),
       cachedLoad(key('sessions'), () => api.sessions(tid, { page_size: 30 })),
       cachedLoad(key('diagnostics'), () => api.diagnostics(tid, { page_size: 40 })),
-      cachedLoad(key('packets'), () => api.packets(tid, { page_size: 8 })),
+      cachedLoad(key('packets'), () => api.packets(tid, { page_size: 8 }))
+    ])
+    if (stale()) return
+    const [ov, ss, dg, pk] = stage1
+    if (ov.status === 'rejected') {
+      // 总览失败仍按旧行为整页报错：verdict hero 的唯一结论来源缺失时，
+      // 其余板块的数字没有可对齐的结论，不宜半页呈现。
+      throw ov.reason
+    }
+    overview.value = ov.value
+    if (ss.status === 'fulfilled') { sessions.value = ss.value.items; delete sectionErrors.value.sessions }
+    else sectionErrors.value.sessions = ss.reason?.message || '会话列表加载失败'
+    if (dg.status === 'fulfilled') { diagnostics.value = dg.value.items; delete sectionErrors.value.diagnostics }
+    else sectionErrors.value.diagnostics = dg.reason?.message || '诊断加载失败'
+    if (pk.status === 'fulfilled') { packets.value = pk.value.items; packetTotal.value = pk.value.total; delete sectionErrors.value.packets }
+    else sectionErrors.value.packets = pk.reason?.message || '原始报文加载失败'
+    metrics.value = {}
+    loadingResults.value = false
+
+    await nextTick()
+    if (stale()) return
+    renderCharts()
+    // 第二批：媒体与预览按需加载，失败只影响媒体板块，可单独重试。
+    mediaPending.value = true
+    const stage2 = await Promise.allSettled([
       // 任务媒体默认只取前 50 条会静默截断：按诊断列表同上限取前 200 条，
       // 仍不够时在界面注明总数，不让用户以为这就是全部。
       cachedLoad(key('media'), () => api.taskMedia(tid, { page_size: 200 })),
@@ -203,21 +242,18 @@ async function loadAll() {
       cachedLoad(key('media-stats'), () => api.taskMediaStats(tid)).catch(() => null)
     ])
     if (stale()) return
-    overview.value = ov
-    sessions.value = ss.items
-    diagnostics.value = dg.items
-    packets.value = pk.items
-    packetTotal.value = pk.total
-    streams.value = media.items
-    mediaTotal.value = media.total ?? media.items.length
-    mediaStats.value = stats
-    metrics.value = {}
-    loadingResults.value = false
-
-    await nextTick()
-    if (stale()) return
-    renderCharts()
-    const ids = media.items.slice(0, TREND_LIMIT).map(stream => stream.id)
+    const [media, stats] = stage2
+    if (media.status === 'fulfilled') {
+      streams.value = media.value.items
+      mediaTotal.value = media.value.total ?? media.value.items.length
+      delete sectionErrors.value.media
+    } else {
+      sectionErrors.value.media = media.reason?.message || '媒体流加载失败'
+    }
+    mediaStats.value = stats.status === 'fulfilled' ? stats.value : null
+    if (stats.status === 'rejected') sectionErrors.value['media-stats'] = stats.reason?.message || '媒体统计加载失败'
+    mediaPending.value = false
+    const ids = (media.status === 'fulfilled' ? media.value.items : []).slice(0, TREND_LIMIT).map(stream => stream.id)
     if (ids.length) {
       metricsPending.value = true
       try {
@@ -227,13 +263,82 @@ async function loadAll() {
         metrics.value = Object.fromEntries(result.items.map(item => [item.stream_id, item]))
         renderMediaCharts()
       } catch {
-        if (!stale()) metricsError.value = true
+        if (!stale()) {
+          metricsError.value = true
+          sectionErrors.value.metrics = '媒体趋势加载失败'
+        }
       } finally { if (!stale()) metricsPending.value = false }
     }
   } catch (error) {
     if (!stale()) err.value = error.message
   } finally {
     if (!stale()) loadingResults.value = false
+  }
+}
+
+// 单个失败板块重试：只重发该板块的请求，其它已加载板块保持原样。
+async function retrySection(section) {
+  const tid = store.currentTaskId
+  if (!tid || task.value?.status !== 'completed') return
+  const rev = taskRevision(task.value)
+  const key = name => cacheKey(tid, rev, name)
+  // 先记下本次重试板块的旧错误文案：统计重试仍失败时要恢复它，
+  // 不能让横幅误以为已修好。
+  const previousError = sectionErrors.value[section]
+  delete sectionErrors.value[section]
+  try {
+    if (section === 'sessions') {
+      sessions.value = (await cachedLoad(key('sessions'), () => api.sessions(tid, { page_size: 30 }))).items
+    } else if (section === 'diagnostics') {
+      diagnostics.value = (await cachedLoad(key('diagnostics'), () => api.diagnostics(tid, { page_size: 40 }))).items
+    } else if (section === 'packets') {
+      const r = await cachedLoad(key('packets'), () => api.packets(tid, { page_size: 8 }))
+      packets.value = r.items
+      packetTotal.value = r.total
+    } else if (section === 'media' || section === 'media-stats' || section === 'metrics') {
+      // 媒体链路整段重取一次：流列表是趋势的输入，重试趋势前先保证流已就位。
+      // 三段各自记错：taskMedia → media、taskMetrics → metrics、
+      // taskMediaStats → media-stats，不共用外层 section。
+      mediaPending.value = true
+      try {
+        const media = await cachedLoad(key('media'), () => api.taskMedia(tid, { page_size: 200 }))
+        streams.value = media.items
+        mediaTotal.value = media.total ?? media.items.length
+        delete sectionErrors.value.media
+        const ids = media.items.slice(0, TREND_LIMIT).map(stream => stream.id)
+        if (ids.length) {
+          try {
+            const result = await cachedLoad(key('metrics:' + ids.join(',')),
+              () => api.taskMetrics(tid, ids))
+            metrics.value = Object.fromEntries(result.items.map(item => [item.stream_id, item]))
+            delete sectionErrors.value.metrics
+            metricsError.value = false
+            renderMediaCharts()
+          } catch (e) {
+            metricsError.value = true
+            sectionErrors.value.metrics = e.message || '媒体趋势加载失败'
+          }
+        }
+      } catch (e) {
+        sectionErrors.value.media = e.message || '媒体流加载失败'
+      } finally {
+        mediaPending.value = false
+      }
+      // 统计是可选降级：只有成功拿到值时才清错误条；仍失败时保留原错误文案。
+      const stats = await cachedLoad(key('media-stats'), () => api.taskMediaStats(tid)).then(
+        value => ({ status: 'fulfilled', value }),
+        reason => ({ status: 'rejected', reason }))
+      if (stats.status === 'fulfilled') {
+        mediaStats.value = stats.value
+        delete sectionErrors.value['media-stats']
+      } else {
+        mediaStats.value = null
+        if (section === 'media-stats' && previousError) sectionErrors.value['media-stats'] = previousError
+        else sectionErrors.value['media-stats'] = stats.reason?.message || '媒体统计加载失败'
+      }
+    }
+  } catch (e) {
+    sectionErrors.value[section] = e.message || '该板块加载失败'
   }
 }
 
@@ -756,6 +861,8 @@ const fmt = (v, d = 2) => v == null ? null : Number(v).toFixed(d)
 function toggle(k) { openSections.value[k] = !openSections.value[k] }
 function goSession(id) { router.push({ name: 'session-detail', params: { id }, query: { task: store.currentTaskId } }) }
 function goPacket(num) {
+  // 去报文页前记下返回上下文：从报文页返回时恢复本任务总览的滚动位置。
+  saveReturnContext({ kind: 'task', taskId: store.currentTaskId, frame: num, scrollY: window.scrollY })
   router.push({ name: 'packets', query: { task: store.currentTaskId, number: num } })
 }
 
@@ -817,6 +924,14 @@ onUnmounted(() => {
 async function loadTaskAndPoll() {
   const tid = store.currentTaskId
   await loadAll()
+  if (tid === store.currentTaskId) {
+    // 从报文页返回：恢复离开时的滚动位置（只恢复一次，刷新不复位）。
+    const restoreY = takeRestoreScroll()
+    if (restoreY != null) {
+      await nextTick()
+      window.scrollTo(0, restoreY)
+    }
+  }
   if (tid === store.currentTaskId &&
       (task.value?.status === 'analyzing' || task.value?.stage === '排队中')) startPoll()
 }
@@ -932,6 +1047,17 @@ watch(openSections, () => nextTick(renderCharts), { deep: true })
         :packets="packets" :packet-total="packetTotal" :expanded="expandedReport"
         @expand="toggleReport" />
 
+      <!-- 分块加载失败提示（走查第 3 项）：只影响所列板块，诊断与可用证据
+           仍可查看；每个失败板块可单独重试，不用整页重载。 -->
+      <div v-if="hasSectionErrors" class="section-errors" role="alert">
+        <strong>部分内容加载失败</strong>
+        <span>以下板块暂不可用，其余诊断与证据仍可查看：</span>
+        <span v-for="key in Object.keys(sectionErrors)" :key="key" class="section-error-item">
+          {{ SECTION_LABELS[key] || key }}（{{ sectionErrors[key] }}）
+          <button class="btn-mini" type="button" @click="retrySection(key)">重试</button>
+        </span>
+      </div>
+
       <template v-if="expandedReport">
       <!-- 进度导航 -->
       <nav class="spy glass-panel">
@@ -969,7 +1095,11 @@ watch(openSections, () => nextTick(renderCharts), { deep: true })
           <span class="spacer"></span>
           <router-link :to="{ name: 'diagnostics', query: { task: store.currentTaskId } }" class="btn-mini">全部诊断 <AppIcon name="forward" /></router-link>
         </div>
-        <p v-if="diagnosticsTruncated" class="findings-empty">
+        <p v-if="sectionErrors.diagnostics" class="findings-empty" role="alert">
+          诊断列表加载失败：{{ sectionErrors.diagnostics }}。总览结论（verdict hero）
+          不受影响，可先查看会话与报文，或<button class="btn-mini" type="button" @click="retrySection('diagnostics')">重试诊断</button>
+        </p>
+        <p v-else-if="diagnosticsTruncated" class="findings-empty">
           当前仅载入 {{ diagnostics.length }} / {{ diagTotal }} 条诊断；任务汇总包含
           {{ summary.diagnostics?.critical || 0 }} 条严重、{{ summary.diagnostics?.warning || 0 }} 条警告。
           以下仅覆盖已载入事件，完整结果请查看全部诊断。
@@ -989,7 +1119,7 @@ watch(openSections, () => nextTick(renderCharts), { deep: true })
             <router-link v-else-if="d.session_id" :to="{ name: 'session-detail', params: { id: d.session_id }, query: { task: store.currentTaskId } }">查看会话 <AppIcon name="forward" /></router-link>
           </li>
         </ul>
-        <p v-else class="findings-empty">
+        <p v-else-if="!sectionErrors.diagnostics" class="findings-empty">
           已载入事件中没有严重或警告项；任务汇总记录 {{ priorityFindingTotal }} 条，请打开全部诊断查看。
         </p>
       </section>
@@ -1245,6 +1375,11 @@ watch(openSections, () => nextTick(renderCharts), { deep: true })
           <p v-if="mediaTruncated" class="hint">
             仅显示前 {{ streams.length }} 条，共 {{ mediaTotal }} 条媒体流。
           </p>
+          <p v-if="mediaPending" class="hint" role="status">正在读取媒体流与趋势…诊断已先显示，不用等媒体。</p>
+          <p v-else-if="sectionErrors.media" class="hint" role="alert">
+            媒体流加载失败：{{ sectionErrors.media }}
+            <button class="btn-mini" type="button" @click="retrySection('media')">重试媒体</button>
+          </p>
           <template v-if="streams.length">
             <p v-if="metricsError" class="hint">媒体趋势暂时无法读取。</p>
             <p v-else-if="streams.length > TREND_LIMIT" class="hint">
@@ -1290,7 +1425,7 @@ watch(openSections, () => nextTick(renderCharts), { deep: true })
               </div>
               <div>
                 <div class="vn-t">未能还原出视频画面</div>
-                <div class="vn-s">请在「设置」检查 FFmpeg，或查看编码分析中的解析结果。</div>
+                <div class="vn-s">请在<router-link to="/settings">设置 · 运行依赖</router-link>检查 FFmpeg，或查看编码分析中的解析结果。缺少 FFmpeg 只影响视频重建，信令与报文分析不受影响。</div>
               </div>
             </div>
 
@@ -1607,6 +1742,16 @@ watch(openSections, () => nextTick(renderCharts), { deep: true })
   text-align: left;
 }
 .an-file { color: var(--text-3); margin-bottom: 20px; }
+/* 分块加载失败条（走查第 3 项）：只报失败板块，不挡已加载的诊断与证据。 */
+.section-errors {
+  display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px;
+  margin:0 0 14px; padding:10px 14px;
+  background:var(--warning-soft); border:1px solid color-mix(in srgb, var(--warning) 30%, transparent);
+  border-left:3px solid var(--warning); border-radius:var(--radius);
+  font-size:12.5px; color:var(--text-2); line-height:1.6;
+}
+.section-errors strong { color:var(--text); }
+.section-error-item { display:inline-flex; align-items:center; gap:6px; }
 .findings ul { list-style: none; }
 .findings li {
   padding: 13px 18px; border-top: 1px solid var(--line);

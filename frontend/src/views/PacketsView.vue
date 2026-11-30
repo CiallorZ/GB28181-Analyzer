@@ -1,18 +1,45 @@
 <script setup>
 import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api/client'
 import PaneDivider from '../components/PaneDivider.vue'
 import PageNav from '../components/PageNav.vue'
 import { useTaskStore } from '../stores/task'
 import { scrollTopForIndex, virtualWindow } from '../utils/virtualList'
 import { pageForPacketNumber } from '../utils/packetPaging'
+import {
+  clearReturnContext, readReturnContext, saveRestoreScroll
+} from '../router/taskNavigation'
 
 const listHeight = ref(300)
 const props=defineProps({embedded:Boolean,seed:Array,seedTotal:Number,range:Array})
 const listLoading=ref(false), descending=ref(false)
 const route = useRoute()
+const router = useRouter()
 const store = useTaskStore()
+
+// 从会话页 / 任务总览跳来时，恢复原会话、帧号与滚动位置（走查第 3 项）。
+// 上下文只存在 sessionStorage，不写进路由，不动深链守卫语义。
+const returnContext = ref(null)
+function refreshReturnContext() {
+  const ctx = readReturnContext()
+  returnContext.value = ctx && Number(ctx.taskId) === store.currentTaskId ? ctx : null
+}
+function goBackToOrigin() {
+  const ctx = returnContext.value
+  if (!ctx) return
+  clearReturnContext()
+  returnContext.value = null
+  if (ctx.scrollY) saveRestoreScroll(ctx.scrollY)
+  if (ctx.kind === 'session' && ctx.sessionId) {
+    router.push({ name: 'session-detail', params: { id: ctx.sessionId },
+      query: { task: ctx.taskId, frame: ctx.frame } })
+  } else {
+    router.push({ name: 'task', params: { id: ctx.taskId } })
+  }
+}
+onMounted(refreshReturnContext)
+watch(() => store.currentTaskId, refreshReturnContext)
 
 const items = ref(props.seed || [])
 const linkedPacket = ref(null)
@@ -290,6 +317,9 @@ if(props.embedded && items.value[0])openPacket(items.value[0])
       :sub="`任务 #${store.currentTaskId || '未选择'} · 共 ${total} 条报文`"
       :crumbs="[{label:'工作台', to:'/'}, {label:'原始报文'}]">
       <template #actions>
+        <button v-if="returnContext" class="btn sm" type="button" @click="goBackToOrigin">
+          ← {{ returnContext.kind === 'session' ? `返回会话 #${returnContext.sessionId}` : '返回任务总览' }}<template v-if="returnContext.frame"> · 帧 #{{ returnContext.frame }}</template>
+        </button>
         <input v-model="ipFilter" class="inp sm" data-shortcut-search style="width:120px" placeholder="IP 过滤" @keyup.enter="page=1; load()" />
         <input v-model="portFilter" class="inp sm" style="width:72px" placeholder="端口" @keyup.enter="page=1; load()" />
         <input v-model="protoFilter" class="inp sm" style="width:72px" placeholder="协议" @keyup.enter="page=1; load()" />
@@ -327,7 +357,7 @@ if(props.embedded && items.value[0])openPacket(items.value[0])
           <button class="mini" aria-label="下一页" :disabled="page * pageSize >= total" @click="page++; load()"><AppIcon name="next" /></button>
         </div>
         <div ref="listViewport" class="pane-body" @scroll="onListScroll">
-          <table class="pkt-tbl" :aria-rowcount="visiblePackets.length + 1">
+          <table class="pkt-tbl compact" :aria-rowcount="visiblePackets.length + 1">
             <thead>
               <tr><th :aria-sort="descending ? 'descending' : 'ascending'"><button aria-label="切换报文号排序" @click="descending=!descending;page=1;load()">序号 {{descending?'↓':'↑'}}</button></th><th>时间</th><th>源</th><th>目的</th><th>协议</th><th>长度</th><th>信息</th></tr>
             </thead>
@@ -509,6 +539,10 @@ if(props.embedded && items.value[0])openPacket(items.value[0])
   padding: 9px 8px; border-bottom: 1px solid var(--border);
   color: var(--text-2);
 }
+/* 紧凑表（走查第 6 项）：与 theme.css 的 .tbl.compact 同一口径。 */
+.pkt-tbl.compact td { padding: 7px 8px; }
+.pkt-tbl.compact th { padding: 7px 8px; }
+/* 虚拟列表要求固定行高：36px 由 ROW_HEIGHT 与 scrollTopForIndex 共用。 */
 .pkt-tbl tbody tr { cursor: pointer; height: 36px; }
 .pkt-tbl tbody tr td { padding-top: 0; padding-bottom: 0; height: 36px; }
 .pkt-tbl tbody tr.v-spacer td { padding: 0; border: 0; }

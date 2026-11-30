@@ -55,7 +55,34 @@ class TaskRunner:
             self._controls[task_id] = control
             future = self._executor.submit(self._run, task_id, fn)
             self._pending[task_id] = future
-            return True
+        # 回调必须挂在锁外：Future 若已完成（工作函数瞬间返回），
+        # CPython 的 add_done_callback 会在调用线程内同步触发回调，
+        # 而 _release 开头就取同一把 threading.Lock（不可重入），
+        # 持锁挂回调会在此死锁。登记已在锁内完成，回调晚挂不丢清理：
+        # 若挂回调前已有别的线程 cancel() 掉该任务，cancel 的显式
+        # _release 已释放登记，随后同步触发的回调会被身份核对拦住，
+        # 不会误删重提交的任务。
+        # 回调是统一清理的兜底网：正常完成、异常退出、取消成功、
+        # shutdown(cancel_futures=True) 都会走到这里。
+        future.add_done_callback(
+            lambda f, tid=task_id: self._release(tid, f))
+        return True
+
+    def _release(self, task_id: int, future=None):
+        """释放一个任务的登记（槽位、Control 与取消标记）。
+
+        future 给出时只释放身份相符的登记：旧 Future 的回调若在
+        同一 task_id 重提交之后才跑到，不能动新任务的登记。
+        future 为 None 时由 _run 的 finally 调用——正在执行的这次
+        调用就是该登记的拥有者（取消成功的 Future 永远不会进入
+        _run），此时不需要身份核对。
+        """
+        with self._lock:
+            if future is not None and self._pending.get(task_id) is not future:
+                return
+            self._pending.pop(task_id, None)
+            self._controls.pop(task_id, None)
+            self._cancelled.discard(task_id)
 
     def _run(self, task_id: int, fn):
         try:
@@ -66,10 +93,7 @@ class TaskRunner:
         finally:
             # 无论 worker 正常结束、异常还是被强杀，都释放槽位与登记，
             # 避免并发名额泄漏。
-            with self._lock:
-                self._pending.pop(task_id, None)
-                self._controls.pop(task_id, None)
-                self._cancelled.discard(task_id)
+            self._release(task_id)
 
     # ---------- 查询 ----------
     def is_running(self, task_id: int) -> bool:
@@ -112,7 +136,14 @@ class TaskRunner:
             control.cancel()
         if future is not None:
             # 还没开始的任务直接取消 Future，池不会再去执行它。
-            future.cancel()
+            # 取消成功的 Future 不会执行 _run，原有清理逻辑跑不到，
+            # 必须在这里立即释放登记（done 回调在 CPython 里同步触发，
+            # 是同一释放的另一条路径；_release 的身份核对保证两者
+            # 无论谁先跑都只释放一次、不会误删重提交的任务）。
+            # 取消失败说明任务已经开始执行，登记留给 _run 的 finally
+            # 与 done 回调清理。
+            if future.cancel():
+                self._release(task_id, future)
             return True
         return control is not None
 

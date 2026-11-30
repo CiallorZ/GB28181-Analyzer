@@ -454,6 +454,16 @@ def cancel_task(task_id: int, db: Session = Depends(get_db)):
     # runner.cancel 自带内部锁（与 submit 串行化），不需要 _run_lock；
     # control 已先取消，即使队列任务刚好已启动也会在检查点退出。
     runner.cancel(task_id)
+    if not runner.is_running(task_id):
+        # 排队任务已被撤掉且永远不会启动：立即释放 _running 占位，
+        # 否则同一任务重试会一直报 409「任务正在分析中」，
+        # 新任务也会被 start_analyze 的 _running 计数挡在并发上限之外，
+        # 直到运行中的任务结束。身份核对：并发重提交已换成新 Control
+        # 时不动它（此时 _run_lock 串行化了准入检查，实际上重提交
+        # 要等占位释放后才能通过，这里是第二道防线）。
+        with _run_lock:
+            if _running.get(task_id) is control:
+                _running.pop(task_id, None)
     db.refresh(task)
     return _task_brief(db, task)
 

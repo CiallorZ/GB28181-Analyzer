@@ -139,6 +139,37 @@ def analyze_sample(base, sample):
     with urllib.request.urlopen(endpoint + '/report', timeout=5) as response:
         assert 'attachment' in response.headers.get('Content-Disposition', '')
 
+    # 扩展验收链路（P2 产品走查 v1.4.6）：导入示例 → 分析 → 结论 →
+    # 帧证据 → 导出报告。会话结论、时序与会话导出必须引用同一证据范围。
+    with urllib.request.urlopen(endpoint + '/sessions', timeout=5) as response:
+        sessions = json.load(response)
+    assert sessions['total'] == 1, sessions
+    session = sessions['items'][0]
+    assert session['signal_status'] == 'success', session
+    assert session['media_status'] == 'received', session
+    session_id = session['id']
+    with urllib.request.urlopen(f'{base}/api/v1/sessions/{session_id}/sip', timeout=5) as response:
+        sip = json.load(response)
+    assert sip['items'], sip
+    assert all('dialog_id' in item for item in sip['items']), sip
+    sip_frames = {item['packet_id'] for item in sip['items']
+                  if item['packet_id'] is not None}
+    with urllib.request.urlopen(f'{base}/api/v1/sessions/{session_id}/timeline', timeout=5) as response:
+        timeline = json.load(response)
+    timeline_frames = {event['packet_id'] for event in timeline['items'] if event['type'] == 'sip'}
+    assert timeline_frames <= sip_frames, (timeline_frames, sip_frames)
+    with urllib.request.urlopen(f'{base}/api/v1/sessions/{session_id}/report', timeout=5) as response:
+        assert 'attachment' in response.headers.get('Content-Disposition', '')
+        session_report = response.read().decode()
+    assert '会话摘要导出' in session_report
+    assert '范围：session' in session_report
+    if session.get('device_id'):
+        assert session['device_id'] in session_report
+    assert f'| {max(sip_frames)} |' in session_report, 'Session report missing frame evidence'
+    with urllib.request.urlopen(f'{base}/api/v1/tasks/{task_id}/rtcp', timeout=30) as response:
+        rtcp = json.load(response)
+    assert 'elapsed_ms' in rtcp and rtcp['elapsed_ms'] >= 0, rtcp
+
 
 def smoke(archive, browser_only=False, run_analysis=False):
     checksum_path = archive.with_suffix(archive.suffix + '.sha256')
@@ -206,6 +237,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('archive', type=Path)
     parser.add_argument('--browser-only', action='store_true')
-    parser.add_argument('--analyze-sample', action='store_true', help='Run the bundled PCAP through TShark')
+    parser.add_argument('--analyze-sample', action='store_true', help='Run the bundled PCAP through TShark and verify the analysis chain (sessions, frames, report)')
     args = parser.parse_args()
     smoke(args.archive, browser_only=args.browser_only, run_analysis=args.analyze_sample)

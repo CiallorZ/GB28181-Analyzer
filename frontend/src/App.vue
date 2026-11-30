@@ -46,6 +46,9 @@ const taskLinks = [
 ]
 const health = ref(null)
 const healthError = ref(false)
+// 运行依赖状态只读下发给首页导入区：导入前指引（走查第 2 项）用同一份
+// /health 数据，不再让导入区另打一份健康检查；取不到时导入区自行补取。
+provide('workspaceHealth', { health, healthError })
 
 // 状态栏引擎状态点开是依赖详情浮层（F2），不是跳页。浮层只展示
 // 健康检查已返回的数据；未返回时显示“尚未接线”占位，不编造数据。
@@ -243,7 +246,7 @@ onUnmounted(() => {
         <div class="nav-group">
           <span class="nav-heading">辅助分析</span>
           <router-link to="/compare" :class="{ current: route.path.startsWith('/compare/') }" title="双包对比"><AppIcon name="compare" /><span>双包对比</span></router-link>
-          <button type="button" class="ai-nav" :class="{ current: store.aiPanelOpen }" title="AI 专家会诊"
+          <button type="button" class="ai-nav" :class="{ current: store.aiPanelOpen }" title="DeepSeek 会诊（任务级：覆盖当前任务全部会话）"
                   :aria-expanded="store.aiPanelOpen" data-cue="confirm" @click="openPageConsultation">
             <img src="/brand/deepseek.svg" alt="" width="16" height="16"><span>DeepSeek 会诊</span>
           </button>
