@@ -11,8 +11,8 @@ import VideoPlayer from '../components/VideoPlayer.vue'
 import { useTaskStore } from '../stores/task'
 import { cachedLoad, cacheKey, set, taskRevision } from '../utils/taskCache'
 import {
-  captureForVideo, chartTsForFrame, frameIndexSummary, nearestSample,
-  resolveChartTime, seekForChartTime
+  frameIndexSummary, nearestSample,
+  resolveChartTime, seekForChartTime, videoLinkForTime
 } from '../utils/frameIndex'
 
 const store = useTaskStore()
@@ -110,12 +110,10 @@ function onVideoTime(seconds) {
   const stream = previewStream.value
   if (!stream) return
   if (link.value.streamId && link.value.streamId !== stream.id) return
-  const hit = captureForVideo(stream.extra?.frame_index, seconds)
-  if (!hit) return
-  if (link.value.relativeTs != null && Math.abs(link.value.relativeTs - hit.time) < 0.02) return
-  const chartTs = chartTsForFrame(stream.extra?.frame_index, stream, hit.frame)
-  link.value = { streamId: stream.id, chartTs, relativeTs: hit.time }
-  linkStatus.value = `视频 ${seconds.toFixed(3)}s → 抓包 ${chartTs.toFixed(3)}s`
+  const next = videoLinkForTime(stream.extra?.frame_index, stream, seconds, link.value)
+  if (!next) return
+  link.value = { streamId: next.streamId, chartTs: next.chartTs, relativeTs: next.relativeTs }
+  linkStatus.value = `视频 ${seconds.toFixed(3)}s → 抓包 ${next.chartTs.toFixed(3)}s`
   render()
 }
 

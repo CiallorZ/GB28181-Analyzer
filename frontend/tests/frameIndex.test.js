@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   captureForVideo, chartTsForFrame, frameIndexSummary, nearestFrameByCapture,
   nearestFrameByVideo, nearestSample, relativeCaptureTs, resolveChartTime,
-  seekForCapture, seekForChartTime, streamOrigin
+  seekForCapture, seekForChartTime, streamOrigin, videoLinkForTime
 } from '../src/utils/frameIndex'
 
 const index = {
@@ -70,6 +70,23 @@ describe('frame index linkage', () => {
       frames: [{ frame: 0, capture_ts: 1.0, video_ts: null }]
     }
     expect(resolveChartTime(noVideo, { start_time: 0 }, 1).status).toBe('no_video')
+  })
+
+  it('maps video playback back to the curve link state', () => {
+    const shifted = { ...index, stream_start: 42.5 }
+    const stream = { id: 3, start_time: 42.5 }
+    expect(videoLinkForTime(shifted, stream, 43.51)).toMatchObject({
+      streamId: 3, chartTs: 44.0, relativeTs: 1.5
+    })
+    // 播放器持续触发 timeupdate：同一帧不重复刷新。
+    expect(videoLinkForTime(shifted, stream, 43.51,
+      { streamId: 3, relativeTs: 1.5 })).toBeNull()
+    // 已联动到别的流时不抢走联动状态。
+    expect(videoLinkForTime(shifted, stream, 43.51,
+      { streamId: 9, relativeTs: 1.5 })).toBeNull()
+    expect(videoLinkForTime(shifted, stream, 43.51,
+      { streamId: 3, relativeTs: 0.04 })).not.toBeNull()
+    expect(videoLinkForTime(null, stream, 1)).toBeNull()
   })
 
   it('degrades gracefully without an index', () => {

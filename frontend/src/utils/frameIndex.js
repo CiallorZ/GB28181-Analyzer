@@ -101,6 +101,21 @@ export function nearestSample(points, ts) {
   return best
 }
 
+/** 视频播放 → 曲线联动：返回新的 link 状态，重复帧或无法映射时返回 null。 */
+export function videoLinkForTime(index, stream, videoTs, current = null) {
+  const hit = captureForVideo(index, videoTs)
+  if (!hit) return null
+  if (current && current.streamId != null && current.streamId !== stream.id) return null
+  if (current && current.relativeTs != null
+      && Math.abs(current.relativeTs - hit.time) < 0.02) return null
+  return {
+    streamId: stream.id,
+    chartTs: chartTsForFrame(index, stream, hit.frame),
+    relativeTs: hit.time,
+    videoTs
+  }
+}
+
 export function seekForCapture(index, captureTs) {
   const frame = nearestFrameByCapture(index, captureTs)
   return frame && frame.video_ts != null
