@@ -54,6 +54,8 @@ const EDGE = [process.env.EDGE_PATH,
   '/usr/bin/chromium-browser']
   .filter(Boolean).find(existsSync)
 const children = []
+// 浏览器/页面 CDP 套接字必须显式关闭，否则 Node 事件循环不退出。
+const sockets = []
 const sleep = (ms) => new Promise(r => setTimeout(r, ms))
 
 function run(command, options = {}) {
@@ -214,9 +216,11 @@ async function main() {
   await waitFor(`http://127.0.0.1:${CDP_PORT}/json/version`, 'edge')
   const version = await (await fetch(`http://127.0.0.1:${CDP_PORT}/json/version`)).json()
   const browser = new WebSocket(version.webSocketDebuggerUrl)
+  sockets.push(browser)
   await new Promise((ok, bad) => { browser.addEventListener('open', ok, { once: true }); browser.addEventListener('error', bad, { once: true }) })
   const target = await (await fetch(`http://127.0.0.1:${CDP_PORT}/json/new?about:blank`, { method: 'PUT' })).json()
   const ws = new WebSocket(target.webSocketDebuggerUrl)
+  sockets.push(ws)
   await new Promise((ok, bad) => { ws.addEventListener('open', ok, { once: true }); ws.addEventListener('error', bad, { once: true }) })
   const cdp = new Cdp(ws)
   await cdp.send('Page.enable'); await cdp.send('Runtime.enable')
@@ -440,6 +444,11 @@ async function main() {
   report.failures = failures
   await writeFile(OUT, JSON.stringify(report, null, 2))
   console.log('Benchmark written to', OUT.replace(ROOT + '\\', ''))
+  // 显式关闭 CDP 套接字：否则浏览器/页面 WebSocket 会一直占着事件循环，
+  // 脚本在输出完成后仍不退出（CI 上表现为作业挂起到超时）。
+  for (const socket of sockets) {
+    try { socket.close() } catch { /* already closed */ }
+  }
   if (failures.length) {
     console.error(`DOM budget failed (${failures.length}):`)
     for (const message of failures) console.error(' -', message)
@@ -448,4 +457,9 @@ async function main() {
 }
 
 main().catch(error => { console.error(error.message); process.exitCode = 1 })
-  .finally(async () => { for (const child of children.reverse()) await stopTree(child) })
+  .finally(async () => {
+    for (const socket of sockets) {
+      try { socket.close() } catch { /* already closed */ }
+    }
+    for (const child of children.reverse()) await stopTree(child)
+  })
