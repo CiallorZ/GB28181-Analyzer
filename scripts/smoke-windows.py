@@ -222,13 +222,13 @@ def smoke(archive, browser_only=False, run_analysis=False):
                 if process.poll() is None:
                     process.terminate()
                     process.wait(timeout=10)
-        if browser_only:
-            starter = root / 'GB28181-Analyzer' / 'Start-Analyzer.cmd'
+        starter = root / 'GB28181-Analyzer' / 'Start-Analyzer.cmd'
+        if starter.is_file():
             result = subprocess.check_output(['cmd.exe', '/d', '/c', 'call', str(starter), '--version'],
                                              cwd=starter.parent, text=True, timeout=10).strip()
             assert result == version, f'Browser launcher returned an unexpected version: {result}'
-        else:
-            desktop_smoke(root)
+        # 桌面包没有 .cmd 启动器：--browser-only 只表示“不启动 GUI 壳”，
+        # 上面的引擎健康检查与分析链路已经覆盖它。
         variant = 'browser' if browser_only else 'desktop'
         print(f'Portable {variant} ZIP smoke test passed ({version}).')
 

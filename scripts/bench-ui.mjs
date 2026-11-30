@@ -342,6 +342,8 @@ async function main() {
   console.log('Measuring SIP ladder…')
   await navigate(cdp, origin + '/sip?task=1')
   await waitForSelector(cdp, '.ladder-svg', 120000)
+  // 等热区真正渲染出来再测，避免把“还没画完”当成 0 个热区静默通过。
+  await waitForSelector(cdp, '.ladder-svg .hit', 120000)
   await sleep(500)
   report.sip.dom = await evaluate(cdp, `({
     hits: document.querySelectorAll('.ladder-svg .hit').length,
