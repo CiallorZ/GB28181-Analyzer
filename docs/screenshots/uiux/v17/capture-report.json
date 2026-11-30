@@ -1,0 +1,620 @@
+{
+  "screenshots": [
+    {
+      "view": "workbench",
+      "theme": "light",
+      "file": "docs/screenshots/uiux/v17/workbench-light.png",
+      "overflow": false,
+      "scrollWidth": 1440,
+      "clientWidth": 1440,
+      "redButtons": 1,
+      "innerWidth": 1440,
+      "layout": {
+        "main": {
+          "left": 184,
+          "right": 1440,
+          "width": 1256,
+          "pad": "0px",
+          "margin": "0px"
+        },
+        "page": {
+          "left": 184,
+          "right": 1440,
+          "width": 1256,
+          "pad": "28px",
+          "margin": "0px"
+        },
+        "spy": null
+      },
+      "offenders": []
+    },
+    {
+      "view": "workbench",
+      "theme": "dark",
+      "file": "docs/screenshots/uiux/v17/workbench-dark.png",
+      "overflow": false,
+      "scrollWidth": 1440,
+      "clientWidth": 1440,
+      "redButtons": 1,
+      "innerWidth": 1440,
+      "layout": {
+        "main": {
+          "left": 184,
+          "right": 1440,
+          "width": 1256,
+          "pad": "0px",
+          "margin": "0px"
+        },
+        "page": {
+          "left": 184,
+          "right": 1440,
+          "width": 1256,
+          "pad": "28px",
+          "margin": "0px"
+        },
+        "spy": null
+      },
+      "offenders": []
+    },
+    {
+      "view": "results",
+      "theme": "light",
+      "file": "docs/screenshots/uiux/v17/results-light.png",
+      "overflow": false,
+      "scrollWidth": 1440,
+      "clientWidth": 1440,
+      "redButtons": 0,
+      "innerWidth": 1440,
+      "layout": {
+        "main": {
+          "left": 184,
+          "right": 1440,
+          "width": 1256,
+          "pad": "0px",
+          "margin": "0px"
+        },
+        "page": {
+          "left": 184,
+          "right": 1440,
+          "width": 1256,
+          "pad": "16px",
+          "margin": "0px"
+        },
+        "spy": {
+          "left": 184,
+          "right": 1440,
+          "width": 1256,
+          "pad": "16px",
+          "margin": "-16px"
+        }
+      },
+      "offenders": []
+    },
+    {
+      "view": "results",
+      "theme": "dark",
+      "file": "docs/screenshots/uiux/v17/results-dark.png",
+      "overflow": false,
+      "scrollWidth": 1440,
+      "clientWidth": 1440,
+      "redButtons": 0,
+      "innerWidth": 1440,
+      "layout": {
+        "main": {
+          "left": 184,
+          "right": 1440,
+          "width": 1256,
+          "pad": "0px",
+          "margin": "0px"
+        },
+        "page": {
+          "left": 184,
+          "right": 1440,
+          "width": 1256,
+          "pad": "16px",
+          "margin": "0px"
+        },
+        "spy": {
+          "left": 184,
+          "right": 1440,
+          "width": 1256,
+          "pad": "16px",
+          "margin": "-16px"
+        }
+      },
+      "offenders": []
+    },
+    {
+      "view": "sip",
+      "theme": "light",
+      "file": "docs/screenshots/uiux/v17/sip-light.png",
+      "overflow": false,
+      "scrollWidth": 1440,
+      "clientWidth": 1440,
+      "redButtons": 0,
+      "innerWidth": 1440,
+      "layout": {
+        "main": {
+          "left": 184,
+          "right": 1440,
+          "width": 1256,
+          "pad": "0px",
+          "margin": "0px"
+        },
+        "page": {
+          "left": 184,
+          "right": 1440,
+          "width": 1256,
+          "pad": "28px",
+          "margin": "0px"
+        },
+        "spy": null
+      },
+      "offenders": []
+    },
+    {
+      "view": "sip",
+      "theme": "dark",
+      "file": "docs/screenshots/uiux/v17/sip-dark.png",
+      "overflow": false,
+      "scrollWidth": 1440,
+      "clientWidth": 1440,
+      "redButtons": 0,
+      "innerWidth": 1440,
+      "layout": {
+        "main": {
+          "left": 184,
+          "right": 1440,
+          "width": 1256,
+          "pad": "0px",
+          "margin": "0px"
+        },
+        "page": {
+          "left": 184,
+          "right": 1440,
+          "width": 1256,
+          "pad": "28px",
+          "margin": "0px"
+        },
+        "spy": null
+      },
+      "offenders": []
+    },
+    {
+      "view": "insight",
+      "theme": "light",
+      "file": "docs/screenshots/uiux/v17/insight-light.png",
+      "overflow": false,
+      "scrollWidth": 1440,
+      "clientWidth": 1440,
+      "redButtons": 0,
+      "innerWidth": 1440,
+      "layout": {
+        "main": {
+          "left": 184,
+          "right": 1440,
+          "width": 1256,
+          "pad": "0px",
+          "margin": "0px"
+        },
+        "page": {
+          "left": 282,
+          "right": 1342,
+          "width": 1060,
+          "pad": "28px",
+          "margin": "98px"
+        },
+        "spy": null
+      },
+      "offenders": []
+    },
+    {
+      "view": "insight",
+      "theme": "dark",
+      "file": "docs/screenshots/uiux/v17/insight-dark.png",
+      "overflow": false,
+      "scrollWidth": 1440,
+      "clientWidth": 1440,
+      "redButtons": 0,
+      "innerWidth": 1440,
+      "layout": {
+        "main": {
+          "left": 184,
+          "right": 1440,
+          "width": 1256,
+          "pad": "0px",
+          "margin": "0px"
+        },
+        "page": {
+          "left": 282,
+          "right": 1342,
+          "width": 1060,
+          "pad": "28px",
+          "margin": "98px"
+        },
+        "spy": null
+      },
+      "offenders": []
+    },
+    {
+      "view": "diagnostics",
+      "theme": "light",
+      "file": "docs/screenshots/uiux/v17/diagnostics-light.png",
+      "overflow": false,
+      "scrollWidth": 1440,
+      "clientWidth": 1440,
+      "redButtons": 0,
+      "innerWidth": 1440,
+      "layout": {
+        "main": {
+          "left": 184,
+          "right": 1440,
+          "width": 1256,
+          "pad": "0px",
+          "margin": "0px"
+        },
+        "page": {
+          "left": 184,
+          "right": 1440,
+          "width": 1256,
+          "pad": "28px",
+          "margin": "0px"
+        },
+        "spy": null
+      },
+      "offenders": []
+    },
+    {
+      "view": "diagnostics",
+      "theme": "dark",
+      "file": "docs/screenshots/uiux/v17/diagnostics-dark.png",
+      "overflow": false,
+      "scrollWidth": 1440,
+      "clientWidth": 1440,
+      "redButtons": 0,
+      "innerWidth": 1440,
+      "layout": {
+        "main": {
+          "left": 184,
+          "right": 1440,
+          "width": 1256,
+          "pad": "0px",
+          "margin": "0px"
+        },
+        "page": {
+          "left": 184,
+          "right": 1440,
+          "width": 1256,
+          "pad": "28px",
+          "margin": "0px"
+        },
+        "spy": null
+      },
+      "offenders": []
+    },
+    {
+      "view": "media",
+      "theme": "light",
+      "file": "docs/screenshots/uiux/v17/media-light.png",
+      "overflow": false,
+      "scrollWidth": 1440,
+      "clientWidth": 1440,
+      "redButtons": 0,
+      "innerWidth": 1440,
+      "layout": {
+        "main": {
+          "left": 184,
+          "right": 1440,
+          "width": 1256,
+          "pad": "0px",
+          "margin": "0px"
+        },
+        "page": {
+          "left": 184,
+          "right": 1440,
+          "width": 1256,
+          "pad": "28px",
+          "margin": "0px"
+        },
+        "spy": null
+      },
+      "offenders": []
+    },
+    {
+      "view": "media",
+      "theme": "dark",
+      "file": "docs/screenshots/uiux/v17/media-dark.png",
+      "overflow": false,
+      "scrollWidth": 1440,
+      "clientWidth": 1440,
+      "redButtons": 0,
+      "innerWidth": 1440,
+      "layout": {
+        "main": {
+          "left": 184,
+          "right": 1440,
+          "width": 1256,
+          "pad": "0px",
+          "margin": "0px"
+        },
+        "page": {
+          "left": 184,
+          "right": 1440,
+          "width": 1256,
+          "pad": "28px",
+          "margin": "0px"
+        },
+        "spy": null
+      },
+      "offenders": []
+    },
+    {
+      "view": "tasks",
+      "theme": "light",
+      "file": "docs/screenshots/uiux/v17/tasks-light.png",
+      "overflow": false,
+      "scrollWidth": 1440,
+      "clientWidth": 1440,
+      "redButtons": 0,
+      "innerWidth": 1440,
+      "layout": {
+        "main": {
+          "left": 184,
+          "right": 1440,
+          "width": 1256,
+          "pad": "0px",
+          "margin": "0px"
+        },
+        "page": {
+          "left": 184,
+          "right": 1440,
+          "width": 1256,
+          "pad": "28px",
+          "margin": "0px"
+        },
+        "spy": null
+      },
+      "offenders": []
+    },
+    {
+      "view": "tasks",
+      "theme": "dark",
+      "file": "docs/screenshots/uiux/v17/tasks-dark.png",
+      "overflow": false,
+      "scrollWidth": 1440,
+      "clientWidth": 1440,
+      "redButtons": 0,
+      "innerWidth": 1440,
+      "layout": {
+        "main": {
+          "left": 184,
+          "right": 1440,
+          "width": 1256,
+          "pad": "0px",
+          "margin": "0px"
+        },
+        "page": {
+          "left": 184,
+          "right": 1440,
+          "width": 1256,
+          "pad": "28px",
+          "margin": "0px"
+        },
+        "spy": null
+      },
+      "offenders": []
+    },
+    {
+      "view": "packets",
+      "theme": "light",
+      "file": "docs/screenshots/uiux/v17/packets-light.png",
+      "overflow": false,
+      "scrollWidth": 1440,
+      "clientWidth": 1440,
+      "redButtons": 0,
+      "innerWidth": 1440,
+      "layout": {
+        "main": {
+          "left": 184,
+          "right": 1440,
+          "width": 1256,
+          "pad": "0px",
+          "margin": "0px"
+        },
+        "page": null,
+        "spy": null
+      },
+      "offenders": []
+    },
+    {
+      "view": "packets",
+      "theme": "dark",
+      "file": "docs/screenshots/uiux/v17/packets-dark.png",
+      "overflow": false,
+      "scrollWidth": 1440,
+      "clientWidth": 1440,
+      "redButtons": 0,
+      "innerWidth": 1440,
+      "layout": {
+        "main": {
+          "left": 184,
+          "right": 1440,
+          "width": 1256,
+          "pad": "0px",
+          "margin": "0px"
+        },
+        "page": null,
+        "spy": null
+      },
+      "offenders": []
+    },
+    {
+      "view": "report-dialog",
+      "theme": "light",
+      "file": "docs/screenshots/uiux/v17/report-dialog-light.png",
+      "overflow": false,
+      "scrollWidth": 1440,
+      "clientWidth": 1440,
+      "redButtons": 0,
+      "innerWidth": 1440,
+      "layout": {
+        "main": {
+          "left": 184,
+          "right": 1440,
+          "width": 1256,
+          "pad": "0px",
+          "margin": "0px"
+        },
+        "page": {
+          "left": 282,
+          "right": 1342,
+          "width": 1060,
+          "pad": "28px",
+          "margin": "98px"
+        },
+        "spy": null
+      },
+      "offenders": []
+    },
+    {
+      "view": "report-dialog",
+      "theme": "dark",
+      "file": "docs/screenshots/uiux/v17/report-dialog-dark.png",
+      "overflow": false,
+      "scrollWidth": 1440,
+      "clientWidth": 1440,
+      "redButtons": 0,
+      "innerWidth": 1440,
+      "layout": {
+        "main": {
+          "left": 184,
+          "right": 1440,
+          "width": 1256,
+          "pad": "0px",
+          "margin": "0px"
+        },
+        "page": {
+          "left": 282,
+          "right": 1342,
+          "width": 1060,
+          "pad": "28px",
+          "margin": "98px"
+        },
+        "spy": null
+      },
+      "offenders": []
+    },
+    {
+      "view": "compare",
+      "theme": "light",
+      "file": "docs/screenshots/uiux/v17/compare-light.png",
+      "overflow": false,
+      "scrollWidth": 1440,
+      "clientWidth": 1440,
+      "redButtons": 0,
+      "innerWidth": 1440,
+      "layout": {
+        "main": {
+          "left": 184,
+          "right": 1440,
+          "width": 1256,
+          "pad": "0px",
+          "margin": "0px"
+        },
+        "page": {
+          "left": 192,
+          "right": 1432,
+          "width": 1240,
+          "pad": "28px",
+          "margin": "8px"
+        },
+        "spy": null
+      },
+      "offenders": []
+    },
+    {
+      "view": "compare",
+      "theme": "dark",
+      "file": "docs/screenshots/uiux/v17/compare-dark.png",
+      "overflow": false,
+      "scrollWidth": 1440,
+      "clientWidth": 1440,
+      "redButtons": 0,
+      "innerWidth": 1440,
+      "layout": {
+        "main": {
+          "left": 184,
+          "right": 1440,
+          "width": 1256,
+          "pad": "0px",
+          "margin": "0px"
+        },
+        "page": {
+          "left": 192,
+          "right": 1432,
+          "width": 1240,
+          "pad": "28px",
+          "margin": "8px"
+        },
+        "spy": null
+      },
+      "offenders": []
+    }
+  ],
+  "behaviour": [
+    {
+      "name": "ConfirmDialog role/aria-modal",
+      "pass": true,
+      "detail": "{\"role\":\"dialog\",\"modal\":\"true\",\"focused\":\"btn\",\"text\":\"删除任务\\n\\n确定删除任务「平台侧-同一点播.pcapng」？文件与分析结果都会删\"}"
+    },
+    {
+      "name": "ConfirmDialog initial focus on cancel",
+      "pass": true,
+      "detail": "btn"
+    },
+    {
+      "name": "Esc closes ConfirmDialog",
+      "pass": true
+    },
+    {
+      "name": "? opens shortcut sheet",
+      "pass": true
+    },
+    {
+      "name": "Esc closes shortcut sheet",
+      "pass": true
+    },
+    {
+      "name": "/ focuses filter",
+      "pass": true,
+      "detail": "Call-ID 过滤"
+    },
+    {
+      "name": "[ collapses sidebar",
+      "pass": true
+    },
+    {
+      "name": "Enter jumps to raw packet",
+      "pass": true,
+      "detail": "?task=1&number=1"
+    },
+    {
+      "name": "Ctrl+1 opens overview",
+      "pass": true,
+      "detail": "/tasks/1"
+    },
+    {
+      "name": "candidate pair starts unconfirmed",
+      "pass": true
+    },
+    {
+      "name": "checking a candidate marks it chosen",
+      "pass": true
+    },
+    {
+      "name": "confirmed pair creates comparison",
+      "pass": true,
+      "detail": "/compare/1"
+    }
+  ]
+}

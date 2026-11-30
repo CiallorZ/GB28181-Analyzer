@@ -261,7 +261,7 @@ node scripts/capture-uiux.mjs --skip-build --python backend/.venv/Scripts/python
 
 - 后端 pytest **524 passed, 8 skipped**；ruff 全绿。
 - 前端 lint、**203 passed**、build、budget 通过；首屏同步 JS **108.4 KB**（预算 110 KB）。
-- 真实 TShark 100 MB 提取已在 CI e2e job 通过（2.838 s，74,051 包），本地 Windows 无 TShark/FFmpeg 故未重复；双主题截图本轮未刷新（P2 可选项）。
+- 真实 TShark 100 MB 提取已在 CI e2e job 通过（2.838 s，74,051 包），本地 Windows 无 TShark/FFmpeg 故未重复；双主题截图已在本轮刷新（见下）。
 
 ## v1.7 走查整改（第二轮）
 
@@ -279,7 +279,8 @@ node scripts/capture-uiux.mjs --skip-build --python backend/.venv/Scripts/python
 - `onChartClick` 在折线事件不带 `value` 时，用点击像素 `convertFromPixel` 反算 x；再用 `nearestSample` 吸附到最近采样，两点之间点击也能定位。
 - 新增 `resolveChartTime` 状态机：`no_index` / `no_video` / `out_of_range`。截断索引超出末帧覆盖范围时返回 `out_of_range`，不画联动标线、不把末帧当作当前帧；覆盖范围内则保留 `· 帧索引已截断（仅覆盖前 N 帧）`。
 - UI 基准：码率与抖动曲线各点击采样点和右移 5px 的两点之间，均返回 `曲线 20.400s（流内 19.800s）`；无重建视频时明确提示只高亮曲线。
-- 回归：`frameIndex.test.js` 8 项（吸附、截断越界、no_index/no_video）。
+- 视频 → 曲线方向抽为 `videoLinkForTime`：播放器 `timeupdate` 映射到最近帧、同一帧不重复刷新、已联动到其他流时不抢状态，单测覆盖；真实 MP4 播放回拖仍需 FFmpeg 生成的样本。
+- 回归：`frameIndex.test.js` 9 项（吸附、截断越界、no_index/no_video、视频回拖）。
 
 ### P1 拓扑区分观察与推断
 
@@ -301,6 +302,12 @@ node scripts/capture-uiux.mjs --skip-build --python backend/.venv/Scripts/python
 - 实测：顶部 17 行 / 327 节点、中段 28 行 / 428 节点、底部 17 行 / 327 节点；SIP 120 热区 / 863 SVG 节点；FPS 60.5 仅作参考。
 - 演示失败路径：`--rows-cap 10` 时脚本以非零码退出并输出 `DOM LIMIT FAILED`（默认 CI 不传该参数）。
 - CI：前端 job 安装后端运行依赖后执行 `node scripts/bench-ui.mjs --skip-build --packets 50200 --sip 5000 --python python`，超限即红；保留 110 KB 首屏门禁与 100 MB 提取断言。
+
+### P2 视觉回归与默认脱敏样本
+
+- 用 `scripts/capture-uiux.mjs --extra` 在 1440×900 下重新采集 `docs/screenshots/uiux/v17/`：工作台/结果/SIP/洞察/诊断/媒体/任务/原始报文/导出对话框/双包候选，各浅深两套，均 `overflow=false`；键盘断言（确认框、速查、`/`、`[`、Enter、Ctrl+1、候选确认）全部 PASS。
+- 新增默认脱敏离线样本 [v17-offline-report-redacted.html](samples/v17-offline-report-redacted.html)（14,523 字节）：含 SIP 梯形图与结论，无 `192.168`/`10.12.0.18`/20 位设备编码/`Bearer`/外部 `src=http`，双击可离线打开。
+- 首屏 JS 保持 108.4 KB / 110 KB 门禁；≤100 KB 目标仍未达成（原因见上文 v1.7 节）。
 
 ## 待补验收
 - AI 联网提交、流式报告与停止生成需要已配置的服务及明确的发送确认。本次只验证了本地界面和现有自动化测试。
