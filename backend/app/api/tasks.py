@@ -311,7 +311,7 @@ def task_report(task_id: int, format: Literal['md', 'json', 'csv', 'html'] = 'md
         _log_export('html', ' / SIP 消息 %d 条' % len(messages))
         return Response(html, media_type='text/html; charset=utf-8',
                         headers={'Content-Disposition':
-                                 'attachment; filename="gb28181-report-%d.html"',
+                                 f'attachment; filename="gb28181-report-{task_id}.html"',
                                  'X-Report-Redacted': 'ip=%s;device=%s;credentials=always' % (
                                      int(redact_ip), int(redact_device))})
     if format != 'md':
