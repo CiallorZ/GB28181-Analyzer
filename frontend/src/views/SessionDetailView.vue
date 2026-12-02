@@ -21,6 +21,8 @@ import {
   clearReturnContext, saveReturnContext,
   sessionReportUrl, takeRestoreScroll
 } from '../router/taskNavigation'
+import { appendTimelinePage } from '../utils/timelinePages'
+import { loadSessionMetrics } from '../utils/sessionMetrics'
 
 const store = useTaskStore()
 const route = useRoute()
@@ -31,11 +33,30 @@ const session = ref(null)
 const topology = ref(null)
 const topologyError = ref('')
 const sip = ref([])
+const sipTotal = ref(0) // R3-P1-09：会话 SIP 总数（分页接口返回 total 时才有）
+const sipTruncated = computed(() => sipTotal.value > sip.value.length)
 const timeline = ref([])
-const showAllEvents = ref(false)
-const visibleTimeline = computed(() => showAllEvents.value ? timeline.value : timeline.value.slice(0, 30))
+const showAllEvents = ref(false) // 仅旧接口（无 total）时用：本地展开全部
+const timelinePage = ref(1)
+const timelineTotal = ref(0)
+const timelinePaged = ref(false) // 后端返回 total 即进入分页模式
+const timelineLoadingMore = ref(false)
+// R3-P1-09：时间线默认仍 30 条，“显示全部”改为分页追加而非一次全量；
+// 追加页 100 条/页，page_size 上限 500（与 review-3 约定一致）。
+const TIMELINE_PAGE_SIZE = 30
+const TIMELINE_APPEND_SIZE = 100
+const visibleTimeline = computed(() =>
+  timelinePaged.value ? timeline.value
+    : showAllEvents.value ? timeline.value : timeline.value.slice(0, 30))
+const timelineHasMore = computed(() =>
+  timelinePaged.value
+    ? timeline.value.length < timelineTotal.value
+    : !showAllEvents.value && timeline.value.length > 30)
 const streams = ref([])
 const metrics = ref([])
+// R4-F-03：422 降级展示标志——超 12 条流时仅展示前 12 条，界面明示总数。
+const metricsDegraded = ref(false)
+const metricsStreamTotal = ref(0)
 const diagnostics = ref([])
 const diagnosticsTotal = ref(0) // 会话诊断总数（接口返回的 total），用于截断提示
 const diagnosticsTruncated = computed(() => diagnosticsTotal.value > diagnostics.value.length)
@@ -102,10 +123,19 @@ const firstKeyframeTone = computed(() => metricTone(
 const panelErrors = ref({ sip: null, timeline: null, media: null, metrics: null, diagnostics: null })
 const panelKeys = ['sip', 'timeline', 'media', 'metrics', 'diagnostics']
 const panelRequests = {
-  sip: api.sessionSip,
-  timeline: api.sessionTimeline,
+  // R3-P1-09：会话 SIP 按 review-3 约定取 page/page_size（上限 500），
+  // 后端未落地分页时忽略参数、仍返全量，前端按 total 有无自动适配。
+  sip: (id) => api.sessionSip(id, { page: 1, page_size: 500 }),
+  timeline: (id) => api.sessionTimeline(id, { page: 1, page_size: TIMELINE_PAGE_SIZE }),
   media: api.sessionMedia,
-  metrics: api.sessionMetrics,
+  // R4-F-03：超 12 条流报 422 时自动取前 12 条降级展示（loadSessionMetrics），
+  // 不再只留“重试”按钮；降级标志供界面明示总数。返回 { items } 以保持
+  // loadPanels / retryPanel 的“取 res.items”契约不变。
+  metrics: (id) => loadSessionMetrics(api, id, streams.value).then((r) => {
+    metricsDegraded.value = r.degraded
+    metricsStreamTotal.value = r.streamTotal
+    return { items: r.items }
+  }),
   // 会话诊断默认只取前 50 条会静默截断：按诊断列表同上限取前 200 条，
   // 仍不够时在界面注明总数，不让用户以为这就是全部。
   diagnostics: (id) => api.sessionDiagnostics(id, { page_size: 200 })
@@ -166,9 +196,16 @@ async function loadPanels() {
     const result = results[i]
     if (result.status === 'fulfilled') {
       const items = result.value?.items || []
-      if (key === 'sip') sip.value = items
-      else if (key === 'timeline') timeline.value = items
-      else if (key === 'media') streams.value = items
+      if (key === 'sip') {
+        sip.value = items
+        sipTotal.value = result.value?.total ?? items.length
+      } else if (key === 'timeline') {
+        timeline.value = items
+        timelinePage.value = 1
+        timelinePaged.value = typeof result.value?.total === 'number'
+        timelineTotal.value = result.value?.total ?? items.length
+        showAllEvents.value = false
+      } else if (key === 'media') streams.value = items
       else if (key === 'metrics') metrics.value = items
       else if (key === 'diagnostics') {
         diagnostics.value = items
@@ -193,9 +230,16 @@ async function retryPanel(key) {
     const res = await panelRequests[key](sid)
     if (!active || seq !== panelRetrySeq[key]) return
     const items = res?.items || []
-    if (key === 'sip') sip.value = items
-    else if (key === 'timeline') timeline.value = items
-    else if (key === 'media') streams.value = items
+    if (key === 'sip') {
+      sip.value = items
+      sipTotal.value = res?.total ?? items.length
+    } else if (key === 'timeline') {
+      timeline.value = items
+      timelinePage.value = 1
+      timelinePaged.value = typeof res?.total === 'number'
+      timelineTotal.value = res?.total ?? items.length
+      showAllEvents.value = false
+    } else if (key === 'media') streams.value = items
     else if (key === 'metrics') metrics.value = items
     else if (key === 'diagnostics') {
       diagnostics.value = items
@@ -208,6 +252,28 @@ async function retryPanel(key) {
   } catch (e) {
     if (!active) return
     panelErrors.value[key] = e.message || '该板块加载失败'
+  }
+}
+
+// R3-P1-09：时间线“显示全部”改为分页追加。旧接口无 total 时不进这里
+// （timelinePaged 为 false），仍走本地展开；后端若忽略 page 参数重返
+// 同一页，去重后 0 条新增即视为已加载全部，避免空点。
+async function loadMoreTimeline() {
+  if (!timelinePaged.value || timelineLoadingMore.value || !timelineHasMore.value) return
+  timelineLoadingMore.value = true
+  try {
+    const res = await api.sessionTimeline(sid, { page: timelinePage.value + 1, page_size: TIMELINE_APPEND_SIZE })
+    if (!active) return
+    const merged = appendTimelinePage(timeline.value, res?.items || [], res?.total)
+    timeline.value = merged.items
+    timelinePage.value++
+    timelineTotal.value = merged.total
+    if (merged.added === 0) timelineTotal.value = timeline.value.length
+  } catch (e) {
+    if (!active) return
+    panelErrors.value.timeline = e.message || '该板块加载失败'
+  } finally {
+    timelineLoadingMore.value = false
   }
 }
 
@@ -416,6 +482,9 @@ onUnmounted(() => {
           该板块加载失败{{ panelErrors.sip ? `：${panelErrors.sip}` : '' }}
         </div>
         <div v-else v-panel-change="filterMethod" class="card-body timeline-body">
+          <p v-if="sipTruncated" class="note-inline" role="status">
+            会话 SIP 消息仅加载前 500 条（共 {{ sipTotal }} 条），请用方法或 Call-ID 过滤缩小范围。
+          </p>
           <SipLadder ref="ladder" :messages="filteredSip" :selected-frame="selectedFrame" @select="selectMsg" />
         </div>
       </div>
@@ -509,7 +578,7 @@ onUnmounted(() => {
         <div class="kpi">
           <div class="kpi-label">结束原因</div>
           <div class="kpi-value" style="font-size:14px" :class="endReasonTone">
-            {{ { normal: '正常', abnormal: '异常', capture_ended: '抓包结束', unknown: '未知' }[session.end_reason] }}
+            {{ { normal: '正常', abnormal: '异常', capture_ended: '抓包结束', rejected: '被拒绝', redirected: '已重定向', cancelled: '已取消', unknown: '未知' }[session.end_reason] }}
           </div>
         </div>
         <div class="kpi">
@@ -569,10 +638,13 @@ onUnmounted(() => {
       <section class="card mb-16" aria-labelledby="event-timeline-title">
         <div class="card-head">
           <span id="event-timeline-title">信令与媒体事件</span>
-          <span class="count-badge">{{ timeline.length }} 条</span>
+          <span class="count-badge">{{ timelinePaged ? `${timeline.length} / ${timelineTotal}` : timeline.length }} 条</span>
           <span class="spacer"></span>
           <button v-if="panelErrors.timeline" class="btn-mini" @click="retryPanel('timeline')">重试</button>
-          <button v-if="timeline.length > 30" class="btn-mini" @click="showAllEvents = !showAllEvents">
+          <button v-else-if="timelinePaged && timelineHasMore" class="btn-mini" :disabled="timelineLoadingMore" @click="loadMoreTimeline">
+            {{ timelineLoadingMore ? '加载中…' : `加载更多（已加载 ${timeline.length} / 共 ${timelineTotal} 条）` }}
+          </button>
+          <button v-else-if="!timelinePaged && timeline.length > 30" class="btn-mini" @click="showAllEvents = !showAllEvents">
             {{ showAllEvents ? '收起' : '查看全部' }}
           </button>
         </div>
@@ -599,6 +671,10 @@ onUnmounted(() => {
       </section>
 
       <!-- 媒体指标 -->
+      <!-- R4-F-03：422 降级展示时明示总数与“仅前 12 条”，不让用户误以为这就是全部。 -->
+      <p v-if="metricsDegraded" class="hint" role="status">
+        该会话共 {{ metricsStreamTotal }} 条媒体流，单次最多返回 12 条，此处仅展示前 12 条。
+      </p>
       <div class="grid-2 mb-16">
         <div class="card">
           <div class="card-head">
@@ -829,6 +905,9 @@ onUnmounted(() => {
 
 
 .timeline-body { padding: 0; }
+
+/* R3-P1-09：分页截断提示（中性小字，不抢错误态样式）。 */
+.note-inline { font-size: 12px; color: var(--text-3); padding: 10px 18px 0; }
 .tl-scroll { max-height: 420px; overflow: auto; }
 .tl-svg { width: 100%; display: block; }
 
