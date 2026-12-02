@@ -26,6 +26,8 @@ from __future__ import annotations
 import bisect
 from dataclasses import dataclass, field
 
+from ..core import analysis_control
+
 # ---------------------------------------------------------------
 # PS 层常量
 # ---------------------------------------------------------------
@@ -183,18 +185,12 @@ def _read_bits(buf: bytes, pos: int, n: int) -> tuple[int, int]:
 
 
 def _remove_emulation(data: bytes) -> bytes:
-    """去掉防竞争字节 00 00 03 -> 00 00"""
-    out = bytearray()
-    i = 0
-    n = len(data)
-    while i < n:
-        if i + 2 < n and data[i] == 0 and data[i + 1] == 0 and data[i + 2] == 3:
-            out += b'\x00\x00'
-            i += 3
-        else:
-            out.append(data[i])
-            i += 1
-    return bytes(out)
+    """去掉防竞争字节 00 00 03 -> 00 00
+
+    R3-P2-09：逐字节 Python 循环改为 bytes.replace（C 实现），与原循环
+    逐个非重叠匹配的语义一致（00 00 03 出现即替换，替换后继续向后扫描）。
+    """
+    return data.replace(b'\x00\x00\x03', b'\x00\x00')
 
 
 # ---------------------------------------------------------------
@@ -447,7 +443,10 @@ def analyze_es(es: bytes, start_time: float = 0.0) -> VideoInfo:
 
     # 两阶段分析复用同一份 NAL 列表，避免对整段 ES 做两遍扫描。
     nal_spans = list(_iter_nal_spans(es))
-    for nal, _off in nal_spans:
+    for _i, (nal, _off) in enumerate(nal_spans):
+        # R3-P2-09：小 NAL 密集的流单流可跑数十秒，定期检查取消。
+        if _i % 4096 == 0:
+            analysis_control.checkpoint()
         if not nal:
             continue
         b0 = nal[0]
@@ -530,7 +529,10 @@ def analyze_es(es: bytes, start_time: float = 0.0) -> VideoInfo:
             info.au_spans.append({'start': au_start, 'size': au_bytes,
                                   'kind': au_kind})
 
-    for nal, nal_start in nal_spans:
+    for _i, (nal, nal_start) in enumerate(nal_spans):
+        # R3-P2-09：同上，第二遍循环也要能响应取消。
+        if _i % 4096 == 0:
+            analysis_control.checkpoint()
         if not nal:
             continue
         size = len(nal) + 4
