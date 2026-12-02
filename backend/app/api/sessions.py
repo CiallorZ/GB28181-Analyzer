@@ -31,10 +31,9 @@ def _session_dialogs(db: Session, session_id: int) -> list[SipDialog]:
         .order_by(SipDialog.id)).all())
 
 
-def _session_sip_messages(db: Session, row: BusinessSession,
-                          dialogs: list[SipDialog] | None = None
-                          ) -> list[SipMessage]:
-    """会话 SIP 证据范围：Dialog 隔离，时序 / 检查器 / 会话导出共用。
+def _session_sip_stmt(db: Session, row: BusinessSession,
+                      dialogs: list[SipDialog] | None = None):
+    """会话 SIP 证据范围的 select 语句（不执行），供分页/计数复用。
 
     精确路径：只取 dialog_id 属于本会话 Dialog 的报文 —— 同一 Call-ID
     分叉出多个 Dialog 时，各 Dialog 的独有报文互不串扰。
@@ -56,9 +55,8 @@ def _session_sip_messages(db: Session, row: BusinessSession,
             .order_by(SipMessage.timestamp, SipMessage.id))
     if not dialogs:
         if not call_ids:
-            return []
-        return list(db.scalars(
-            base.where(SipMessage.call_id.in_(call_ids))).all())
+            return base.where(False)
+        return base.where(SipMessage.call_id.in_(call_ids))
     dialog_ids = [d.id for d in dialogs]
     dialog_tags = {d.to_tag for d in dialogs if d.to_tag}
     forked = set(db.scalars(
@@ -78,8 +76,18 @@ def _session_sip_messages(db: Session, row: BusinessSession,
         SipMessage.call_id.in_(call_ids),
         or_(*tag_ok),
     )
-    return list(db.scalars(base.where(or_(
-        SipMessage.dialog_id.in_(dialog_ids), fallback))).all())
+    return base.where(or_(
+        SipMessage.dialog_id.in_(dialog_ids), fallback))
+
+
+def _session_sip_messages(db: Session, row: BusinessSession,
+                          dialogs: list[SipDialog] | None = None
+                          ) -> list[SipMessage]:
+    """会话 SIP 证据范围：Dialog 隔离，时序 / 检查器 / 会话导出共用。
+
+    导出与报告需要全量，走这里；分页读取走 _session_sip_stmt。
+    """
+    return list(db.scalars(_session_sip_stmt(db, row, dialogs)).all())
 
 
 @router.get('/tasks/{task_id}/sessions', response_model=S.SessionList)
@@ -136,21 +144,32 @@ def session_source(session_id: int, db: Session = Depends(get_db)):
 
 
 @router.get('/sessions/{session_id}/sip')
-def session_sip(session_id: int, db: Session = Depends(get_db)):
+def session_sip(session_id: int, page: int = 1, page_size: int = 500,
+                db: Session = Depends(get_db)):
     """会话关联的 SIP 消息（M06 时序图数据源）
 
     证据范围与 /timeline、会话导出共用 _session_sip_messages：
     按 Dialog 隔离，同一 Call-ID 分叉时独有报文不串会话。
+
+    R3-P1-09：分页返回，page_size 上限 500（与前端 SipView 的
+    MESSAGE_ROW_LIMIT 封顶对齐）；默认取前 500 条，旧前端不传参时
+    行为不变。导出（/report）保持全量，不走这里。
     """
+    page = max(1, page)
+    page_size = min(500, max(1, page_size))
     row = db.get(BusinessSession, session_id)
     if not row:
         raise HTTPException(404, '会话不存在')
 
     dialogs = _session_dialogs(db, session_id)
     if not dialogs and not (row.call_ids or []):
-        return {'items': [], 'note': '该会话未关联到 SIP 消息'}
+        return {'items': [], 'dialog_ids': [], 'total': 0,
+                'page': page, 'page_size': page_size,
+                'note': '该会话未关联到 SIP 消息'}
 
-    msgs = _session_sip_messages(db, row, dialogs)
+    stmt = _session_sip_stmt(db, row, dialogs)
+    total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+    msgs = db.scalars(stmt.offset((page - 1) * page_size).limit(page_size)).all()
 
     items = []
     for m in msgs:
@@ -179,7 +198,8 @@ def session_sip(session_id: int, db: Session = Depends(get_db)):
             'headers': mask_sensitive_headers(m.headers),
             'body_preview': (m.body or '')[:400],
         })
-    return {'items': items, 'dialog_ids': [d.id for d in dialogs]}
+    return {'items': items, 'dialog_ids': [d.id for d in dialogs],
+            'total': total, 'page': page, 'page_size': page_size}
 
 
 @router.get('/sessions/{session_id}/report')
@@ -230,8 +250,18 @@ def session_report(session_id: int,
 
 
 @router.get('/sessions/{session_id}/timeline')
-def session_timeline(session_id: int, db: Session = Depends(get_db)):
-    """会话时间线：SIP 消息 + 媒体关键事件（M06 要求）"""
+def session_timeline(session_id: int, page: int = 1, page_size: int = 30,
+                     db: Session = Depends(get_db)):
+    """会话时间线：SIP 消息 + 媒体关键事件（M06 要求）
+
+    R3-P1-09：默认 30 条；“显示全部”改为分页追加（前端按 page 逐页
+    取），不再一次全量。SIP 只取到本页末尾为止的最早 page*page_size
+    条：合并排序后的前 page*page_size 项只可能含这些 SIP（其余 SIP
+    的时间戳都不比它们早）与全部媒体/诊断事件，所以切片精确；
+    total 为 SIP 总数 + 媒体事件数 + 有时间的诊断事件数。
+    """
+    page = max(1, page)
+    page_size = min(500, max(1, page_size))
     row = db.get(BusinessSession, session_id)
     if not row:
         raise HTTPException(404, '会话不存在')
@@ -239,7 +269,9 @@ def session_timeline(session_id: int, db: Session = Depends(get_db)):
     events = []
 
     # SIP 消息（与 /sip、会话导出同一证据范围：Dialog 隔离）
-    for m in _session_sip_messages(db, row):
+    sip_stmt = _session_sip_stmt(db, row)
+    sip_total = db.scalar(select(func.count()).select_from(sip_stmt.subquery())) or 0
+    for m in db.scalars(sip_stmt.limit(page * page_size)).all():
         label = m.method if m.is_request else str(m.status_code or '')
         events.append({
             'type': 'sip',
@@ -255,6 +287,7 @@ def session_timeline(session_id: int, db: Session = Depends(get_db)):
     # 媒体事件
     streams = db.scalars(
         select(MediaStream).where(MediaStream.session_id == session_id)).all()
+    media_events = 0
     for st in streams:
         ssrc = f'{st.ssrc:08x}' if st.ssrc is not None else '未知'
         events.append({
@@ -273,10 +306,14 @@ def session_timeline(session_id: int, db: Session = Depends(get_db)):
             'stream_id': st.id,
             'severity': 'normal',
         })
+        media_events += 2
     # 诊断事件
+    diag_events = 0
     for d in db.scalars(
             select(DiagnosticEvent)
             .where(DiagnosticEvent.session_id == session_id)).all():
+        if d.timestamp is None:
+            continue
         events.append({
             'type': 'diagnostic',
             'timestamp': d.timestamp,
@@ -287,10 +324,14 @@ def session_timeline(session_id: int, db: Session = Depends(get_db)):
             'diagnostic_id': d.id,
             'related_packet_ids': d.related_packet_ids or [],
         })
+        diag_events += 1
 
     events = [e for e in events if e.get('timestamp') is not None]
     events.sort(key=lambda e: e['timestamp'])
-    return {'items': events, 'session_id': session_id}
+    total = sip_total + media_events + diag_events
+    page_items = events[(page - 1) * page_size:page * page_size]
+    return {'items': page_items, 'session_id': session_id,
+            'total': total, 'page': page, 'page_size': page_size}
 
 
 @router.get('/sessions/{session_id}/media', response_model=S.StreamList)
@@ -304,25 +345,73 @@ def session_media(session_id: int, db: Session = Depends(get_db)):
 
 
 @router.get('/sessions/{session_id}/metrics')
-def session_metrics(session_id: int, db: Session = Depends(get_db)):
-    """媒体指标时间序列（M07-04 图表数据）"""
+def session_metrics(session_id: int,
+                    stream_id: Annotated[list[int] | None, Query(max_length=12)] = None,
+                    max_points: int = Query(1200, ge=1, le=10000),
+                    db: Session = Depends(get_db)):
+    """媒体指标时间序列（M07-04 图表数据）
+
+    R3-P1-11：max_points 默认 1,200 点/流，超限按时间桶聚合降采样；
+    单次最多 12 条流（与 task_metrics 同口径），会话流数超限且未用
+    stream_id 筛选时报 422，提示按流筛选。
+
+    R5-B-05：不存在的会话先报 404（与 session_sip 同款守卫），不再
+    返回 200 空列表。
+    """
+    if db.get(BusinessSession, session_id) is None:
+        raise HTTPException(404, '会话不存在')
     streams = db.scalars(
         select(MediaStream).where(MediaStream.session_id == session_id)
         .order_by(MediaStream.id)).all()
-    return {'items': _metric_series(db, streams)}
+    if stream_id is not None:
+        wanted = set(stream_id)
+        streams = [s for s in streams if s.id in wanted]
+    elif len(streams) > 12:
+        raise HTTPException(
+            422, '该会话共 %d 条媒体流，超过单次返回上限 12 条，'
+                 '请用 stream_id 参数按流筛选' % len(streams))
+    return {'items': _metric_series(db, streams, max_points=max_points)}
 
 
 @router.get('/tasks/{task_id}/media-metrics')
 def task_metrics(task_id: int, stream_id: Annotated[list[int], Query(min_length=1, max_length=12)],
+                 max_points: int = Query(1200, ge=1, le=10000),
                  db: Session = Depends(get_db)):
-    """批量读取总览趋势，包含尚未关联到信令的 RTP 流。"""
+    """批量读取总览趋势，包含尚未关联到信令的 RTP 流。
+
+    R3-P1-11：max_points 默认 1,200 点/流，超限按时间桶聚合降采样。
+    """
     streams = db.scalars(select(MediaStream).where(
         MediaStream.task_id == task_id, MediaStream.id.in_(stream_id),
     ).order_by(MediaStream.id)).all()
-    return {'items': _metric_series(db, streams)}
+    return {'items': _metric_series(db, streams, max_points=max_points)}
 
 
-def _metric_series(db: Session, streams):
+def _downsample_points(points: list[dict], max_points: int):
+    """时间桶聚合降采样（R3-P1-11）。
+
+    1 小时流 = 3,600 点/流，12 流同图约 43,000 点；ECharts 无 sampling
+    时逐点渲染会卡。点数超限时按时间分桶，桶内取时间与值的均值，
+    保留趋势形状；返回 (points, downsampled)。
+    """
+    if len(points) <= max_points:
+        return points, False
+    t0 = points[0]['t']
+    t1 = points[-1]['t']
+    if t1 <= t0:
+        return points[:max_points], True
+    buckets: dict[int, list] = {}
+    span = t1 - t0
+    for p in points:
+        idx = min(max_points - 1, int((p['t'] - t0) / span * max_points))
+        buckets.setdefault(idx, []).append(p)
+    out = [{'t': sum(i['t'] for i in items) / len(items),
+            'v': sum(i['v'] for i in items) / len(items)}
+           for items in (buckets[i] for i in sorted(buckets))]
+    return out, True
+
+
+def _metric_series(db: Session, streams, max_points: int = 1200):
     if not streams:
         return []
     metrics_by_stream = defaultdict(list)
@@ -337,19 +426,23 @@ def _metric_series(db: Session, streams):
     out = []
     for st in streams:
         metrics = metrics_by_stream[st.id]
+        bitrate, bitrate_down = _downsample_points(
+            [{'t': m.timestamp, 'v': m.bitrate}
+             for m in metrics if m.bitrate is not None],
+            max_points)
+        jitter, jitter_down = _downsample_points(
+            [{'t': m.timestamp, 'v': m.jitter}
+             for m in metrics if m.jitter is not None],
+            max_points)
         out.append({
             'stream_id': st.id,
             'ssrc': f'{st.ssrc:08x}' if st.ssrc is not None else None,
             'transport': st.transport,
             'clock_rate': st.clock_rate,
-            'bitrate_series': [
-                {'t': m.timestamp, 'v': m.bitrate}
-                for m in metrics if m.bitrate is not None
-            ],
-            'jitter_series': [
-                {'t': m.timestamp, 'v': m.jitter}
-                for m in metrics if m.jitter is not None
-            ],
+            'bitrate_series': bitrate,
+            'jitter_series': jitter,
+            # 降采样后为真：前端可据此提示“已按时间聚合降采样”。
+            'downsampled': bitrate_down or jitter_down,
             'extra': st.extra or {},
         })
     return out
