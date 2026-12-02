@@ -3,14 +3,13 @@
  *
  * 工作台与各深入页每次挂载都会重取同一批数据；在 /media、/sip 之间来回
  * 切换时，一次就是 6 个并发请求。分析结果只在任务重新分析后才会变化，
- * 所以用「任务 ID + 完成时间」作为版本号：重新分析会更新 completed_at，
- * 版本号随之改变，旧缓存自然失效，不需要调用方手动清。
+ * 所以用「任务 ID + 版本号」作为缓存版本：后端每次完成分析都在同一事务
+ * 内递增 TaskDetail.revision，版本号随之改变，旧缓存自然失效，不需要
+ * 调用方手动清。
  *
- * 注意：后端 TaskDetail（backend/app/schemas/task.py）目前没有 updated_at /
- * revision 这类稳定版本号字段，可用的时间字段只有 created_at、started_at、
- * completed_at，其中只有 completed_at 会随重分析改变，因此仍以它作版本。
- * 风险：若后端某次重分析不更新 completed_at，旧缓存会被误命中；根治需
- * 后端在 TaskDetail 里加 revision/updated_at，本处不编造不存在的字段。
+ * 回退：旧库的任务没有 revision 字段时，仍以 completed_at 作版本（正常
+ * 重分析会更新该字段，主路径安全）；revision 与 completed_at 都缺失时
+ * 用 'completed' 兜底。
  *
  * 只缓存已完成任务的结果；分析中/失败的任务不缓存，避免读到半成品。
  */
@@ -28,10 +27,12 @@ function stableStringify(value) {
 
 /** 任务结果版本号；未完成的任务返回 null（不缓存）
  *
- * 后端 TaskDetail 无 revision/updated_at 字段（见文件头注释），故仍取
- * completed_at；不要在这里读 task.revision 之类不存在的字段。 */
+ * 优先取后端 TaskDetail.revision（完成提交时同一事务内递增的单调版本）；
+ * 旧库任务无 revision 字段时回退到 completed_at；两者都缺失时用
+ * 'completed' 兜底。revision 为 0 是合法的初始版本，不得用 || 跳过。 */
 export function taskRevision(task) {
   if (!task || task.status !== 'completed') return null
+  if (task.revision !== undefined && task.revision !== null) return String(task.revision)
   return String(task.completed_at || 'completed')
 }
 
