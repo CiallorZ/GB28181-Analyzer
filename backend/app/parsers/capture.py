@@ -402,7 +402,9 @@ def iter_packets(path: str, display_filter: str | None = None,
 
                 item = {
                     'number': _int(num),
-                    'ts': float(ts) if ts else None,
+                    # R3-P2-10：float(ts) 原在 try 之外，单行坏时间戳会
+                    # 杀死整个索引扫描；改走安全转换，坏值记 None。
+                    'ts': _to_float(ts),
                     'src_ip': ip_src or v6_src or None,
                     'dst_ip': ip_dst or v6_dst or None,
                     'src_port': _int(t_sport) or _int(u_sport),
@@ -531,8 +533,10 @@ def dump_tcp_segments(path: str) -> dict:
             entry['meta'] = {
                 'ts': ts,
                 'stream_id': sid,
-                'src_ip': sip, 'src_port': int(sport) if sport else None,
-                'dst_ip': dip, 'dst_port': int(dport) if dport else None,
+                # R3-P2-10：端口 int() 原在 try 之外，坏值会杀死整个
+                # TCP 提取；改走 _to_int，坏值记 None。
+                'src_ip': sip, 'src_port': _to_int(sport),
+                'dst_ip': dip, 'dst_port': _to_int(dport),
             }
         if kept_bytes + len(data) > TCP_PAYLOAD_KEEP_BYTES:
             entry['truncated'] = True
@@ -559,7 +563,7 @@ RTP_PAYLOAD_KEEP_BYTES = 256 * 1024 * 1024
 RTP_HEADER_BYTES = 12
 
 
-def extract_udp_rtp_and_rtcp(path: str) -> tuple[list, list]:
+def extract_udp_rtp_and_rtcp(path: str) -> tuple[list, list, dict]:
     """一次扫描同时抽取 UDP RTP 与 RTCP
 
     大抓包只保留每条流开头 60 秒 / 全局 256 MiB 的完整 RTP 载荷，
@@ -567,6 +571,12 @@ def extract_udp_rtp_and_rtcp(path: str) -> tuple[list, list]:
     统计不受影响；只有 PS/ES 编码分析与预览取样会被限制。
 
     RTCP 通常很小，全部保留；compound 包交给 rtcp_analyzer 解析。
+
+    第三返回值是预算命中情况：{'hit': bool, 'truncated_streams': int,
+    'truncated_packets': int, 'truncated_stream_keys': [(ssrc, src_ip,
+    src_port, dst_ip, dst_port), ...]}。调用方把它并入 media_limits，
+    否则纯 UDP 大抓包即使编码分析只取了前 60 秒，结论也不会带任何
+    限定（B-04）。
     """
     if not TSHARK:
         raise CaptureError('未找到 tshark')
@@ -574,6 +584,8 @@ def extract_udp_rtp_and_rtcp(path: str) -> tuple[list, list]:
     rtcp_out: list = []
     stream_start: dict = {}
     kept_bytes = 0
+    truncated_streams: set = set()
+    truncated_packets = 0
     for r in iter_fields(path, [
         'frame.number', 'frame.time_relative',
         'ip.src', 'udp.srcport', 'ip.dst', 'udp.dstport', 'udp.payload',
@@ -601,8 +613,10 @@ def extract_udp_rtp_and_rtcp(path: str) -> tuple[list, list]:
                 epoch = None
         meta = {
             'frame': frame, 'ts': ts, 'epoch': epoch,
-            'src_ip': r[2], 'src_port': int(r[3]) if r[3] else None,
-            'dst_ip': r[4], 'dst_port': int(r[5]) if r[5] else None,
+            # R3-P2-10：端口 int() 原在 try 之外，坏值会杀死整个 RTP 阶段；
+            # 改走 _to_int，坏值记 None。
+            'src_ip': r[2], 'src_port': _to_int(r[3]),
+            'dst_ip': r[4], 'dst_port': _to_int(r[5]),
         }
         # 先判 RTCP：版本位与 RTP 相同，PT 200-207 不属于媒体统计。
         if rtp_analyzer.is_rtcp(payload):
@@ -621,13 +635,25 @@ def extract_udp_rtp_and_rtcp(path: str) -> tuple[list, list]:
         else:
             # 至少保留固定头，上层还要解析序号/时间戳/SSRC。
             kept = payload[:RTP_HEADER_BYTES]
+            truncated_packets += 1
+            truncated_streams.add((
+                int.from_bytes(ssrc_key, 'big'),
+                r[2], _to_int(r[3]),
+                r[4], _to_int(r[5])))
         rtp_out.append({
             **meta,
             'payload': kept,
             'payload_size': len(payload),
             'payload_truncated': not keep,
         })
-    return rtp_out, rtcp_out
+    budget = {
+        'hit': bool(truncated_streams),
+        'truncated_streams': len(truncated_streams),
+        'truncated_packets': truncated_packets,
+        'truncated_stream_keys': sorted(
+            truncated_streams, key=lambda k: (str(k[1]), k[0] or 0)),
+    }
+    return rtp_out, rtcp_out, budget
 
 
 def extract_udp_rtp(path: str) -> list:
@@ -664,13 +690,18 @@ def _read_pcap_frame(path: str, offset: int, length: int) -> bytes | None:
 
 
 def extract_raw_packet_at(path: str, number: int, file_offset: int = 0,
-                          raw_length: int = 0) -> bytes | None:
-    """优先按已知偏移直接读取单帧原始字节；不可用时回退到全量扫描。"""
+                          raw_length: int = 0) -> tuple[bytes | None, bool]:
+    """优先按已知偏移直接读取单帧原始字节；不可用时回退到全量扫描。
+
+    返回 (data, fell_back)：fell_back 为真表示走了全量扫描回退路径
+    （无偏移，或偏移读取失败），调用方据此在响应里标注
+    （R3-P1-10），引导用户重分析一次拿到偏移。
+    """
     if file_offset and raw_length:
         data = _read_pcap_frame(path, file_offset, raw_length)
         if data:
-            return data
-    return extract_raw_packet(path, number)
+            return data, False
+    return extract_raw_packet(path, number), True
 
 
 def extract_raw_packet(path: str, number: int) -> bytes | None:
