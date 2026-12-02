@@ -12,9 +12,9 @@ def _big_body_row(number=1):
     """一条带 50KB 正文的 MESSAGE 行（正文附在 msg_hdr 空白行之后，
     与 build_message 从 tshark 取正文的路径一致）。"""
     headers = (
-        'From: <sip:a@b>;tag=1\r\nTo: <sip:c@d>\r\n'
-        'Call-ID: big-body\r\nCSeq: 1 MESSAGE\r\n'
-        'Content-Type: application/sdp\r\n\r\n' + 'A' * 50000)
+        'From: <sip:a@b>;tag=1\\r\\nTo: <sip:c@d>\\r\\n'
+        'Call-ID: big-body\\r\\nCSeq: 1 MESSAGE\\r\\n'
+        'Content-Type: application/sdp\\r\\n\\r\\n' + 'A' * 50000)
     return (str(number), '0.1', '10.0.0.1', '5060', '', '10.0.0.2', '5060',
             '', '1 MESSAGE', '', 'MESSAGE sip:x SIP/2.0', '', headers, '')
 
