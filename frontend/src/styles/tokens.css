@@ -52,7 +52,8 @@
   --space-8: 32px;
   --space-9: 48px;
   /* Font stacks are exported only here; goodui.css only declares @font-face. */
-  --font-cjk: "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
+  /* T-01（WinUI 3 路线 c）：Win11 系统字体优先，无则回落原栈，零下载、离线可用。 */
+  --font-cjk: "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
   --font-sans: "goodui Sans", var(--font-cjk);
   --font-heading: "goodui Display", var(--font-cjk);
   --font-mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
@@ -82,11 +83,12 @@
 
 :root[data-theme="light"] {
   color-scheme: light;
-  --bg: #f5f4f2;
+  /* T-03（WinUI 3 路线 c）：浅色暖灰中性化，与 Fluent 中性面同系；mast 暖调不动。 */
+  --bg: #f9f9f9;
   --bg-2: #fbfaf9;
   --surface: #ffffff;
-  --surface-2: #f6f5f4;
-  --surface-3: #efeeed;
+  --surface-2: #f3f3f3;
+  --surface-3: #ececec;
   --surface-4: #e6e4e3;
   --bg-input: #ffffff;
   --bg-table-stripe: #fbfaf9;
@@ -131,7 +133,8 @@
   --tower-opacity: .36;
   --canvas-glow: #f6eeec;
   --panel-border: var(--line);
-  --panel-shadow: 0 1px 2px rgb(55 43 43 / 4%), 0 8px 20px -16px rgb(62 46 46 / 19%);
+  /* T-04（WinUI 3 路线 c）：浅色阴影去暖 tint，改中性黑透明度；深色段不动。 */
+  --panel-shadow: 0 1px 2px rgb(0 0 0 / 6%), 0 8px 20px -12px rgb(0 0 0 / 12%);
 }
 :root, :root[data-theme="dark"] {
   color-scheme: dark;
