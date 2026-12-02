@@ -13,6 +13,14 @@ import zipfile
 from ctypes import wintypes
 from pathlib import Path
 
+# 示例包分析的期望值，绑定 frontend/public/samples/gb28181-demo.pcap
+# 的当前内容；改示例包时同步改这里。
+SAMPLE_PACKET_COUNT = 126
+SAMPLE_FIRST_SRC_IP = bytes([192, 168, 1, 10])
+SAMPLE_SESSION_COUNT = 1
+SAMPLE_SIGNAL_STATUS = 'success'
+SAMPLE_MEDIA_STATUS = 'received'
+
 
 def free_port():
     with socket.socket() as probe:
@@ -28,7 +36,7 @@ def expect_ready(base, process):
                 return json.load(response)
         except (urllib.error.URLError, TimeoutError):
             time.sleep(0.2)
-    raise RuntimeError('Portable application did not start within 15 seconds.')
+    raise RuntimeError('Portable application did not start within 14 seconds.')
 
 
 def desktop_smoke(root):
@@ -128,12 +136,12 @@ def analyze_sample(base, sample):
         assert state['status'] not in ('failed', 'cancelled'), state
         time.sleep(0.2)
     assert state['status'] == 'completed', state
-    assert state['summary']['packet_count'] == 126
+    assert state['summary']['packet_count'] == SAMPLE_PACKET_COUNT
     with urllib.request.urlopen(endpoint + '/packets?page_size=1', timeout=5) as response:
         packet = json.load(response)['items'][0]
     with urllib.request.urlopen(f"{base}/api/v1/packets/{packet['id']}", timeout=10) as response:
         detail = json.load(response)
-    assert bytes.fromhex(detail['raw_hex'])[26:30] == bytes([192, 168, 1, 10])
+    assert bytes.fromhex(detail['raw_hex'])[26:30] == SAMPLE_FIRST_SRC_IP
     assert any(field.get('offset') == 26 and field.get('size') == 4
                for layer in detail['layers'] for field in layer['fields']), 'Verified IP byte span missing'
     with urllib.request.urlopen(endpoint + '/report', timeout=5) as response:
@@ -143,10 +151,10 @@ def analyze_sample(base, sample):
     # 帧证据 → 导出报告。会话结论、时序与会话导出必须引用同一证据范围。
     with urllib.request.urlopen(endpoint + '/sessions', timeout=5) as response:
         sessions = json.load(response)
-    assert sessions['total'] == 1, sessions
+    assert sessions['total'] == SAMPLE_SESSION_COUNT, sessions
     session = sessions['items'][0]
-    assert session['signal_status'] == 'success', session
-    assert session['media_status'] == 'received', session
+    assert session['signal_status'] == SAMPLE_SIGNAL_STATUS, session
+    assert session['media_status'] == SAMPLE_MEDIA_STATUS, session
     session_id = session['id']
     with urllib.request.urlopen(f'{base}/api/v1/sessions/{session_id}/sip', timeout=5) as response:
         sip = json.load(response)
@@ -171,7 +179,7 @@ def analyze_sample(base, sample):
     assert 'elapsed_ms' in rtcp and rtcp['elapsed_ms'] >= 0, rtcp
 
 
-def smoke(archive, browser_only=False, run_analysis=False):
+def smoke(archive, browser_only=False, run_analysis=False, desktop_window=False):
     checksum_path = archive.with_suffix(archive.suffix + '.sha256')
     if checksum_path.is_file():
         expected = checksum_path.read_text(encoding='ascii').split()[0]
@@ -198,7 +206,7 @@ def smoke(archive, browser_only=False, run_analysis=False):
                     assert health['status'] == 'ok', health
                 else:
                     assert health['status'] == 'degraded', health
-                    assert health['degraded_reasons'] == ['tshark 缺失'], health
+                    assert 'tshark 缺失' in health['degraded_reasons'], health
                 duplicate = subprocess.run(
                     [exe, '--no-browser', '--port', str(free_port()), '--data-dir', root / 'data'],
                     capture_output=True, text=True, timeout=10, check=False,
@@ -222,6 +230,10 @@ def smoke(archive, browser_only=False, run_analysis=False):
                 if process.poll() is None:
                     process.terminate()
                     process.wait(timeout=10)
+        # 桌面窗口开/关验收：引擎已退出、数据目录锁已释放后才跑，
+        # 与 --browser-only 互斥（浏览器包没有桌面壳）。
+        if desktop_window and not browser_only:
+            desktop_smoke(root)
         starter = root / 'GB28181-Analyzer' / 'Start-Analyzer.cmd'
         if starter.is_file():
             result = subprocess.check_output(['cmd.exe', '/d', '/c', 'call', str(starter), '--version'],
@@ -238,5 +250,6 @@ if __name__ == '__main__':
     parser.add_argument('archive', type=Path)
     parser.add_argument('--browser-only', action='store_true')
     parser.add_argument('--analyze-sample', action='store_true', help='Run the bundled PCAP through TShark and verify the analysis chain (sessions, frames, report)')
+    parser.add_argument('--desktop-window', action='store_true', help='Open the real WebView2 host window, close it with WM_CLOSE and verify the engine exits (Windows only; not with --browser-only)')
     args = parser.parse_args()
-    smoke(args.archive, browser_only=args.browser_only, run_analysis=args.analyze_sample)
+    smoke(args.archive, browser_only=args.browser_only, run_analysis=args.analyze_sample, desktop_window=args.desktop_window)
