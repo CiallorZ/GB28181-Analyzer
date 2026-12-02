@@ -15,6 +15,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy.exc import OperationalError
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -31,6 +32,10 @@ from .parsers import capture
 
 LOG_PATH = configure_logging(settings.LOG_DIR, settings.DEBUG)
 log = logging.getLogger('gb28181')
+
+# R3-P2-12：启动期数据库初始化失败时的原因（None 表示初始化成功）。
+# 磁盘满时服务以 degraded 状态启动而不是直接退出，health 会带上该字段。
+DB_STARTUP_ERROR: str | None = None
 
 
 def validate_startup_security() -> None:
@@ -68,21 +73,13 @@ def validate_startup_security() -> None:
             settings.HOST)
 
 
-def _startup():
-    validate_startup_security()
-    if is_external_listen(settings.HOST):
-        log.warning(
-            '服务对外监听于 %s（ALLOWED_HOSTS=%s），请确认网络可信且已加鉴权。',
-            settings.HOST, ','.join(settings.ALLOWED_HOSTS))
-    try:
-        backup = backup_before_upgrade()
-        if backup:
-            log.info('数据库升级前备份：%s', backup)
-    except Exception as exc:
-        log.exception('数据库升级前备份失败：%s', exc)
-    init_db()
+def _cleanup_stale_tasks(error_message: str) -> int:
+    """把仍处于 ANALYZING / 排队 PENDING 的任务置 FAILED，返回清理数。
 
-    # 清理上次异常退出遗留的 analyzing 任务，否则会一直显示"分析中"
+    架构-②：启动与关闭共用。启动时清理上次异常退出的残留；关闭时
+    清理本次未完成的任务。失败只记日志、不抛出——关闭路径绝不能
+    因为清理失败而阻塞退出。
+    """
     from sqlalchemy import select as _select
     from .core.db import session_scope
     from .models.entities import AnalysisTask, TaskStatus
@@ -94,12 +91,43 @@ def _startup():
                  (AnalysisTask.stage == '排队中')))).all()
             for t in stale:
                 t.status = TaskStatus.FAILED
-                t.error_message = '分析进程中断（服务重启），请重新分析'
+                t.error_message = error_message
                 t.stage = '已中断'
             if stale:
                 log.warning('清理了 %d 个中断的分析任务', len(stale))
+            return len(stale)
     except Exception as e:
         log.error('清理僵尸任务失败：%s', e)
+        return 0
+
+
+def _startup():
+    global DB_STARTUP_ERROR
+    validate_startup_security()
+    if is_external_listen(settings.HOST):
+        log.warning(
+            '服务对外监听于 %s（ALLOWED_HOSTS=%s），请确认网络可信且已加鉴权。',
+            settings.HOST, ','.join(settings.ALLOWED_HOSTS))
+    try:
+        backup = backup_before_upgrade()
+        if backup:
+            log.info('数据库升级前备份：%s', backup)
+    except Exception as exc:
+        log.exception('数据库升级前备份失败：%s', exc)
+    # R3-P2-12：磁盘满时 init_db() 抛 OperationalError，旧代码直接穿出
+    # lifespan、服务起不来。这里记明确日志并以 degraded 状态继续启动
+    # （健康检查会报数据库不可写），不要直接退出。
+    db_ready = True
+    try:
+        init_db()
+    except OperationalError as exc:
+        db_ready = False
+        DB_STARTUP_ERROR = str(exc)
+        log.error('数据库初始化失败（%s），服务以 degraded 状态启动：'
+                  '请释放磁盘空间后重启，分析与上传暂不可用', exc)
+
+    # 清理上次异常退出遗留的 analyzing 任务，否则会一直显示"分析中"
+    _cleanup_stale_tasks('分析进程中断（服务重启），请重新分析')
 
     # 启动时按保留策略清理磁盘
     try:
@@ -117,17 +145,51 @@ def _startup():
     except Exception as e:
         log.warning('启动清理失败：%s', e)
 
-    log.info('数据库已就绪：%s', settings.DATABASE_URL)
+    if db_ready:
+        log.info('数据库已就绪：%s', settings.DATABASE_URL)
+    else:
+        log.warning('数据库未就绪（degraded 启动）：%s', settings.DATABASE_URL)
     log.info('tshark: %s', capture.TSHARK or '未找到')
     log.info('ffmpeg: %s', capture.FFMPEG or '未找到')
     if not capture.TSHARK:
         log.warning('未找到 tshark，分析功能将不可用')
 
 
+def _shutdown():
+    """架构-②：正常退出时清理（Ctrl+C、关窗经 stdin 信号、uvicorn 停服）。
+
+    顺序：取消全部运行中任务（Control.cancel 会 kill 登记的 tshark /
+    ffmpeg 子进程）→ 关闭分析线程池（wait=False，绝不能卡住退出）→
+    把仍 ANALYZING / 排队 PENDING 的任务置 FAILED（复用启动时的僵尸
+    清理）。每步各自 try/except，任何一步失败都不阻塞退出。
+    注意：这不是 SIGKILL 场景——宿主直接杀进程树时任何 Python 层面的
+    shutdown 钩子都跑不到，CHANGELOG 只写“正常退出时清理”。
+    """
+    try:
+        from .core import analysis_control
+        for control in list(analysis_control.active_tasks.values()):
+            try:
+                control.cancel()
+            except Exception:
+                log.exception('shutdown 取消运行中任务失败')
+    except Exception:
+        log.exception('shutdown 取消运行中任务失败')
+    try:
+        from .services.task_runner import runner
+        runner.shutdown(wait=False)
+    except Exception:
+        log.exception('shutdown 关闭分析线程池失败')
+    try:
+        _cleanup_stale_tasks('分析进程中断（服务退出），请重新分析')
+    except Exception:
+        log.exception('shutdown 清理中断任务失败')
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     _startup()
     yield
+    _shutdown()
 
 
 app = FastAPI(
@@ -206,6 +268,7 @@ def health():
     P1-4：下发后端唯一上传上限 max_upload_mb，供前端上传前校验。
     """
     from .core import analysis_control
+    from .core import db as _db_mod
     tools = toolchain.status()['tools']
     deps = {name: bool(tools[name]['available'])
             for name in ('tshark', 'capinfos', 'ffmpeg', 'ffprobe', 'dumpcap')}
@@ -241,6 +304,10 @@ def health():
         'version': __version__,
         'dependencies': deps,
         'database': settings.DATABASE_URL.split('://')[0],
+        # R3-P2-11：写锁冲突累计次数（排障用；只读计数，不含敏感信息）。
+        'db_locked_count': _db_mod.db_locked_count,
+        # R3-P2-12：启动期数据库初始化失败的原因（成功时为 None）。
+        'db_startup_error': DB_STARTUP_ERROR,
         'max_upload_mb': settings.MAX_UPLOAD_MB,
         'disk_free_mb': disk_free_mb,
         'disk_free_warn_mb': settings.DISK_FREE_WARN_MB,
@@ -280,6 +347,20 @@ async def _validation_err(_req: Request, exc: RequestValidationError):
         content={'error': '请求参数无效', 'status': 422,
                  'code': 'validation_error', 'detail': exc.errors()},
     )
+
+
+@app.exception_handler(Exception)
+async def _unhandled_err(_req: Request, exc: Exception):
+    """R3-P1-01：兜底全部未预料异常，走统一错误体。
+
+    不回显异常原文（避免泄漏路径与内部细节）；DEBUG 模式下可附 detail。
+    """
+    log.exception('未处理异常：%s', exc)
+    content = {'error': '服务内部错误，请稍后重试', 'status': 500,
+               'code': 'internal_error'}
+    if settings.DEBUG:
+        content['detail'] = '%s: %s' % (type(exc).__name__, exc)
+    return JSONResponse(status_code=500, content=content)
 
 
 def run():
