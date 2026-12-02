@@ -80,6 +80,11 @@ const actions = computed(() => {
   const list = props.actions
   return Array.isArray(list) ? list.filter(a => typeof a === 'string' && a.trim()).slice(0, 4) : []
 })
+// F-08：与洞察页 hero 同款截断——超限时补「还有 N 条，见诊断页」。
+const actionsTotal = computed(() => Array.isArray(props.actions)
+  ? props.actions.filter(a => typeof a === 'string' && a.trim()).length
+  : 0)
+const actionsOverflow = computed(() => Math.max(0, actionsTotal.value - actions.value.length))
 
 const confidenceLabel = computed(() => ({
   confirmed: '已确认',
@@ -140,11 +145,14 @@ const confidenceLabel = computed(() => ({
       <section v-if="actions.length" class="chain-panel">
         <header class="chain-panel-head">
           <span class="chain-panel-title">下一步检查</span>
-          <span class="chain-panel-tag">{{ actions.length }} 项</span>
+          <span class="chain-panel-tag">{{ actionsTotal }} 项</span>
         </header>
         <ol class="chain-actions">
           <li v-for="(action, i) in actions" :key="i">
             <b>{{ i + 1 }}</b><span>{{ action }}</span>
+          </li>
+          <li v-if="actionsOverflow" class="chain-more">
+            还有 {{ actionsOverflow }} 条，见<router-link :to="{ name: 'diagnostics', query: { task: store.currentTaskId } }">诊断页</router-link>
           </li>
         </ol>
       </section>
@@ -413,6 +421,13 @@ const confidenceLabel = computed(() => ({
   display: grid; place-items: center;
   margin-top: 1px;
 }
+/* F-08：截断余数行——不编号，占满整行。 */
+.chain-actions .chain-more {
+  grid-template-columns: minmax(0, 1fr);
+  font-size: 12px;
+  color: var(--text-3);
+}
+.chain-more a { color: var(--color-data-primary); }
 
 @media (max-width: 1100px) {
   .chain-links { grid-template-columns: repeat(2, minmax(0, 1fr)); }
