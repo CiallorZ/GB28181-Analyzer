@@ -87,7 +87,7 @@ def test_no_cancel_replaces_old_results(db, make_task, monkeypatch, tmp_path):
 
 
 def test_cancel_blocked_by_delete_write_lock(db, make_task, monkeypatch,
-                                             tmp_path):
+                                               tmp_path):
     """实证残留窗口：删除执行期间，并发取消的写会被写锁挡住。
 
     在第二条删除语句处，用短超时（0.5 秒）的独立引擎尝试写 CANCELLED：
