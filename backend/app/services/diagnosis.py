@@ -1535,7 +1535,7 @@ def _observations(sessions, streams, messages, capture_end):
             if window >= 32:
                 yield Diagnostic(rule_id='SIP-002', severity='warning', evidence_level='suspected',
                                  title='REGISTER 后至少 32 秒未观察到响应',
-                                 description='观察窗口覆盖了请求后的 32 秒，同一事务内未见响应。', evidence={**evidence, 'window_s':window}, **common)
+                             description='观察窗口覆盖了请求后的 32 秒，同一事务内未见响应。', evidence={**evidence, 'window_s':window}, **common)
         if key[2] != 'ACK' and len(req) >= 4:
             directions = defaultdict(list)
             for msg in req:
