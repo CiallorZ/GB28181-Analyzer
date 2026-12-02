@@ -4,7 +4,7 @@
 
 平台返回了 SIP 200 OK，为什么预览仍然黑屏？GB28181 Analyzer 把点播信令、SDP 协商、实际捕获的媒体、重建画面和诊断证据放进同一个任务，并用规则引擎给出**一眼结论**和**根因链**——先告诉你最可能卡在哪一环，再让你回到具体报文复核。分析在本机完成，抓包不上传。
 
-**[下载 v1.4.6 Windows x64 便携包](https://github.com/CiallorZ/gb28181-analyzer/releases/download/v1.4.6/gb28181-analyzer-windows-x64-v1.4.6.zip)** · [SHA-256 校验](https://github.com/CiallorZ/gb28181-analyzer/releases/download/v1.4.6/SHA256SUMS.txt) · [发行说明](https://github.com/CiallorZ/gb28181-analyzer/releases/tag/v1.4.6)
+**[下载 v1.8.0 Windows x64 便携包](https://github.com/CiallorZ/gb28181-analyzer/releases/download/v1.8.0/gb28181-analyzer-windows-x64-v1.8.0.zip)** · [SHA-256 校验](https://github.com/CiallorZ/gb28181-analyzer/releases/download/v1.8.0/SHA256SUMS.txt) · [发行说明](https://github.com/CiallorZ/gb28181-analyzer/releases/tag/v1.8.0)
 
 ![浅色工作台：抓包导入、协议流程演示与最近任务](docs/screenshots/uiux/workbench-light.png)
 
@@ -164,7 +164,7 @@ npm run budget
 npm audit --audit-level=moderate --registry=https://registry.npmjs.org
 ```
 
-也可以直接双击 `start-dev.bat`（Windows）或运行 `./start-dev.sh`。前端在 `frontend/`，后端在 `backend/`，桌面壳在 `desktop/` 与 `desktop-nsh/`，离线启动器与打包脚本在 `scripts/offline/`。[开发环境与验证命令](CONTRIBUTING.md) · [发布流程](docs/RELEASE.md) · [更新记录](CHANGELOG.md) · [代码走查记录](docs/QUALITY-REVIEW-2026-11-28.md)
+也可以直接双击 `start-dev.bat`（Windows）或运行 `./start-dev.sh`。前端在 `frontend/`，后端在 `backend/`，桌面壳在 `desktop/` 与 `desktop-nsh/`，离线启动器与打包脚本在 `scripts/offline/`（离线单文件包目前不发布，实验性）。[开发环境与验证命令](CONTRIBUTING.md) · [发布流程](docs/RELEASE.md) · [更新记录](CHANGELOG.md) · [代码走查记录](docs/QUALITY-REVIEW-2026-11-28.md)
 
 ---
 
