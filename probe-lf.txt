@@ -1,3 +1,43 @@
-line one
-line two
-line three
+- R3-P2-14：普通上传磁盘满返 507“剩余空间不足以保存上传文件，释放空间后可重试”，与断点续传同口径。
+- R3-P2-15：TCP 32 位序号回绕按首段序号做有符号展开重组，跨回绕点记 `tcp_seq_wrapped` 进 media_limits（同一方向序号跨度 < 2³¹ 的假设）。
+- R3-P2-01：无 To-Tag 的非 1xx 终态响应被并入已有终态的腿时，在该 Dialog 与会话 notes 里记一条提示（拒绝不再静默消失）。
+- R3-P2-03：Dialog 行注明“共享报文的重传只记首腿”，后腿重传数为 0 不代表无重传（记进 Dialog 与会话 notes）。
+- R3-P2-18：`extract_fields` 回退分支降级时记一条带 task_id 的警告日志。
+- R3-P2-21：`bench-100mb.py` 去掉 docstring 里不存在的 `--python` 选项；系统解释器缺依赖时 extract 记 `skipped` + 原因“依赖缺失”，不再记 failed。
+- 架构-②：正常退出时清理运行中任务与子进程——lifespan 补 shutdown 段（取消全部 Control → `runner.shutdown(wait=False)` → 仍 ANALYZING/排队 PENDING 的任务置 FAILED，复用启动时的僵尸清理逻辑 `_cleanup_stale_tasks`）；全程 try/except，不阻塞退出。本项只覆盖正常退出（Ctrl+C、关窗经 stdin 信号、uvicorn 停服），不覆盖 SIGKILL 场景。`runner` 支持 shutdown 后懒重建线程池。
+- 架构-③：AI worker 不再跨线程传请求 Session——`services/ai.py` 在 context is None 且 db is None 时自建短生命周期 SessionLocal（用完即关），`api/ai.py` 两个 SSE worker 传 `db=None`；签名保持兼容。
+
+后端（性能与架构）：
+
+- R3-P1-06：SIP/RTP 全量物化收口——`_load_sip` 返回前把内存里的 `info.body` 截断到与入库一致的 20,000 字节（`SIP_BODY_KEEP_BYTES`）；`_run` 在 `_backfill_session_links` 返回后预先算好下游瘦身输入再 `del sip_msgs`，SIP 峰值不再与 RTP 峰值重叠。终版前不做流式重构；发布说明保留“大抓包内存占用较高”的已知限制。
+- R3-P1-07：纯 Python 阶段取消检查点——新增 `_PeriodicCheckpoint`（每 2,000 条或每 1 秒），接在 `_load_sip` 循环（进度 30%→44%）、报文索引扫描（15%→29%）、`build_dialogs`/`build_sessions` 前后、`_analyze_rtp` 的 UDP 解析/分组/TCP 方向/到达时间修正循环与逐流保存循环（60%→74%）；取消不再等整段跑完（20,000 条 SIP 实测 6.41 秒、100,000 条外推约 32 秒且进度静止的问题由此缓解）。
+- R3-P1-08：`call_id`/`session_id` 复合索引——补 `ix_packet_task_callid (task_id, call_id)`、`ix_packet_task_session (task_id, session_id)`，`SipMessage` 补 `ix_sip_task_dialog (task_id, dialog_id)`；`ensure_indexes` 会给旧库补建；EXPLAIN QUERY PLAN 实测（3 任务 × 500 行 + ANALYZE）三条查询均走新覆盖索引，不再扫全任务逐行过滤。
+- R3-P1-09（后端）：会话 SIP / 时间线分页——`session_sip` 加 `page`/`page_size`（上限 500，与前端 `MESSAGE_ROW_LIMIT` 封顶对齐，默认前 500 条）；`session_timeline` 默认 30 条，`page`/`page_size` 分页追加；响应带 `total`/`page`/`page_size`；会话导出（`/report`）保持全量。
+- R3-P1-10：报文详情 PDML 缓存与回退标注——`_build_layers` 的 PDML 结果按 `(task_id, packet_number)` 做进程内 LRU 缓存（上限 128 条，只缓存解析成功的非空结果，返回深拷贝）；`extract_raw_packet_at` 上报是否走了回退，无偏移回退全量扫描时 `PacketDetail.raw_note` 标注“无偏移回退全量扫描”，引导重分析一次拿到偏移。
+- R3-P1-11：码率序列封顶降采样——`task_metrics`/`session_metrics` 加 `max_points` 参数（默认 1,200 点/流，上限 10,000），超限按时间桶聚合（桶内时间与值的均值）降采样，响应带 `downsampled` 标志；`session_metrics` 限流数 12 条（与 `task_metrics` 同口径），超限且未用 `stream_id` 筛选时报 422 提示按流筛选。
+- 架构-①（后端）：时间戳 UTC 带 Z 序列化——一处公共口径 `core.timeutil.utc_iso_z` + `schemas/task.py` 的 `UtcDateTime`，覆盖 `TaskBrief.created_at`、`TaskDetail.started_at`/`completed_at`、`FileInfo.capture_start`/`capture_end`；`api/comparisons.py` 的指纹 `completed_at` 与快照 `created_at` 走同一口径；导出 JSON 载荷与保留策略的 purge 标记同步收尾；全仓不再有裸 `isoformat()` 调用点（审计日志的 `time` 本身带 `+00:00`，不在此列）。
+
+前端：
+
+- R3-P2-04：`askConfirm` 单槽位守卫——已有待结算的确认时，第二次并发调用直接按取消结算（返回已 `resolve(false)` 的 Promise），不再覆盖第一次的 `resolve`；第一次仍由用户操作或加载失败 `onError` 结算。新增 `frontend/src/utils/confirmSlot.js`。
+- R3-P2-05：工作台轮询放弃逻辑——`loadTask` 连续失败 5 次后停轮询并写终态文案“多次读取分析进度失败，已停止轮询，请刷新页面重试。”；404（任务已被删除）立即写“任务已被删除”并停轮询，不再每秒打无效请求。`client.js` 拦截器把 HTTP 状态挂在错误对象上（不改 message），并导出 `isTaskDeleted` 供轮询判定，message 兜底仍认后端 404 文案“任务不存在”。
+- R3-P2-06：`AsyncLoadError` 配内联最小 `errorComponent`（纯文本，不依赖外部 chunk）：它的 chunk 失败时八个异步组件的失败态仍有字可看。未改回静态 import，不吃首屏余量。
+- R3-P2-24：诊断页常驻“已加载 N / 共 M 条”；追加超过 1,000 条时提示改用严重度/规则筛选缩小范围。
+- R3-P1-09（前端接线）：会话 SIP / 时间线按 `page`/`page_size` 取数（上限 500）；时间线默认仍 30 条，“显示全部”改为分页追加（100 条/页）。前端按 `total` 有无自动适配：有 `total` 进入分页模式，无 `total` 走本地展开、不追加；追加页用稳定键去重，0 条新增即视为已加载全部。会话 SIP 超 500 条时提示总数（会话详情与 SIP 页两处）。
+- 架构-①（前端）：时间戳按 UTC 解析渲染——抽共享 `utils/time.js` 的 `utcTime`（无后缀补 `Z`、按 UTC 分量渲染），任务列表、对比趋势历史、对比详情三处展示点统一走它；全仓扫过其余 `new Date(x).toLocaleString`：设置页审计时间自带 `+00:00` 后缀、CaptureIntake 已在解析前补 `Z`，均不是同一类问题，未改。后端序列化带 `Z` 是后端项；本前端解析兼容新旧两种格式。
+- M-05：窄屏键盘行为断言接入 `scripts/capture-uiux.mjs` 的 `verifyBehaviour(narrow=true)`，窄屏不再跳过：`[` 改为状态断言（`.compact` 类翻转）+ 侧栏切换按钮 `display:none`（≤1100px 侧栏已是 56px 图标态）；新增 `j`/`k` 在堆叠后会话列表里移动选中项、 `/` 聚焦后输入过滤词消息列表随之过滤（双向验证，清空后恢复）两条窄屏特有断言。本机无浏览器未实跑，须 Windows 机实跑 `capture-uiux.mjs --narrow` 后才能标完成。
+
+打包：
+
+- S-11(b)：`build-windows.ps1` 加 NSH 哈希链 sidecar——首次解压（zip 已验签）后立即算 `nsh.exe` SHA256 存 `build/windows/nsh.exe.sha256`（放 zip 同级目录，不放解压目录内）；后续构建先比对 sidecar，不符删缓存、从已验 zip 重解；sidecar 缺失视为“未校验”并告警、删缓存重建，不静默信任；zip 仍在且已验过时只重解、不重下。(c) 版本探针与 (d) 签名校验须 Windows 机先确认输出/签名状态，本阶段不做。
+- 首屏预算披露（M-07 仲裁口径，以 `npm run budget` 为准）：首屏同步 JS 由 99.7 KB 升至 **100.0 KB**（`index` 56.1 KB + `vue` 43.9 KB，打印值一位小数）。精确值：gzip 合计 **102,382 / 102,400 字节**，距 100 KB 目标线（100×1024）还剩 **18 字节——未顶破目标，但已贴线**，下次任何静态代码增量都会顶破。补偿（指定）：若后续静态代码增量顶破 100 KB 目标，将 `WorkbenchView` 的结果瀑布区拆为异步子组件（`WorkbenchView` 本体 1,700+ 行是静态图剩余大头）；在此之前收紧后续预算，不再往首屏静态图加代码。110 KB 硬门禁未受影响（余约 10 KB）。
+
+### 第四阶段打磨（后端线，R4-B；分支 `rem/r4-a-backend`，基底 `rem/release-final-v1.8` 910722e）
+
+后端（对抗性复查 + R3 延后项收尾）：
+
+- R4-B-01：TCP 序号空洞可见性——`reassemble_tcp_with_spans` 的 `info` 新增 `gap_count` / `gap_bytes`（未超 16 MiB 预算的空洞以前被静默补零，对齐扫描只返回空洞一侧的帧）；`_analyze_rtp` 据此记 `tcp_seq_gap` 进 media_limits。
+- R4-B-02：RFC4571 扫描中断文案按是否找到对齐区分——无对齐时不再写“已返回扫描中断前找到的最优对齐”，改写“未找到可用对齐，该方向未确认任何媒体流”。
+- R3-P1-02（M-03 收紧，未归零）：删除旧结果、提交之前用独立会话重读任务状态（同一会话重读会被删除事务快照挡住），读到 CANCELLED 就回滚、保留旧结果。残留窗口：取消恰落在删除执行期间时，它的写会被删除事务的写锁挡住、提交推迟到删除提交之后，重读看不见（已实测），彻底归零需分阶段提交/带版本号的结果写，冻结期不做。
+- R3-P2-08：COMPLETED 被取消守卫挡住且 summary 已完整入库时记一条日志（结果已存库、终态保持 CANCELLED）；口径未改，终态仍是 CANCELLED。
+- R3-P2-17：报文索引新增 `ix_packet_task_dstip` + `ix_packet_task_time` 复合索引；模型去掉 PacketIndex 8 处单列 `index=True`；`ensure_indexes` 先建后删（删失败只记警告）。另修一个 R3 夹具漏洞：`ensure_indexes` 在缺列时曾因 SQLite 双引号回退建出无用的表达式索引而不报错，现缺列时跳过并告警；R3 的旧库迁移测试改为先补列再建索引，并用 `index_xinfo` 断言键列全是真实列。OR 过滤仍只用 task_id 前缀（OR→UNION 不做，毫秒级收益、中等风险）。
