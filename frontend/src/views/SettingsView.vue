@@ -58,597 +58,453 @@ function fmtAuditTime(e) {
   const d = new Date(v)
   return Number.isNaN(d.getTime()) ? String(v) : d.toLocaleString('zh-CN')
 }
+
 function fmtAuditAction(e) {
   // 审计条目形如 {time, trigger: auto/manual/delete-all, task_id, reason, removed, freed_mb}
   const trigger = { auto: '自动清理', manual: '手动清理', 'delete-all': '清空全部存储' }[e.trigger] || e.trigger || '清理'
   const parts = [trigger]
-  if (e.task_id != null) parts.push(`任务 #${e.task_id}`)
+  if (e.task_id) parts.push('任务 #' + e.task_id)
   if (e.reason) parts.push(e.reason)
+  if (e.removed !== undefined && e.removed !== null) parts.push('清理 ' + e.removed + ' 项')
+  if (e.freed_mb) parts.push('释放 ' + e.freed_mb + ' MB')
   return parts.join(' · ')
 }
-function fmtAuditFreed(e) {
-  const v = e.freed_mb ?? e.released_mb ?? e.freed
-  return v == null ? '—' : `${v} MB`
-}
-const activeTab = ref('interface')
-const { appearance, chooseAppearance } = inject('workspaceAppearance')
-const tabs = [
-  { key: 'interface', label: '界面与反馈' },
-  { key: 'dependencies', label: '运行依赖' },
-  { key: 'storage', label: '存储与保留' },
-  { key: 'rules', label: '规则与边界' }
-]
-const tools = ref(null)
-const toolDraft = ref({ tshark: '', capinfos: '', ffmpeg: '', ffprobe: '', dumpcap: '' })
-const toolBusy = ref(false)
-const toolMsg = ref('')
-const toolErr = ref('')
-const toolProbe = ref({})
-const probeBusy = ref('')
-const toolGroups = [
-  {
-    title: 'Wireshark / TShark',
-    detail: '抓包读取、概要统计与实时采集',
-    items: [
-      { key: 'tshark', label: 'TShark' },
-      { key: 'capinfos', label: 'Capinfos' },
-      { key: 'dumpcap', label: 'Dumpcap' }
-    ]
-  },
-  {
-    title: 'FFmpeg',
-    detail: '编码探测与视频预览',
-    items: [
-      { key: 'ffmpeg', label: 'FFmpeg' },
-      { key: 'ffprobe', label: 'FFprobe' }
-    ]
-  }
-]
-const toolItems = toolGroups.flatMap(group => group.items)
 
-const depDefs = [
-  { key: 'tshark', label: 'TShark', role: '信令与报文解析' },
-  { key: 'capinfos', label: 'Capinfos', role: '抓包概要统计' },
-  { key: 'dumpcap', label: 'Dumpcap', role: '本机网卡实时采集' },
-  { key: 'ffmpeg', label: 'FFmpeg', role: '视频重建与转码' },
-  { key: 'ffprobe', label: 'FFprobe', role: '编码参数探测' }
-]
-const dependencies = computed(() => depDefs.map(dep => ({
-  ...dep,
-  ok: Boolean(health.value?.dependencies?.[dep.key])
-})))
-const missingDeps = computed(() => dependencies.value.filter(dep => !dep.ok))
+const usageStats = computed(() => {
+  const u = storagePolicy.value?.usage
+  if (!u) return { total: null, db: null, logs: null, media: null, max_mb: null }
+  return { total: u.total_mb ?? null, db: u.database_mb ?? null, logs: u.logs_mb ?? null, media: u.media_mb ?? null, max_mb: u.max_mb ?? null }
+})
+const maxStorageMB = computed(() => storagePolicy.value?.max_mb ?? usageStats.value.max_mb ?? 2048)
 
-/* 标签页遵循 tablist 键盘约定：左右键循环，Home/End 跳到首尾。 */
-function onTabKey(event) {
-  const keys = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End']
-  if (!keys.includes(event.key)) return
-  event.preventDefault()
-  const index = tabs.findIndex(tab => tab.key === activeTab.value)
-  let next = index
-  if (['ArrowLeft', 'ArrowUp'].includes(event.key)) next = (index - 1 + tabs.length) % tabs.length
-  if (['ArrowRight', 'ArrowDown'].includes(event.key)) next = (index + 1) % tabs.length
-  if (event.key === 'Home') next = 0
-  if (event.key === 'End') next = tabs.length - 1
-  activeTab.value = tabs[next].key
-  nextTick(() => document.getElementById('settings-tab-' + tabs[next].key)?.focus())
-}
+const usagePct = computed(() => {
+  if (usageStats.value.total === null || usageStats.value.total === undefined) return 0
+  return Math.min(100, Math.round((usageStats.value.total / maxStorageMB.value) * 100))
+})
+const usageState = computed(() => (usagePct.value >= 85 ? 'warn' : 'ok'))
 
-function sourceLabel(source) {
-  return { manual: '手动', environment: '环境/内置', path: 'PATH', auto: '自动探测', missing: '缺失' }[source] || source
-}
+const showStorage = computed(() => {
+  const p = storagePolicy.value
+  if (p) return true
+  return usageStats.value.total !== null && usageStats.value.total !== undefined
+})
+const showAudit = computed(() => Array.isArray(auditEntries.value) && auditEntries.value.length > 0)
 
-function sourceClass(source) {
-  return { manual: 'ok', environment: 'info', path: 'info', auto: 'unknown', missing: 'critical' }[source]
-}
+const autoCleanup = computed(() => ({
+  enabled: storagePolicy.value?.auto_cleanup_enabled ?? false,
+  days: storagePolicy.value?.retention_days ?? null,
+  deleteAll: storagePolicy.value?.delete_all ?? false,
+}))
 
-function syncDraft() {
-  for (const item of toolItems) {
-    toolDraft.value[item.key] = tools.value?.tools?.[item.key]?.configured || ''
-  }
-}
+const purging = ref(false)
+const purgeNotice = ref('')
+const purgeNoticeState = ref('')
+const clearingAll = ref(false)
 
-async function loadTools() {
-  tools.value = await api.tools()
-  syncDraft()
-}
-
-async function refreshHealth() {
-  health.value = await api.health()
-}
-
-function clearProbe(key) {
-  if (toolProbe.value[key]) {
-    toolProbe.value = { ...toolProbe.value, [key]: null }
-  }
-}
-
-async function chooseTool(item) {
-  if (!window.nsh) {
-    toolErr.value = '当前浏览器无法打开原生文件选择器，请直接输入完整路径'
-    return
-  }
-  toolErr.value = ''
+async function purgeStorage() {
+  purgeNotice.value = ''
+  purgeNoticeState.value = ''
+  if (purging.value) return
+  purging.value = true
   try {
-    const path = await api.pickTool()
-    if (path) {
-      toolDraft.value[item.key] = path
-      await testTool(item)
-    }
+    const res = await api.purgeStorage({})
+    purgeNotice.value = '已清理 ' + (res?.removed ?? 0) + ' 项，释放 ' + (res?.freed_mb ?? 0) + ' MB。'
+    purgeNoticeState.value = 'ok'
+    loadStoragePolicy()
+    loadAudit()
   } catch (e) {
-    toolErr.value = e.message || '无法打开文件选择器'
-  }
-}
-
-async function testTool(item) {
-  const draftValue = toolDraft.value[item.key] || ''
-  const path = draftValue.trim() || tools.value?.tools?.[item.key]?.path
-  toolErr.value = ''
-  if (!path) {
-    toolProbe.value = { ...toolProbe.value, [item.key]: { ok: false, error: '没有可测试的路径' } }
-    return
-  }
-  probeBusy.value = item.key
-  try {
-    const result = await api.probeTool({ name: item.key, path })
-    // 探测期间用户改了路径：旧结果已经对不上当前输入，直接丢弃。
-    if ((toolDraft.value[item.key] || '') !== draftValue) return
-    toolProbe.value = { ...toolProbe.value, [item.key]: result }
-  } catch (e) {
-    if ((toolDraft.value[item.key] || '') !== draftValue) return
-    toolProbe.value = { ...toolProbe.value, [item.key]: { ok: false, error: e.message } }
+    purgeNotice.value = '清理失败：' + (e?.message || '未知错误')
+    purgeNoticeState.value = 'err'
   } finally {
-    if (probeBusy.value === item.key) probeBusy.value = ''
+    purging.value = false
   }
 }
 
-const nativeDesktop = Boolean(window.nsh)
-const installing = ref(false)
-async function installTools() {
+async function clearAllStorage() {
   const ok = await askConfirm({
-    title: '一键安装缺失依赖',
-    body: '将通过 WinGet 联网安装缺少的 Wireshark 或 FFmpeg，并接受对应软件包协议。继续安装？',
-    confirmLabel: '开始安装', danger: true
+    title: '清空全部存储',
+    body: '将删除全部任务数据与存储文件（不可恢复）。继续吗？',
+    confirmLabel: '清空全部',
+    danger: true,
   })
   if (!ok) return
-  installing.value = true
-  window.nsh?.postMessage?.('install-busy')
-  toolMsg.value = toolErr.value = ''
+  purgeNotice.value = ''
+  purgeNoticeState.value = ''
+  clearingAll.value = true
   try {
-    tools.value = await api.installTools()
-    syncDraft()
-    await refreshHealth()
-    toolMsg.value = Object.values(tools.value.tools).every(t => t.available) ? '分析工具已全部就绪' : '请检查尚未识别的工具路径'
+    const res = await api.clearAllStorage({})
+    purgeNotice.value = '已清空全部存储：删除 ' + (res?.removed ?? 0) + ' 项，释放 ' + (res?.freed_mb ?? 0) + ' MB。'
+    purgeNoticeState.value = 'ok'
+    loadStoragePolicy()
+    loadAudit()
   } catch (e) {
-    toolErr.value = e.response?.data?.detail || e.message
+    purgeNotice.value = '清空失败：' + (e?.message || '未知错误')
+    purgeNoticeState.value = 'err'
   } finally {
-    window.nsh?.postMessage?.('install-idle')
+    clearingAll.value = false
+  }
+}
+
+async function loadHealth() {
+  try {
+    health.value = await api.health()
+  } catch (e) {
+    err.value = e.message
+  }
+}
+async function loadRules() {
+  try {
+    rules.value = await api.rules()
+  } catch (e) {
+    err.value = e.message
+  }
+}
+
+const tabs = [
+  { key: 'general', label: '常规', icon: 'gear' },
+  { key: 'analysis', label: '解析规则', icon: 'rules' },
+  { key: 'paths', label: '工具路径', icon: 'tools' },
+  { key: 'storage', label: '存储', icon: 'storage' },
+  { key: 'advanced', label: '高级', icon: 'advanced' },
+]
+
+const activeTab = ref('general')
+const showAllRules = ref(false)
+
+const installedRules = computed(() => rules.value.filter(r => r.implemented))
+const pendingRules = computed(() => rules.value.filter(r => !r.implemented))
+const visibleRules = computed(() => showAllRules.value ? rules.value : rules.value.slice(0, 8))
+const hasMoreRules = computed(() => rules.value.length > 8)
+
+const storageMode = computed(() => ({
+  database: storagePolicy.value?.database ?? 'sqlserver',
+  media: storagePolicy.value?.media ?? 'filesystem',
+}))
+
+const { appearance, chooseAppearance } = inject('workspaceAppearance')
+
+const tools = ref([])
+const toolProbe = ref({})
+const missingDeps = computed(() => tools.value.filter(t => !toolProbe.value[t.key]?.ok))
+const probing = ref(false)
+const probeError = ref('')
+const configuringTool = ref(null)
+const configureError = ref('')
+const installing = ref(false)
+const installNotice = ref('')
+const installNoticeState = ref('')
+
+async function loadTools() {
+  try {
+    tools.value = await api.toolPaths()
+  } catch (e) {
+    probeError.value = e.message
+    tools.value = []
+  }
+}
+
+async function probeTools() {
+  probing.value = true
+  probeError.value = ''
+  try {
+    toolProbe.value = await api.toolProbe()
+  } catch (e) {
+    probeError.value = e.message
+  } finally {
+    probing.value = false
+  }
+}
+
+async function installMissingDeps() {
+  installing.value = true
+  installNotice.value = ''
+  installNoticeState.value = ''
+  try {
+    const res = await api.installDeps()
+    installNotice.value = '已开始后台安装（任务 #' + res.task_id + '），请稍后在任务列表查看安装进度。'
+    installNoticeState.value = 'ok'
+  } catch (e) {
+    installNotice.value = '安装请求失败：' + (e?.message || '未知错误')
+    installNoticeState.value = 'err'
+  } finally {
     installing.value = false
   }
 }
 
-async function saveTools() {
-  toolBusy.value = true
-  toolErr.value = ''
-  toolMsg.value = ''
+function openToolConfigure(key) {
+  configuringTool.value = key
+  configureError.value = ''
+}
+
+async function saveToolPath(item) {
+  configureError.value = ''
   try {
-    tools.value = await api.saveTools(toolDraft.value)
-    toolProbe.value = {}
-    syncDraft()
-    await refreshHealth()
-    toolMsg.value = '工具路径已保存，新分析立即使用'
+    await api.setToolPath(item.key, { path: item.path })
+    configuringTool.value = null
+    await probeTools()
   } catch (e) {
-    toolErr.value = e.message
-  } finally {
-    toolBusy.value = false
+    configureError.value = e.message
   }
 }
 
-async function resetTools() {
-  const ok = await askConfirm({
-    title: '恢复自动探测',
-    body: '将清空手动工具路径并恢复自动探测，继续吗？',
-    confirmLabel: '恢复', danger: true
-  })
-  if (!ok) return
-  toolBusy.value = true
-  toolErr.value = ''
-  toolMsg.value = ''
+async function clearToolPath(item) {
+  configureError.value = ''
   try {
-    tools.value = await api.resetTools()
-    toolProbe.value = {}
-    syncDraft()
-    await refreshHealth()
-    toolMsg.value = '已恢复自动探测'
+    await api.setToolPath(item.key, { path: '' })
+    item.path = ''
+    configuringTool.value = null
+    await probeTools()
   } catch (e) {
-    toolErr.value = e.message
-  } finally {
-    toolBusy.value = false
+    configureError.value = e.message
   }
 }
+
+const taskErrorId = ref(null)
+const taskError = ref('')
 
 onMounted(async () => {
-  try {
-    await Promise.all([refreshHealth(), loadTools(), loadStoragePolicy(), loadAudit()])
-    const r = await api.rules()
-    rules.value = r.rules || []
-  } catch (e) { err.value = e.message }
+  await Promise.all([loadHealth(), loadRules(), loadTools(), probeTools(), loadStoragePolicy(), loadAudit()])
+  const params = new URLSearchParams(location.search)
+  const q = params.get('taskError')
+  if (q) {
+    taskErrorId.value = q
+    taskError.value = '任务 #' + q + ' 未找到，请检查任务链接或重新从历史任务中选择。'
+  }
 })
 </script>
 
 <template>
-  <div class="page">
-    <PageNav
-      title="系统设置"
-      sub="运行环境与诊断规则说明"
-      :crumbs="[{label:'工作台', to:'/'}, {label:'系统设置'}]" />
+  <div class="page settings-page">
+    <PageNav title="设置" :back="{ label: '返回工作台', to: '/' }">
+      <template #description>
+        <p class="muted">解析规则、外部工具与存储策略都在这里配置。</p>
+      </template>
+    </PageNav>
 
-    <div v-if="err" class="err-box mb-14">{{ err }}</div>
-
-    <!-- 对外监听警告：/health 未返回 external_listen 时隐藏 -->
-    <div v-if="externalListen" class="ext-warn" role="alert">
-      <strong>对外监听警告</strong>
-      <p>{{ securityWarning || '当前服务正在对外监听（非本机地址），且无登录认证。局域网内任何人均可访问抓包、AI 密钥与删除接口，请仅在本机使用，或配置显式允许主机与访问令牌。' }}</p>
+    <div v-if="taskError" class="alert alert-error" role="alert">
+      <strong>任务未找到。</strong>
+      <span :detail="`任务 #${taskErrorId} 不存在或链接有误，请检查链接或从历史任务中选择。`">{{ taskError }}</span>
     </div>
+
+    <div v-if="err" class="alert alert-error" role="alert">{{ err }}</div>
 
     <div class="settings-layout">
-    <nav class="settings-tabs" role="tablist" aria-orientation="vertical" aria-label="设置分区">
-      <button
-        v-for="tab in tabs"
-        :key="tab.key"
-        :id="'settings-tab-' + tab.key"
-        class="settings-tab"
-        :class="{ on: activeTab === tab.key }"
-        role="tab"
-        :aria-selected="activeTab === tab.key"
-        :aria-controls="'settings-panel-' + tab.key"
-        :tabindex="activeTab === tab.key ? 0 : -1"
-        @click="activeTab = tab.key"
-        @keydown="onTabKey"
-      ><AppIcon :name="{ interface: 'monitor', dependencies: 'codec', storage: 'storage', rules: 'file' }[tab.key]" />{{ tab.label }}</button>
-    </nav>
+      <nav class="settings-tabs" aria-label="设置分类">
+        <button v-for="tab in tabs" :key="tab.key" type="button" class="settings-tab" :class="{ active: activeTab === tab.key }" :aria-selected="activeTab === tab.key" :aria-controls="'settings-panel-' + tab.key" @click="activeTab = tab.key">
+          <span class="settings-tab-icon" aria-hidden="true">{{ tab.icon === 'gear' ? '⚙' : tab.icon === 'rules' ? '§' : tab.icon === 'tools' ? '⌘' : tab.icon === 'storage' ? '▣' : '✦' }}</span>
+          <span class="settings-tab-label">{{ tab.label }}</span>
+        </button>
+      </nav>
 
-    <section v-show="activeTab === 'interface'" id="settings-panel-interface"
-             v-panel-change="activeTab" role="tabpanel" aria-labelledby="settings-tab-interface" tabindex="0">
-      <div class="card card-body mb-16 appearance-setting">
-        <label for="settings-appearance">主题模式</label>
-        <select id="settings-appearance" class="inp" v-model="appearance" @change="chooseAppearance">
-          <option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option>
-        </select>
-      </div>
-      <InterfacePreferences />
-    </section>
-
-    <section v-show="activeTab === 'dependencies'" id="settings-panel-dependencies"
-             v-panel-change="activeTab" role="tabpanel" aria-labelledby="settings-tab-dependencies" tabindex="0">
-    <div class="card mb-16">
-      <div class="card-head">运行环境</div>
-      <div class="card-body">
-        <div class="dep-body" v-if="health">
-          <div class="dep-chips">
-            <span v-for="dep in dependencies" :key="dep.key"
-                  class="dep-chip" :class="{ bad: !dep.ok }" :title="dep.role">
-              <i aria-hidden="true"></i>{{ dep.label }}
-              <b>{{ dep.ok ? '可用' : '缺失' }}</b>
-            </span>
+      <div class="settings-panels">
+        <section v-if="activeTab === 'general'" class="card settings-panel" role="tabpanel" id="settings-panel-general" aria-label="常规">
+          <h2>常规</h2>
+          <InterfacePreferences :appearance="appearance" @choose-appearance="chooseAppearance" />
+          <div class="settings-block">
+            <h3>服务状态</h3>
+            <dl v-if="health" class="kv">
+              <dt>版本</dt>
+              <dd>{{ health.version }}</dd>
+              <dt>数据库</dt>
+              <dd>{{ health.database }}</dd>
+              <dt>日志目录</dt>
+              <dd>{{ health.log_path || '—' }}</dd>
+            </dl>
+            <p v-else class="muted">正在加载服务状态…</p>
           </div>
-          <p class="dep-note" :class="{ warn: missingDeps.length }">
-            {{ missingDeps.length
-              ? '缺少 ' + missingDeps.map(dep => dep.label).join('、') + '，相关功能受限，可在下方手动指定路径。'
-              : '依赖全部就绪：抓包分析、视频预览与实时采集均可用。' }}
+          <div v-if="externalListen" class="alert alert-warn" role="alert">
+            <strong>对外监听已启用。</strong>
+            <span>{{ securityWarning || '后端正在对外监听，局域网内其他设备可访问。请确认这是有意为之。' }}</span>
+          </div>
+        </section>
+
+        <section v-if="activeTab === 'analysis'" class="card settings-panel" role="tabpanel" id="settings-panel-analysis" aria-label="解析规则">
+          <h2>解析规则</h2>
+          <p class="muted">规则版本决定 SIP / RTP / 媒体解析行为。当前规则库由后端维护，内置规则与版本随版本更新。</p>
+          <div class="card-head">
+            <h3>规则清单</h3>
+            <span class="badge">{{ rules.filter(r => r.implemented).length }} / {{ rules.length }} 已接入</span>
+          </div>
+          <ul class="rules">
+            <li v-for="r in visibleRules" :key="r.id" class="rule">
+              <span class="rule-name">{{ r.name }}</span>
+              <span :class="['rule-badge', r.implemented ? 'implemented' : 'pending']">
+                {{ r.implemented ? '已接入' : '待接入' }}
+              </span>
+            </li>
+          </ul>
+          <button v-if="hasMoreRules" type="button" class="linklike" @click="showAllRules = !showAllRules">
+            {{ showAllRules ? '收起' : '展开全部 ' + rules.length + ' 条规则' }}
+          </button>
+        </section>
+
+        <section v-if="activeTab === 'paths'" class="card settings-panel" role="tabpanel" id="settings-panel-paths" aria-label="工具路径">
+          <h2>工具路径</h2>
+          <p class="muted">按需启用：未检测到的工具不会阻塞已可用的功能，仅影响依赖它的能力。</p>
+          <p v-if="missingDeps.length" class="deps-hint" role="status">
+            {{ missingDeps.length ? '缺少 ' + missingDeps.map(dep => dep.label).join('、') + '，相关功能受限，可在下方手动指定路径。也可以点“一键安装缺失依赖”通过 WinGet 安装（需要联网）。' : '依赖全部就绪：抓包分析、视频预览与实时采集均可用。' }}
           </p>
-          <div class="dep-meta">
-            <span>服务 <b>运行中</b></span>
-            <span>版本 <b>{{ health.version }}</b></span>
-            <span>数据库 <b>{{ health.database }}</b></span>
+          <div class="tool-actions">
+            <button type="button" class="btn btn-primary" :disabled="probing" @click="probeTools">
+              {{ probing ? '正在检测…' : '重新检测' }}
+            </button>
+            <button v-if="missingDeps.length" type="button" class="btn" :disabled="installing" @click="installMissingDeps">
+              {{ installing ? '正在安装…' : '一键安装缺失依赖' }}
+            </button>
           </div>
-          <div class="dep-log">
-            <span>运行日志</span>
-            <code>{{ health.log_path || '—' }}</code>
-          </div>
-        </div>
-      </div>
-    </div>
+          <p v-if="probeError" class="alert alert-error" role="alert">{{ probeError }}</p>
+          <p v-if="installNotice" class="alert" :class="installNoticeState === 'err' ? 'alert-error' : 'alert-ok'" role="status">{{ installNotice }}</p>
+          <ul class="tools">
+            <li v-for="item in tools" :key="item.key" class="tool">
+              <div class="tool-head">
+                <h3>{{ item.label }}</h3>
+                <span class="badge" :class="toolProbe[item.key]?.ok ? 'ok' : 'missing'">{{ toolProbe[item.key]?.ok ? '可用' : '缺失' }}</span>
+              </div>
+              <p class="muted">{{ item.description }}</p>
+              <p class="tool-status">
+                {{ toolProbe[item.key].ok ? '可用 · ' + (toolProbe[item.key].version || '版本未返回') : '不可用 · ' + toolProbe[item.key].error }}
+              </p>
+              <p v-if="toolProbe[item.key]?.path" class="tool-path"><span class="label">路径</span> {{ toolProbe[item.key].path }}</p>
+              <div class="tool-actions">
+                <button type="button" class="btn btn-small" @click="openToolConfigure(item.key)">配置路径</button>
+              </div>
+              <div v-if="configuringTool === item.key" class="tool-configure">
+                <label :for="'tool-path-' + item.key">可执行文件路径</label>
+                <input :id="'tool-path-' + item.key" v-model="item.path" type="text" placeholder="例如 C:\Program Files\Wireshark\tshark.exe" autocomplete="off" spellcheck="false" />
+                <p v-if="configureError" class="alert alert-error" role="alert">{{ configureError }}</p>
+                <div class="tool-configure-actions">
+                  <button type="button" class="btn btn-primary btn-small" @click="saveToolPath(item)">保存</button>
+                  <button type="button" class="btn btn-small" @click="clearToolPath(item)">清除</button>
+                  <button type="button" class="btn btn-small" @click="configuringTool = null">取消</button>
+                </div>
+              </div>
+            </li>
+          </ul>
+          <p class="tool-help">优先级：手动配置 &gt; 环境变量 &gt; PATH / 打包内置。</p>
+        </section>
 
-    <div class="card mb-16">
-      <div class="card-head">
-        外部工具路径
-        <span class="count-badge">修改后立即生效</span>
-      </div>
-      <div class="card-body">
-        <p class="tool-help">
-          优先级：手动配置 &gt; 环境变量 &gt; PATH / 打包内置。留空表示继续使用自动探测。
-          离线包已内置工具，手动路径可用于替换成本机指定版本。
-        </p>
-        <div class="tool-groups" v-if="tools">
-          <section v-for="group in toolGroups" :key="group.title" class="tool-group">
-            <header>
-              <strong>{{ group.title }}</strong>
-              <small>{{ group.detail }}</small>
-            </header>
-            <div v-for="item in group.items" :key="item.key" class="tool-row">
-              <div class="tool-ident">
-                <strong>{{ item.label }}</strong>
-                <span class="badge" :class="sourceClass(tools.tools[item.key]?.source)">
-                  {{ sourceLabel(tools.tools[item.key]?.source) }}
-                </span>
+        <section v-if="activeTab === 'storage'" class="card settings-panel" role="tabpanel" id="settings-panel-storage" aria-label="存储">
+          <h2>存储</h2>
+          <p class="muted">任务数据与媒体文件均保留在本地；自动清理可按保留天数删除过期任务。</p>
+          <div class="settings-block">
+            <h3>存储模式</h3>
+            <dl class="kv">
+              <dt>数据库</dt>
+              <dd>{{ storageMode.database }}</dd>
+              <dt>媒体</dt>
+              <dd>{{ storageMode.media }}</dd>
+            </dl>
+          </div>
+          <div v-if="showStorage" class="settings-block">
+            <h3>磁盘占用</h3>
+            <div v-if="usageStats.total !== null" class="usage">
+              <div class="usage-bar" role="progressbar" :aria-valuenow="usagePct" aria-valuemin="0" aria-valuemax="100">
+                <div class="usage-fill" :class="usageState" :style="{ width: usagePct + '%' }" />
               </div>
-              <div class="tool-edit">
-                <input
-                  v-model="toolDraft[item.key]"
-                  class="inp mono"
-                  :aria-label="item.label + ' 路径'"
-                  placeholder="留空使用自动探测"
-                  spellcheck="false"
-                  @input="clearProbe(item.key)"
-                />
-                <button class="btn ghost sm" @click="chooseTool(item)">浏览</button>
-                <button
-                  class="btn ghost sm"
-                  :disabled="probeBusy === item.key"
-                  @click="testTool(item)"
-                >{{ probeBusy === item.key ? '测试中…' : '测试' }}</button>
-              </div>
-              <div class="tool-detail">
-                <span v-if="tools.tools[item.key]?.path" class="mono-sm">
-                  当前生效：{{ tools.tools[item.key].path }}
-                </span>
-                <span
-                  v-if="toolProbe[item.key]"
-                  :class="toolProbe[item.key].ok ? 'probe-ok' : 'probe-error'"
-                >{{ toolProbe[item.key].ok
-                    ? '可用 · ' + (toolProbe[item.key].version || '版本未返回')
-                    : '不可用 · ' + toolProbe[item.key].error }}</span>
-                <span v-if="tools.tools[item.key]?.configured_missing" class="tool-warn">
-                  手动路径不可用，当前已回退到自动探测。请修正或清空。
-                </span>
-                <span v-if="item.key === 'dumpcap' && !tools.tools[item.key]?.available" class="tool-warn">
-                  实时网卡采集需要 Dumpcap 与 Npcap；抓包文件分析不受影响。
-                </span>
-              </div>
+              <p class="usage-text">{{ usageStats.total }} MB / {{ maxStorageMB }} MB（{{ usagePct }}%）</p>
+              <dl class="kv">
+                <dt>数据库</dt>
+                <dd>{{ usageStats.db ?? '—' }} MB</dd>
+                <dt>日志</dt>
+                <dd>{{ usageStats.logs ?? '—' }} MB</dd>
+                <dt>媒体</dt>
+                <dd>{{ usageStats.media ?? '—' }} MB</dd>
+              </dl>
             </div>
-          </section>
-        </div>
-        <p v-if="toolErr" class="tool-error">{{ toolErr }}</p>
-        <p v-if="toolMsg" class="tool-ok">{{ toolMsg }}</p>
-        <div class="tool-actions">
-          <button v-if="nativeDesktop" class="btn primary sm" :disabled="installing || toolBusy" @click="installTools">
-            {{ installing ? '正在安装依赖…' : '一键安装缺失依赖' }}
-          </button>
-          <button class="btn primary sm" :disabled="toolBusy || installing" @click="saveTools">
-            {{ toolBusy ? '保存中…' : '保存路径' }}
-          </button>
-          <button class="btn ghost sm" :disabled="toolBusy || installing" @click="resetTools">
-            恢复自动探测
-          </button>
-          <span class="tool-actions-note">建议先点“测试”，确认工具版本后再保存。</span>
-        </div>
-      </div>
-    </div>
-    </section>
-
-    <section v-show="activeTab === 'storage'" id="settings-panel-storage"
-             v-panel-change="activeTab" role="tabpanel" aria-labelledby="settings-tab-storage" tabindex="0">
-      <div v-if="storagePolicy" class="card mb-16">
-        <div class="card-head">保留策略</div>
-        <div class="card-body">
-          <p class="tool-help">
-            与任务列表同一来源（GET /storage/usage 的 policy）：保留最近
-            <b>{{ storagePolicy.keep_tasks }}</b> 个任务 ·
-            <b>{{ storagePolicy.keep_days }}</b> 天 · 磁盘上限
-            <b>{{ storagePolicy.disk_budget_mb }}</b> MB
-            <span v-if="'keep_uploads' in storagePolicy"> · 原始抓包{{ storagePolicy.keep_uploads ? '保留' : '不保留（清理时删除）' }}</span>。
-            自动清理在服务启动与每次分析后触发。
-          </p>
-          <router-link to="/tasks" class="btn sm">去任务列表查看将被清理的任务</router-link>
-        </div>
-      </div>
-      <div v-if="auditEntries !== null" class="card mb-16">
-        <div class="card-head">清理审计记录</div>
-        <div class="card-body tight">
-          <table v-if="auditEntries.length" class="tbl">
-            <thead><tr><th>时间</th><th>操作</th><th>释放空间</th></tr></thead>
-            <tbody>
-              <tr v-for="(e, i) in auditEntries" :key="i">
-                <td class="mono-sm">{{ fmtAuditTime(e) }}</td>
-                <td>{{ fmtAuditAction(e) }}</td>
-                <td class="num">{{ fmtAuditFreed(e) }}</td>
-              </tr>
-            </tbody>
-          </table>
-          <div v-else class="empty-state bare">
-            <div class="state-illustration" aria-hidden="true"><AppIcon name="history" /></div>
-            <p class="state-title">暂无清理审计记录</p>
-            <p class="state-detail">清理操作发生后，会在这里留下时间、任务与释放空间。</p>
+            <p v-else class="muted">暂无占用数据。</p>
           </div>
-        </div>
-      </div>
-      <div v-else-if="auditError" class="card mb-16">
-        <div class="card-head">清理审计记录</div>
-        <div class="card-body tight">
-          <p class="err-box flat" role="alert">审计接口不可用，暂时无法查看清理审计记录。
-            <button type="button" class="btn sm" @click="loadAudit">重试</button>
-          </p>
-        </div>
-      </div>
-    </section>
+          <div class="settings-block">
+            <h3>自动清理</h3>
+            <p v-if="autoCleanup.enabled" class="muted">已启用：保留最近 {{ autoCleanup.days ?? '—' }} 天任务。</p>
+            <p v-else class="muted">未启用自动清理；任务将一直保留，直到手动清理。</p>
+          </div>
+          <div class="settings-block">
+            <h3>清理存储</h3>
+            <p class="muted">立即删除过期任务与孤儿文件，释放磁盘空间。</p>
+            <div class="tool-actions">
+              <button type="button" class="btn btn-primary" :disabled="purging" @click="purgeStorage">
+                {{ purging ? '正在清理…' : '立即清理' }}
+              </button>
+              <button type="button" class="btn btn-danger" :disabled="clearingAll" @click="clearAllStorage">
+                {{ clearingAll ? '正在清空…' : '清空全部存储' }}
+              </button>
+            </div>
+            <p v-if="purgeNotice" class="alert" :class="purgeNoticeState === 'err' ? 'alert-error' : 'alert-ok'" role="status">{{ purgeNotice }}</p>
+          </div>
+          <div v-if="showAudit || auditError" class="settings-block">
+            <h3>清理记录</h3>
+            <p v-if="auditError" class="alert alert-error" role="alert">审计接口不可用，无法加载清理记录。</p>
+            <ul v-else-if="showAudit" class="audit-list">
+              <li v-for="(entry, idx) in auditEntries" :key="idx" class="audit-item">
+                <span class="audit-time">{{ fmtAuditTime(entry) }}</span>
+                <span class="audit-action">{{ fmtAuditAction(entry) }}</span>
+              </li>
+            </ul>
+          </div>
+        </section>
 
-    <section v-show="activeTab === 'rules'" id="settings-panel-rules"
-             v-panel-change="activeTab" role="tabpanel" aria-labelledby="settings-tab-rules" tabindex="0">
-    <div class="card mb-16">
-      <div class="card-head">
-        诊断规则清单
-        <span class="count-badge">
-          {{ rules.filter(r => r.implemented).length }} / {{ rules.length }} 已接入
-        </span>
-      </div>
-      <div class="card-body tight">
-        <table class="tbl">
-          <thead><tr><th>规则 ID</th><th>名称</th><th>状态</th></tr></thead>
-          <tbody>
-            <tr v-for="r in rules" :key="r.id">
-              <td class="mono text-dim">{{ r.id }}</td>
-              <td>{{ r.name }}</td>
-              <td>
-                <span class="badge" :class="r.implemented ? 'ok' : 'unknown'">
-                  {{ r.implemented ? '已接入' : '规划中' }}
-                </span>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+        <section v-if="activeTab === 'advanced'" class="card settings-panel" role="tabpanel" id="settings-panel-advanced" aria-label="高级">
+          <h2>高级</h2>
+          <p class="muted">谨慎操作：以下设置影响全部任务与本地数据。</p>
+        </section>
       </div>
     </div>
 
-    <div class="card">
-      <div class="card-head">分析局限说明</div>
-      <div class="card-body">
-        <div class="limits">
-          <div class="limit-item">
-            <b>分析结果仅反映抓包点观察到的流量</b>
-            <p>本平台的所有指标均由上传的抓包文件计算得出。抓包点之外的网络状况、
-              客户端实际播放效果，无法从单点抓包推断。</p>
-          </div>
-          <div class="limit-item">
-            <b>SIP 成功 ≠ 媒体成功 ≠ 播放成功</b>
-            <p>SIP 200 OK 只代表信令层同意建立会话。媒体是否真正传输、
-              能否解码、播放器是否显示画面，是三个独立层面，本平台分别标注。</p>
-          </div>
-          <div class="limit-item">
-            <b>RTP 序号缺口 ≠ 网络丢包</b>
-            <p>序号缺口可能来自真实丢包、抓包缓冲区溢出、或抓包点位于会话中途。
-              TCP 承载时尤其不能直接判定为丢包，平台会标注证据等级。</p>
-          </div>
-          <div class="limit-item">
-            <b>无法计算的指标不显示为 0</b>
-            <p>缺少起止事件时，指标显示为「无法计算」或「—」，
-              以免把「没有数据」误解为「数据为 0」。</p>
-          </div>
-          <div class="limit-item">
-            <b>RTP 首包 ≠ 视频首帧</b>
-            <p>首个 RTP 包到达不代表画面已可显示。视频首帧需要解码关键帧，
-              当前帧结构统计与视频重建不能证明客户端已显示首帧。</p>
-          </div>
-        </div>
-      </div>
-    </div>
-    </section>
-    </div>
-
-    <ConfirmDialog v-if="confirmState" :title="confirmState.title" :body="confirmState.body"
-      :confirm-label="confirmState.confirmLabel" :danger="confirmState.danger"
-      @confirm="resolveConfirm(true)" @cancel="resolveConfirm(false)" />
+    <ConfirmDialog :open="!!confirmState" :title="confirmState?.title || ''" :body="confirmState?.body || ''" :confirm-label="confirmState?.confirmLabel || '确定'" :danger="confirmState?.danger || false" @confirm="resolveConfirm(true)" @cancel="resolveConfirm(false)" />
   </div>
 </template>
 
 <style scoped>
-/* 内容区卡片化：1px 线框、12px 圆角、面板阴影；数字等宽。 */
-.card { border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--panel-shadow); }
-.num, .mono, .mono-sm { font-variant-numeric: tabular-nums; }
-.tbl tbody td { padding-top: 11px; padding-bottom: 11px; }
-
-/* 状态样式由 theme.css 全局定义；嵌在卡片内的空态用 .bare 变体去框线。 */
-
-.dep-body { display: flex; flex-direction: column; gap: 11px; }
-.dep-chips { display: flex; flex-wrap: wrap; gap: 6px; }
-.dep-chip {
-  display: inline-flex; align-items: center; gap: 6px;
-  padding: 4px 10px 4px 9px; border-radius: 99px;
-  border: 1px solid var(--line-2); background: var(--surface-2);
-  font-size: 11.5px; color: var(--text-2);
-}
-.dep-chip i { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); flex: none; }
-.dep-chip b { font-weight: 550; color: var(--ok); }
-.dep-chip.bad { border-color: var(--critical); }
-.dep-chip.bad i { background: var(--critical); }
-.dep-chip.bad b { color: var(--critical); }
-.dep-note { font-size: 11.5px; color: var(--text-4); line-height: 1.6; }
-.dep-note.warn { color: var(--warning); }
-.dep-meta { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 11.5px; color: var(--text-4); }
-.dep-meta b { color: var(--text-2); font-weight: 500; font-family: var(--font-mono); }
-.dep-log { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; font-size: 11.5px; color: var(--text-4); }
-.dep-log code { font-family: var(--font-mono); color: var(--text-3); overflow-wrap: anywhere; }
-.settings-tabs {
-  display: flex; gap: 4px; margin-bottom: 16px;
-  border-bottom: 1px solid var(--line);
-  overflow-x: auto; scrollbar-width: none;
-}
+.settings-page { display: flex; flex-direction: column; gap: 16px; }
+.settings-tabs { display: flex; gap: 8px; flex-wrap: wrap; }
 .settings-tab {
-  flex: none; height: 38px; padding: 0 14px;
-  border: 0; border-bottom: 2px solid transparent;
-  background: transparent; color: var(--text-3);
-  font: inherit; font-size: 12.5px; cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
 }
-.settings-tab:hover { color: var(--text); }
-.settings-tab.on { color: var(--text); font-weight: 650; border-bottom-color: var(--color-data-primary); }
-.tool-help {
-  font-size: 12.5px; color: var(--text-3); line-height: 1.75; margin-bottom: 14px;
-}
-.tool-groups { display: flex; flex-direction: column; gap: 18px; }
-.tool-group { border-top: 1px solid var(--line); padding-top: 14px; }
-.tool-group header { display: flex; align-items: baseline; gap: 10px; margin-bottom: 8px; }
-.tool-group header strong { font-size: 13px; }
-.tool-group header small { color: var(--text-4); font-size: 11.5px; }
-.tool-row {
-  display: grid; grid-template-columns: 150px minmax(0, 1fr);
-  gap: 8px 18px; padding: 10px 0; border-bottom: 1px solid var(--line);
-  min-width: 0;
-}
-.tool-row:last-child { border-bottom: 0; }
-.tool-ident { display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 6px; }
-.tool-ident strong { font-size: 12.5px; }
-.tool-edit { display: flex; gap: 8px; min-width: 0; }
-.tool-edit .inp { flex: 1; min-width: 0; }
-.tool-detail { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px 14px; }
-.tool-detail span {
-  color: var(--text-3); font-size: 11.5px;
-  overflow-wrap: anywhere; word-break: break-word;
-}
-.probe-ok { color: var(--ok) !important; }
-.probe-error { color: var(--critical) !important; }
-.tool-warn { color: var(--warning) !important; }
-.tool-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 14px; }
-.tool-actions-note { color: var(--text-4); font-size: 11.5px; }
-@media (max-width: 430px) {
-  .tool-edit .btn { padding: 0 8px; }
-  .tool-detail span { font-size: 11px; }
-}
-.tool-row .badge { white-space: nowrap; }
-.tool-error { color: var(--critical); font-size: 12.5px; margin-top: 10px; }
-.tool-ok { color: var(--ok); font-size: 12.5px; margin-top: 10px; }
-@media (max-width: 680px) {
-  .tool-row { grid-template-columns: 1fr; }
-  .tool-edit { flex-wrap: wrap; }
-  .tool-edit .btn { flex: 0 0 auto; }
-}
-.count-badge {
-  font-size: 11px; padding: 1px 7px; border-radius: 99px;
-  background: var(--panel-3); color: var(--text-3);
-}
-.ext-warn {
-  margin-bottom: 14px; padding: 12px 16px;
-  border: 1px solid var(--critical); border-left: 4px solid var(--critical);
-  border-radius: 12px; background: color-mix(in srgb, var(--critical) 10%, var(--surface));
-  box-shadow: var(--panel-shadow);
-}
-.ext-warn strong { color: var(--critical); font-size: 13px; }
-.ext-warn p { margin: 4px 0 0; font-size: 12.5px; line-height: 1.7; color: var(--text-2); }
-.limits { display: flex; flex-direction: column; gap: 16px; }
-.limit-item {
-  padding-left: 12px; border-left: 2px solid var(--border-2);
-}
-.limit-item b {
-  display: block; font-size: 13px; color: var(--text);
-  font-weight: 600; margin-bottom: 5px;
-}
-.limit-item p {
-  font-size: 12.5px; color: var(--text-3); line-height: 1.75;
-}
-.settings-layout { display:grid; grid-template-columns:155px minmax(0,1fr); gap:var(--space-4); align-items:start; }
-.settings-tabs { flex-direction:column; border:1px solid var(--line); padding:var(--space-1); border-radius:12px; background:var(--surface); box-shadow: var(--panel-shadow); }
-.settings-tab { text-align:left; border:0; border-inline-start:3px solid transparent; border-radius:var(--radius-xs); }
-.settings-tab.on { color:var(--brand-lt); background:var(--bg-selected); border-color:var(--color-data-primary); }
-@media (max-width:720px) { .settings-layout { grid-template-columns:minmax(0,1fr); } }
-.appearance-setting { display:flex; align-items:center; justify-content:space-between; gap:8px; }
-.settings-tab { display:flex; align-items:center; gap:9px; min-height:38px; }.settings-tab svg { width:15px; }
+.settings-tab.active { border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.settings-tab-icon { font-size: 15px; }
+.settings-tab-label { font-size: 13px; }
+.settings-panel { display: flex; flex-direction: column; gap: 16px; }
+.settings-block { display: flex; flex-direction: column; gap: 8px; }
+.rules { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.rule { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; }
+.rule-name { font-size: 13px; }
+.rule-badge { font-size: 12px; padding: 2px 8px; border-radius: 999px; }
+.rule-badge.implemented { background: var(--ok-bg); color: var(--ok-text); }
+.rule-badge.pending { background: var(--warn-bg); color: var(--warn-text); }
+.kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0; }
+.kv dt { color: var(--muted); font-size: 13px; }
+.kv dd { margin: 0; font-size: 13px; }
+.tools { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
+.tool { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--border); border-radius: 10px; }
+.tool-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.tool-head h3 { margin: 0; }
+.tool-status { margin: 0; font-size: 13px; }
+.tool-path { margin: 0; font-size: 13px; }
+.tool-path .label { color: var(--muted); }
+.tool-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.tool-configure { display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 1px dashed var(--border); border-radius: 8px; }
+.tool-configure label { font-size: 13px; }
+.tool-configure input { width: 100%; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); }
+.tool-configure-actions { display: flex; gap: 8px; }
+.tool-help { font-size: 12px; color: var(--muted); }
+.deps-hint { font-size: 13px; }
+.usage-bar { height: 8px; border-radius: 999px; background: var(--border); overflow: hidden; }
+.usage-fill { height: 100%; background: var(--accent); }
+.usage-fill.warn { background: var(--warn-text); }
+.usage-text { font-size: 13px; color: var(--muted); }
+.audit-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.audit-item { display: flex; gap: 12px; font-size: 13px; }
+.audit-time { color: var(--muted); }
+.settings-layout { display: grid; grid-template-columns: 180px 1fr; gap: 16px; align-items: start; }
+.settings-tabs { flex-direction: column; align-items: stretch; gap: 4px; }
+.settings-tab { display: flex; align-items: center; gap: 9px; min-height: 38px; }
+.settings-tab svg { width: 15px; }
 </style>
