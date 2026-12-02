@@ -4,13 +4,25 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Annotated, Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, PlainSerializer
+
+from ..core.timeutil import utc_iso_z
 
 
 class ORMBase(BaseModel):
     model_config = ConfigDict(from_attributes=True)
+
+
+# 架构-①：对外输出的 datetime 统一用 UTC 带 Z 后缀。DB 存 naive UTC，
+# 直接 isoformat() 会被浏览器按本地时区解析（Asia/Shanghai 下差 8
+# 小时）。一处公共口径：各 schema 的 datetime 字段改用本类型，
+# 不要逐个 isoformat() + 'Z'。
+UtcDateTime = Annotated[
+    datetime,
+    PlainSerializer(utc_iso_z, return_type=str, when_used='json'),
+]
 
 
 # ---------------- 文件 ----------------
@@ -21,8 +33,8 @@ class FileInfo(ORMBase):
     file_format: str
     checksum: str
     packet_count: int | None = None
-    capture_start: datetime | None = None
-    capture_end: datetime | None = None
+    capture_start: UtcDateTime | None = None
+    capture_end: UtcDateTime | None = None
     duration: float | None = None
     link_type: str | None = None
     ip_count: int | None = None
@@ -45,7 +57,7 @@ class TaskBrief(ORMBase):
     status: str
     progress: int
     stage: str | None = None
-    created_at: datetime
+    created_at: UtcDateTime
     file_size: int | None = None
     packet_count: int | None = None
     duration: float | None = None
@@ -59,8 +71,10 @@ class TaskBrief(ORMBase):
 
 
 class TaskDetail(TaskBrief):
-    started_at: datetime | None = None
-    completed_at: datetime | None = None
+    started_at: UtcDateTime | None = None
+    completed_at: UtcDateTime | None = None
+    # 分析结果单调版本号：每次成功完成分析 +1（旧库无此列时为 0）。
+    revision: int = 0
     configuration: dict = Field(default_factory=dict)
     summary: dict = Field(default_factory=dict)
     file: FileInfo | None = None
@@ -229,3 +243,6 @@ class PacketList(BaseModel):
 class PacketDetail(PacketOut):
     raw_hex: str | None = None
     layers: list[dict] = Field(default_factory=list)
+    # R3-P1-10：原始字节走了全量扫描回退（无偏移）时标注原因，
+    # 引导用户重分析一次拿到偏移；直接定位读取时为 None。
+    raw_note: str | None = None
