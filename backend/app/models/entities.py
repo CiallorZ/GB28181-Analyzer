@@ -68,6 +68,9 @@ class SessionEndReason(str, enum.Enum):
     NORMAL = 'normal'          # 正常 BYE
     ABNORMAL = 'abnormal'      # 异常结束
     CAPTURE_ENDED = 'capture_ended'  # 抓包结束时仍未结束
+    REJECTED = 'rejected'      # 终态拒绝（4xx–6xx，487 除外），会话已终结
+    REDIRECTED = 'redirected'  # 3xx 重定向未跟进（M-09）
+    CANCELLED = 'cancelled'    # 487 主叫取消，不是被拒绝（M-09）
     UNKNOWN = 'unknown'
 
 
@@ -102,6 +105,10 @@ class AnalysisTask(Base):
         DateTime, default=utcnow, index=True)
     started_at: Mapped[datetime | None] = mapped_column(DateTime)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    # 单调版本号：每次成功完成分析（run_analysis 完成提交）时同一事务内
+    # +1。前端以此判断缓存是否过期；completed_at 只是时间戳巧合，
+    # 未来任何不经过完成路径的结果写入都会让旧缓存误命中。
+    revision: Mapped[int] = mapped_column(Integer, default=0)
     error_message: Mapped[str | None] = mapped_column(Text)
     # 机器可读的错误分类：前端据此给出针对性处置建议（装工具 / 换抓包 / 重试），
     # 而不是靠匹配中文文案。
@@ -164,14 +171,14 @@ class PacketIndex(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     task_id: Mapped[int] = mapped_column(
-        ForeignKey('analysis_task.id', ondelete='CASCADE'), index=True)
+        ForeignKey('analysis_task.id', ondelete='CASCADE'))
     file_id: Mapped[int] = mapped_column(
         ForeignKey('capture_file.id', ondelete='CASCADE'))
 
-    packet_number: Mapped[int] = mapped_column(Integer, index=True)
-    timestamp: Mapped[float | None] = mapped_column(Float, index=True)
-    source_ip: Mapped[str | None] = mapped_column(String(64), index=True)
-    destination_ip: Mapped[str | None] = mapped_column(String(64), index=True)
+    packet_number: Mapped[int] = mapped_column(Integer)
+    timestamp: Mapped[float | None] = mapped_column(Float)
+    source_ip: Mapped[str | None] = mapped_column(String(64))
+    destination_ip: Mapped[str | None] = mapped_column(String(64))
     source_port: Mapped[int | None] = mapped_column(Integer)
     destination_port: Mapped[int | None] = mapped_column(Integer)
     transport: Mapped[str | None] = mapped_column(String(10))
@@ -179,9 +186,9 @@ class PacketIndex(Base):
     length: Mapped[int] = mapped_column(Integer, default=0)
 
     # 关联线索（便于按 Call-ID / SSRC 过滤）
-    call_id: Mapped[str | None] = mapped_column(String(200), index=True)
-    ssrc: Mapped[int | None] = mapped_column(BigInteger, index=True)
-    session_id: Mapped[int | None] = mapped_column(Integer, index=True)
+    call_id: Mapped[str | None] = mapped_column(String(200))
+    ssrc: Mapped[int | None] = mapped_column(BigInteger)
+    session_id: Mapped[int | None] = mapped_column(Integer)
 
     # 定位原始字节
     file_offset: Mapped[int] = mapped_column(BigInteger, default=0)
@@ -195,6 +202,15 @@ class PacketIndex(Base):
         Index('ix_packet_task_protocol', 'task_id', 'protocol'),
         Index('ix_packet_task_srcport', 'task_id', 'source_port'),
         Index('ix_packet_task_dstport', 'task_id', 'destination_port'),
+        # R3-P1-08：报文查看器按 Call-ID / 会话筛选时缺复合索引，
+        # 优化器只能用 task_id 前缀扫全任务再逐行过滤；补上这两列。
+        # ensure_indexes 会给旧库补建（见 test_index_migration）。
+        Index('ix_packet_task_callid', 'task_id', 'call_id'),
+        Index('ix_packet_task_session', 'task_id', 'session_id'),
+        # R4（R3-P2-17）：目的 IP / 时间范围筛选同样缺复合索引，
+        # 之前只能用 ix_packet_flow 的 task_id 前缀再逐行过滤；补上。
+        Index('ix_packet_task_dstip', 'task_id', 'destination_ip'),
+        Index('ix_packet_task_time', 'task_id', 'timestamp'),
         # 报文↔媒体流回填按五元组 + 时间窗过滤，缺这个复合索引时
         # 每条流都要全表扫描一次报文表（O(流数 × 报文数)）。
         Index('ix_packet_flow', 'task_id', 'source_ip', 'source_port',
@@ -249,6 +265,9 @@ class SipMessage(Base):
 
     __table_args__ = (
         Index('ix_sip_task_time', 'task_id', 'timestamp'),
+        # R3-P1-08：_session_sip_messages 的 dialog_id IN (...) 查询
+        # 用 (task_id, dialog_id) 复合索引，避免扫全任务 SIP 行。
+        Index('ix_sip_task_dialog', 'task_id', 'dialog_id'),
     )
 
 
@@ -435,7 +454,7 @@ class MediaMetric(Base):
     out_of_order_count: Mapped[int] = mapped_column(Integer, default=0)
     interarrival_gap: Mapped[float | None] = mapped_column(Float)
 
-    stream: Mapped[MediaStream] = relationship(back_populates='metrics')
+    stream: Mapped[MediaMetric] = relationship(back_populates='metrics')
 
     __table_args__ = (
         Index('ix_metric_stream_time', 'stream_id', 'timestamp'),
