@@ -70,7 +70,7 @@ async function loadAll() {
     if (stale(seq, tid)) return
     task.value = current
     if (current.status !== 'completed') return
-    // 与工作台共用「任务 ID + 完成时间」版本缓存，切换页面不重复取 overview。
+    // 与工作台共用「任务 ID + 版本号」缓存，切换页面不重复取 overview。
     const rev = taskRevision(current)
     const [ov, topo] = await Promise.all([
       cachedLoad(cacheKey(tid, rev, 'overview'), () => api.overview(tid)),
@@ -125,6 +125,16 @@ const actions = computed(() => Array.isArray(verdict.value?.actions)
 const leadRules = computed(() => Array.isArray(verdict.value?.lead_rule_ids)
   ? verdict.value.lead_rule_ids.filter(v => v != null).map(String).slice(0, 5)
   : [])
+// F-08：截断不是静默的——超限时在列表末尾补「还有 N 条」并链到对应页。
+// 总数按与 slice 同口径过滤后计数，避免空字符串/空值把 N 算大。
+const actionsTotal = computed(() => Array.isArray(verdict.value?.actions)
+  ? verdict.value.actions.filter(a => typeof a === 'string' && a.trim()).length
+  : 0)
+const actionsOverflow = computed(() => Math.max(0, actionsTotal.value - actions.value.length))
+const leadRulesTotal = computed(() => Array.isArray(verdict.value?.lead_rule_ids)
+  ? verdict.value.lead_rule_ids.filter(v => v != null).length
+  : 0)
+const leadRulesOverflow = computed(() => Math.max(0, leadRulesTotal.value - leadRules.value.length))
 
 /* ---------------- 根因链 ---------------- */
 // 后端新增的 summary.root_cause 是附加字段；缺失时整块不显示，不影响其他结论。
@@ -232,6 +242,12 @@ const stages = computed(() => {
   return deriveStages(summary.value)
 })
 const stagesFromVerdict = computed(() => stages.value.some(s => !s.derived))
+// F-08：规则结论阶段超 5 个时，速览与分阶段结论只显示前 5 个，余数见完整报告
+// （导出报告的阶段上限是 20 条，见 backend report.py 的 caps）。
+const stagesTotal = computed(() => stagesFromVerdict.value && Array.isArray(verdict.value?.stages)
+  ? verdict.value.stages.length
+  : stages.value.length)
+const stagesOverflow = computed(() => Math.max(0, stagesTotal.value - stages.value.length))
 
 // 阶段就绪后初始化展开态：有保存的展开态用保存的，否则默认展开首个异常阶段。
 watch(stages, () => {
@@ -403,6 +419,7 @@ function consult() { store.openAiPanel('general') }
               <p class="vd-meta">
                 结论置信度 · {{ confidenceLabel || '未标注' }}
                 <template v-if="leadRules.length"> · 主导规则 {{ leadRules.join(' / ') }}</template>
+                <template v-if="leadRulesOverflow"> · 还有 {{ leadRulesOverflow }} 条主导规则，见<router-link :to="{ name: 'diagnostics', query: { task: taskId } }">诊断页</router-link></template>
               </p>
               <p v-if="nextCheck" class="vd-next">
                 <strong>先查</strong><span>{{ nextCheck }}</span>
@@ -410,6 +427,9 @@ function consult() { store.openAiPanel('general') }
               <ol v-if="actions.length" class="vd-actions">
                 <li v-for="(action, i) in actions" :key="i" :data-n="i + 1">{{ action }}</li>
               </ol>
+              <p v-if="actionsOverflow" class="vd-more">
+                还有 {{ actionsOverflow }} 条行动建议，见<router-link :to="{ name: 'diagnostics', query: { task: taskId } }">诊断页</router-link>
+              </p>
             </div>
             <div class="vd-card-side">
               <span class="ins-confidence-label">结论置信度</span>
@@ -489,8 +509,12 @@ function consult() { store.openAiPanel('general') }
                   点击任一步骤查看依据
                 </p>
               </div>
-              <span class="ins-section-count">{{ stages.length }} / 5</span>
+              <span class="ins-section-count">{{ stages.length }} / {{ stagesTotal }}</span>
             </div>
+
+            <p v-if="stagesOverflow" class="ins-stages-more">
+              还有 {{ stagesOverflow }} 个阶段未在此列出，见<button type="button" class="linklike" @click="exportOpen = true">完整报告</button>
+            </p>
 
             <div class="ins-stages">
               <article v-for="(stage, i) in stages" :key="stage.key"
@@ -733,6 +757,26 @@ function consult() { store.openAiPanel('general') }
   font-size: var(--fs-xs);
   color: var(--text-4);
   font-variant-numeric: tabular-nums;
+}
+
+/* F-08：阶段截断余数行；「完整报告」是打开导出对话框的文本按钮。 */
+.ins-stages-more {
+  margin: 2px 0 10px;
+  font-size: var(--fs-sm);
+  color: var(--text-3);
+}
+.ins-stages-more .linklike {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--color-data-primary);
+  text-decoration: underline;
+  cursor: pointer;
+}
+.ins-stages-more .linklike:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
 }
 
 /* ---------- 根因链 ---------- */
