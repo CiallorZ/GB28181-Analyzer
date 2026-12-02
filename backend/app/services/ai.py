@@ -14,12 +14,14 @@ import json
 import os
 import ssl
 import threading
+import time
 import urllib.error
 import urllib.request
 
 from sqlalchemy import func
 
 from ..core.config import settings
+from ..core.db import SessionLocal
 from ..core.security import validate_ai_base_url
 from ..models.entities import (
     AnalysisTask, BusinessSession, DiagnosticEvent, MediaStream, SipMessage,
@@ -37,6 +39,11 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
 AI_TIMEOUT = 180
+# R3-P2-13：urllib 的 timeout 只是单次 socket 读超时，网关慢滴字节可
+# 无限挂住 SSE。流式循环另加总时长上限（自 open 起 300 秒）与空闲上限
+# （60 秒无 data: 行即中断），超时按现有“模型连接中断”口径报错。
+AI_STREAM_TOTAL_TIMEOUT = 300
+AI_STREAM_IDLE_TIMEOUT = 60
 CONFIG_PATH = settings.DATA_DIR / 'ai_config.json'
 
 
@@ -296,6 +303,25 @@ def build_context(db, task_id: int) -> str:
     return '\n'.join(lines)
 
 
+def _resolve_context(db, task_id: int, context):
+    """取分析摘要：context 已给直接用；否则用调用方 session 建；
+    两者皆无时自建短生命周期 SessionLocal（只读聚合，用完即关）。
+
+    架构-③：SQLAlchemy Session 非线程安全，绝不能把请求线程的
+    session 传进 SSE worker 线程。worker 路径传 db=None，context
+    已在请求线程内建好；这里只覆盖 context=None 的直调路径。
+    """
+    if context is not None:
+        return context
+    if db is not None:
+        return build_context(db, task_id)
+    own = SessionLocal()
+    try:
+        return build_context(own, task_id)
+    finally:
+        own.close()
+
+
 SYSTEM_PROMPT = '''你是一名资深的 GB/T 28181 视频监控联网与国标级联排查专家。
 用户会给你一份由抓包分析平台生成的结构化摘要，请据此给出故障定位报告。
 
@@ -400,6 +426,11 @@ def _post(body: dict, on_delta=None, cancel_event: threading.Event | None = None
 
     parts = []
     completed = False
+    # R3-P2-13：总时长与空闲上限。注意检查点只在分块到达时才跑到：
+    # urllib 迭代在等下一个分块时会阻塞在单次 socket 读上（上限
+    # AI_TIMEOUT=180 秒），网关彻底静默时由 socket 超时兜底。
+    started_at = time.monotonic()
+    last_data_at = started_at
     try:
         for raw in resp:
             # 客户端断开后立即停止读取，由 finally 关闭上游连接。
@@ -407,9 +438,15 @@ def _post(body: dict, on_delta=None, cancel_event: threading.Event | None = None
             # 之前再检查一次，保证取消后不会把后续内容交给调用方。
             if cancel_event is not None and cancel_event.is_set():
                 break
+            now = time.monotonic()
+            if now - started_at > AI_STREAM_TOTAL_TIMEOUT:
+                raise RuntimeError('模型连接中断，响应不完整，请重试')
+            if now - last_data_at > AI_STREAM_IDLE_TIMEOUT:
+                raise RuntimeError('模型连接中断，响应不完整，请重试')
             line = raw.decode('utf-8', 'replace').strip()
             if not line.startswith('data:'):
                 continue
+            last_data_at = time.monotonic()
             chunk = line[5:].strip()
             if chunk == '[DONE]':
                 completed = True
@@ -453,7 +490,7 @@ EXPERTS = {
 def analyze(db, task_id: int, on_delta=None, context=None, expert='general',
             cancel_event: threading.Event | None = None) -> str:
     cfg = load_config()
-    ctx = context if context is not None else build_context(db, task_id)
+    ctx = _resolve_context(db, task_id, context)
     if not ctx.strip():
         raise RuntimeError('没有可供分析的数据')
 
@@ -482,7 +519,7 @@ def chat(db, task_id: int, history: list, question: str, on_delta=None, context=
         raise RuntimeError('问题不能为空')
 
     cfg = load_config()
-    ctx = context if context is not None else build_context(db, task_id)
+    ctx = _resolve_context(db, task_id, context)
 
     msgs = [
         {'role': 'system', 'content': SYSTEM_PROMPT + '\n' + EXPERTS[expert] + CHAT_SUFFIX},
