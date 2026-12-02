@@ -65,4 +65,62 @@ describe('design tokens', () => {
       })
     expect(offenders).toEqual([])
   })
+
+  it('keeps text and status colours at WCAG AA 4.5:1 on the surface background (F-05)', () => {
+    // 按 WCAG 相对亮度公式，用 tokens.css 里的实际 token 值算比值；
+    // 逐屏实测（12 路由 × 深/浅）仍在发布检查单，不在本断言内。
+    // 注：深色下 --brand（#d6232a）在 --surface 上只有约 3.2:1，故不列入
+    // 本文案断言——深色正文用 --brand-lt（即 --color-data-primary），
+    // 品牌红只作标识/填充色，不作表面背景上的正文色。
+    const css = read('src/styles/tokens.css')
+    const block = (pattern) => {
+      const match = css.match(pattern)
+      expect(match, `missing token block ${pattern}`).not.toBeNull()
+      return match[1]
+    }
+    const parse = (text) => Object.fromEntries(
+      [...text.matchAll(/--([\w-]+):\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]))
+    const base = parse(block(/:root\s*\{([\s\S]*?)\n\}/))
+    const themes = {
+      light: parse(block(/:root\[data-theme="light"\]\s*\{([\s\S]*?)\n\}/)),
+      dark: parse(block(/:root,\s*:root\[data-theme="dark"\]\s*\{([\s\S]*?)\n\}/))
+    }
+    const resolve = (theme, key, seen = new Set()) => {
+      const value = theme[key] ?? base[key]
+      expect(value, `--${key} 未定义`).toBeTruthy()
+      const ref = value.match(/^var\(--([\w-]+)\)$/)
+      if (!ref) return value
+      expect(seen.has(ref[1]), `token 循环引用 --${key}`).toBe(false)
+      seen.add(ref[1])
+      return resolve(theme, ref[1], seen)
+    }
+    const luminance = (hex) => {
+      expect(hex, `非十六进制 token 值 ${hex}`).toMatch(/^#[0-9a-f]{6}$/i)
+      const channels = [0, 2, 4].map((i) => parseInt(hex.slice(1 + i, 3 + i), 16) / 255)
+        .map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
+      return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]
+    }
+    const ratio = (fg, bg) => {
+      const [hi, lo] = [luminance(fg), luminance(bg)].sort((a, b) => b - a)
+      return (hi + 0.05) / (lo + 0.05)
+    }
+    // 主文字 / 次级文字 + 在表面背景上作正文/链接用的状态色。
+    const textTokens = [
+      'text', 'text-2', 'text-3', 'text-4',
+      'color-status-warn-text', 'ok', 'info', 'color-data-primary', 'color-status-error'
+    ]
+    const brandOnLight = ['color-brand']
+    for (const [name, theme] of Object.entries(themes)) {
+      const surface = resolve(theme, 'surface')
+      const tokens = name === 'light' ? [...textTokens, ...brandOnLight] : textTokens
+      for (const token of tokens) {
+        const fg = resolve(theme, token)
+        const value = ratio(fg, surface)
+        expect(
+          value,
+          `${name} 主题 --${token} (${fg}) 对 --surface (${surface}) 仅 ${value.toFixed(2)}:1，低于 WCAG AA 正文线 4.5:1`
+        ).toBeGreaterThanOrEqual(4.5)
+      }
+    }
+  })
 })
