@@ -52,6 +52,12 @@ class TaskRunner:
                 return False
             if len(self._pending) >= QUEUE_LIMIT:
                 return False
+            # 架构-②：shutdown 后再次 submit 时重建线程池。进程正常退出
+            # 时 shutdown 只跑一次；但测试里 TestClient 的 lifespan 会
+            # 反复进出，shutdown 后仍需能继续提交分析。
+            if self._executor is None:
+                self._executor = ThreadPoolExecutor(
+                    max_workers=self.max_workers, thread_name_prefix='analysis')
             self._controls[task_id] = control
             future = self._executor.submit(self._run, task_id, fn)
             self._pending[task_id] = future
@@ -148,7 +154,10 @@ class TaskRunner:
         return control is not None
 
     def shutdown(self, wait: bool = False):
-        self._executor.shutdown(wait=wait, cancel_futures=True)
+        with self._lock:
+            executor, self._executor = self._executor, None
+        if executor is not None:
+            executor.shutdown(wait=wait, cancel_futures=True)
 
 
 # 进程级单例：分析服务在单进程内共享一个运行器。
