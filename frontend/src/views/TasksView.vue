@@ -4,10 +4,12 @@ import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api/client'
 import PageNav from '../components/PageNav.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
+import { createConfirmSlot } from '../utils/confirmSlot'
 import InterfaceState from '../components/InterfaceState.vue'
 import { feedback } from '../stores/interface'
 import { useTaskStore } from '../stores/task'
 import { clearAll, clearTask } from '../utils/taskCache'
+import { utcTime } from '../utils/time'
 
 const router = useRouter()
 const route = useRoute()
@@ -47,18 +49,18 @@ function purgePreviewDigest() {
 }
 
 /* ---- 自定义确认框（promise 式，替代原生 confirm()） ---- */
+// R4-F-08：与 WorkbenchView 同款单槽位守卫（R3-P2-04 同类）：第二次并发
+// 调用直接按取消结算，不覆盖第一次的 resolve。
 const confirmState = ref(null)
-let confirmResolve = null
+const confirmSlot = createConfirmSlot()
 function askConfirm({ title, body = '', confirmLabel = '确定', danger = false }) {
-  return new Promise((resolve) => {
-    confirmResolve = resolve
-    confirmState.value = { title, body, confirmLabel, danger }
-  })
+  if (confirmSlot.hasPending) return Promise.resolve(false)
+  confirmState.value = { title, body, confirmLabel, danger }
+  return confirmSlot.ask()
 }
 function resolveConfirm(ok) {
   confirmState.value = null
-  confirmResolve?.(ok)
-  confirmResolve = null
+  confirmSlot.settle(ok)
 }
 
 // 历史报文量趋势（走查第 6 项）：从首页移到历史页。只取最近 8 个任务
@@ -380,7 +382,9 @@ onMounted(() => { loadStorage(); loadTrend() })
               <td class="num" :class="t.diagnostic_count ? 'text-warning' : ''">
                 {{ t.diagnostic_count ?? '—' }}
               </td>
-              <td class="mono-sm">{{ new Date(t.created_at).toLocaleString('zh-CN') }}</td>
+              <!-- 架构-①：created_at 是 naive UTC 字符串，先按 UTC 解析再渲染， -->
+              <!-- 不用 new Date(...).toLocaleString()（会按本地时区解析，差 8 小时）。 -->
+              <td class="mono-sm">{{ utcTime(t.created_at) }}</td>
               <td @click.stop>
                 <button class="btn-mini" :disabled="reanalyzingIds.has(t.id)" @click="reanalyze(t)">{{ reanalyzingIds.has(t.id) ? '重分析中…' : '重分析' }}</button>
                 <button class="btn-mini danger" @click="removeTask(t)">删除</button>
