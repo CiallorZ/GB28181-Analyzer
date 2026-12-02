@@ -5,7 +5,7 @@
 ## 1. 版本号
 
 版本只有一处来源：`backend/app/__init__.py` 的 `__version__`。
-健康检查、OpenAPI 文档都读它；`tests/test_version.py` 会校验前端 `frontend/package.json` 与它一致。
+健康检查、OpenAPI 文档都读它；`tests/test_version.py` 会校验前端 `frontend/package.json` 与 `frontend/package-lock.json`（顶层与 `packages[""]` 两处）与它一致。
 
 ```bash
 # 同步以下位置，依赖项版本保持原值
@@ -20,7 +20,7 @@ desktop/Cargo.lock                 gb28181-desktop 的 version
 ## 2. 变更记录
 
 `CHANGELOG.md` 顶部新增 `## [X.Y.Z] - YYYY-MM-DD`，写清「新增 / 变化 / 已知限制」。
-README 的「当前版本」同步更新。
+README 的「当前版本」同步更新。每次发版都要同步 README 首屏的下载链接（便携包 zip、SHA256SUMS、发行说明三处）到新版本号。
 
 ## 3. 验收
 
@@ -46,6 +46,26 @@ cd .. && docker compose config -q     # 有 Docker 时再跑一次 compose
 
 面向 main 的 PR 还会在干净的 Windows x64 runner 构建候选 ZIP。测试解压后启动引擎和桌面窗口、访问对比入口、关闭窗口并确认引擎退出。可在该次 CI 的 Artifacts 下载按 PR 提交 SHA 命名的候选制品。
 
+其中“桌面窗口开/关、关窗后引擎退出”一项目前不在 CI 里跑，是**发版前人工在 Windows 开发机执行**：
+
+```powershell
+python scripts/smoke-windows.py build/windows/gb28181-analyzer-windows-x64-vX.Y.Z.zip --desktop-window
+```
+
+判定标准：真实打开 WebView2 宿主窗口并访问 `/compare`，发 `WM_CLOSE` 关窗后引擎进程退出码为 0，且引擎端口不再监听；脚本末尾打印 `Portable desktop ZIP smoke test passed` 即通过。结果记入发版验收记录。
+
+安装器冒烟（v1.8.0 新增，Windows 开发机人工执行）：
+
+```powershell
+.\scripts\build-installer.ps1
+# 双击 build/windows/gb28181-analyzer-windows-x64-vX.Y.Z-setup.exe 安装，
+# 首次启动走 4 步新手引导；卸载后确认 %LOCALAPPDATA%\GB28181 Analyzer\data 还在。
+```
+
+判定标准：安装器正常完成、首次启动进入新手引导、卸载后用户数据保留；脚本末尾打印 setup.exe 的 SHA-256 即通过。结果记入发版验收记录。
+
+本版安装器仅本地生成，不随 Release 发布（见 §4 清单）。
+
 ## 4. 提交与打标签
 
 ```bash
@@ -66,6 +86,8 @@ git push origin vX.Y.Z
 - 以 tag 创建 GitHub Release（自动汇总 PR 列表）。
 
 ## 5. 发布后
+
+打 tag 后先确认 `ci.yml` 在该 tag 上全绿再对外宣布下载链接；若红，按下述失败流程撤回。
 
 - 下载 Release 里的源码包，按 README 快速开始跑一遍（至少验证源码包不缺文件）。
 - 需要镜像时：`docker compose up --build`，确认 `http://127.0.0.1:8080` 与报告导出正常；后端只通过前端代理访问，不映射到宿主机。
