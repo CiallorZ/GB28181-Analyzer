@@ -101,6 +101,11 @@ export function translateValidationDetail(detail) {
 
 function pickErrorMessage(data) {
   if (!data) return ''
+  // 纯文本错误体（如代理层 / 中间件返回的 'Internal Server Error'）：
+  // 短中文原文直接展示，英文纯文本不展示（交给下面的状态码兜底）。
+  if (typeof data === 'string') {
+    return data.length <= 200 && /[\u4e00-\u9fa5]/.test(data) ? data : ''
+  }
   if (typeof data.error === 'string' && data.error) return data.error
   if (data.error && typeof data.error === 'object' &&
       typeof data.error.message === 'string' && data.error.message) {
@@ -111,6 +116,16 @@ function pickErrorMessage(data) {
   return ''
 }
 
+// R4-F-06：非 JSON 错误体时的中文兜底（见拦截器）。只覆盖本应用实际
+// 会返回的状态码；未列出的状态码仍走 err.message / '请求失败'。
+const STATUS_FALLBACK = {
+  400: '请求参数有误，请检查后重试',
+  404: '请求的资源不存在',
+  422: '请求参数有误，请检查后重试',
+  500: '服务内部错误，请稍后重试',
+  507: '存储空间不足，请释放空间后重试'
+}
+
 client.interceptors.response.use(
   r => r,
   err => {
@@ -118,11 +133,24 @@ client.interceptors.response.use(
       || (err.code === 'ERR_NETWORK' ? '网络连接失败，请检查服务是否启动' : '')
       || (err.code === 'ECONNABORTED' || /timeout of \d+ms exceeded/i.test(err.message || '')
         ? '请求超时，请稍后重试' : '')
+      // R4-F-06：R3-P1-01 落地后后端错误一律是 {error, status, code} 或
+      // {"detail": ...}，上面已能取到中文；但代理层 / 中间件仍可能返回
+      // 纯文本错误体，此时按状态码给一句中文兜底，界面上不再出现英文通用错。
+      || STATUS_FALLBACK[err.response?.status] || ''
       || err.message
       || '请求失败'
-    return Promise.reject(new Error(typeof msg === 'string' ? msg : '请求失败'))
+    const error = new Error(typeof msg === 'string' ? msg : '请求失败')
+    // R3-P2-05：把 HTTP 状态挂在错误对象上，供轮询等调用方区分
+    // 404（任务已被删）与瞬时失败；不改 message，不影响现有文案。
+    if (err.response?.status != null) error.status = err.response.status
+    return Promise.reject(error)
   }
 )
+
+/** 任务已被删除：后端 404 统一错误体的 message 为“任务不存在”。 */
+export function isTaskDeleted(error) {
+  return error?.status === 404 || error?.message === '任务不存在'
+}
 
 // 上传上限由后端下发（/health 或 /storage/usage 的 max_upload_mb），后端未
 // 下发该字段时默认 2048 MB（与后端 MAX_UPLOAD_MB 默认值一致）。结果缓存 5 分钟，
@@ -240,11 +268,21 @@ export const api = {
   sessions: (taskId, params) => client.get(`/tasks/${taskId}/sessions`, { params }).then(r => r.data),
   session: (id) => client.get(`/sessions/${id}`).then(r => r.data),
   sessionSource: id => client.get(`/sessions/${id}/source`).then(r => r.data),
-  sessionSip: (id) => client.get(`/sessions/${id}/sip`).then(r => r.data),
-  sessionTimeline: (id) => client.get(`/sessions/${id}/timeline`).then(r => r.data),
+  sessionSip: (id, params) => client.get(`/sessions/${id}/sip`, { params }).then(r => r.data),
+  sessionTimeline: (id, params) => client.get(`/sessions/${id}/timeline`, { params }).then(r => r.data),
   sessionMedia: (id) => client.get(`/sessions/${id}/media`).then(r => r.data),
-  sessionMetrics: (id) => client.get(`/sessions/${id}/metrics`).then(r => r.data),
-  sessionDiagnostics: (id) => client.get(`/sessions/${id}/diagnostics`).then(r => r.data),
+  sessionMetrics: (id, params) => {
+    // R4-F-03：超 12 条流时后端报 422，降级取数要带 stream_id（可重复参数，
+    // 与 taskMetrics 同一写法；axios 对象写法会序列化成 stream_id[]=…，
+    // FastAPI 的 Query(list[int]) 解析不到）。
+    const query = new URLSearchParams()
+    ;(params?.stream_id || []).forEach((sid) => query.append('stream_id', sid))
+    if (params?.max_points != null) query.append('max_points', params.max_points)
+    return client.get(`/sessions/${id}/metrics`, { params: query }).then(r => r.data)
+  },
+  // R5-F-01：原一元签名把调用方传的 { page_size: 200 } 静默丢弃，实际只取
+  // 后端默认 50 条；改为与 sessionSip/sessionTimeline 同口径的 (id, params)。
+  sessionDiagnostics: (id, params) => client.get(`/sessions/${id}/diagnostics`, { params }).then(r => r.data),
 
   diagnostics: (taskId, params) => client.get(`/tasks/${taskId}/diagnostics`, { params }).then(r => r.data),
   ruleStats: (taskId) => client.get(`/tasks/${taskId}/rule-stats`).then(r => r.data),
