@@ -15,8 +15,13 @@ import { useTaskStore } from '../stores/task'
 import { registerModal } from '../utils/modalStack'
 import { renderMd } from '../utils/markdown'
 import { AI_STEPS, resolvePhase, resolveConsultStatus, stepIndexFor } from '../utils/aiStages'
+import AsyncLoadError from './AsyncLoadError.vue'
 
-const AiExpertPicker = defineAsyncComponent(() => import('./AiExpertPicker.vue'))
+// M-10：AiExpertPicker 是裸异步组件，chunk 失败时面板内空白；补 errorComponent 与 10 秒超时。
+const AiExpertPicker = defineAsyncComponent({
+  loader: () => import('./AiExpertPicker.vue'),
+  errorComponent: AsyncLoadError, timeout: 10000
+})
 
 const props = defineProps({ open: Boolean })
 const emit = defineEmits(['update:open'])
@@ -1276,4 +1281,3 @@ onUnmounted(unlockPageScroll)
 @media(max-width:999px){.consult-grid .perspective { margin:16px 16px 0; border:1px solid var(--line); border-radius:var(--radius); }}
 @media(prefers-reduced-motion:no-preference){.perspective-body { animation:perspective-in var(--dur-lg) var(--ease-out); } @keyframes perspective-in { from {opacity:.4; transform:translateY(4px)} to {opacity:1; transform:translateY(0)} }}
 </style>
-
