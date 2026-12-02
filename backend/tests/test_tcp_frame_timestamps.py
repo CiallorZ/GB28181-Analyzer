@@ -34,7 +34,7 @@ def split_segments(data: bytes, base_seq: int, chunks: list[int], times: list[fl
 
 
 def parse_with_times(segs, seg_ts, seg_last, min_pkts=3):
-    buf, spans = rtp_analyzer.reassemble_tcp_with_spans(segs, seg_ts, seg_last)
+    buf, spans, _gap = rtp_analyzer.reassemble_tcp_with_spans(segs, seg_ts, seg_last)
     got = rtp_analyzer.parse_rfc4571_streams(buf, min_pkts=min_pkts, spans=spans)
     assert got is not None
     _off, groups, _stats = got
