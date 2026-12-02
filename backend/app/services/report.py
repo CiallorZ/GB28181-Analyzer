@@ -16,6 +16,7 @@ import ipaddress
 import json
 import re
 from html import escape
+from ..core.timeutil import utc_iso_z
 
 SEV_LABEL = {'critical': '严重', 'warning': '警告', 'info': '提示',
              'unknown': '未知'}
@@ -41,7 +42,10 @@ def _label(table, v):
 
 
 def _time(v):
-    return v.strftime('%Y-%m-%d %H:%M:%S') if v else '—'
+    # R5-B-06：MD/HTML 正文时间补 ' UTC' 后缀。库里存 naive UTC（见
+    # core.timeutil.utcnow），JSON 分支已走 utc_iso_z 带 Z；正文此前
+    # 裸 strftime，无时区标注，读者会按本地时间误读。
+    return v.strftime('%Y-%m-%d %H:%M:%S UTC') if v else '—'
 
 
 def _bytes(n):
@@ -76,6 +80,44 @@ def _evidence_lines(ev: dict) -> list[str]:
             v = json.dumps(v, ensure_ascii=False)
         out.append('- %s：%s' % (_clean(k), _clean(v)))
     return out
+
+
+def _sampling_of(task) -> dict | None:
+    """任务级取样说明（summary.analysis_scope.sampling），旧任务无此字段。"""
+    summary = (getattr(task, 'summary', None) or {})
+    scope = summary.get('analysis_scope') or {}
+    sampling = scope.get('sampling') or {}
+    return sampling or None
+
+
+def _sampling_lines(sampling: dict | None) -> list[str]:
+    """采样命中时才出现的具体说明；未命中时不写多余文案。"""
+    if not sampling or not sampling.get('truncated'):
+        return []
+    n = sampling.get('truncated_streams') or 0
+    window = sampling.get('rtp_payload') or '每流前 60 秒 / 全局 256 MiB'
+    if n == 0:
+        # 只有 TCP 预算命中且无成流时才会走到这里（UDP 命中至少 1 条流）：
+        # 别写“共 0 条流”，改写方向口径。M-14：该断言只对 analyzer
+        # 产出的 summary 成立（带 tcp_budget_hit）；旧任务或外部直调
+        # 缺该证据时改写中性文案，不断言是 TCP。
+        if sampling.get('tcp_budget_hit'):
+            return [
+                '取样说明：本次分析中部分 TCP 方向的载荷被取样截断（未形成完整'
+                '媒体流）；编码结构、首关键帧耗时、GOP 等结论只反映取样窗口内'
+                '的内容，包数、码率、序号缺口等媒体质量指标仍覆盖完整流。'
+            ]
+        return [
+            '取样说明：本次分析中部分方向的载荷被取样截断（未形成完整'
+            '媒体流）；编码结构、首关键帧耗时、GOP 等结论只反映取样窗口内'
+            '的内容，包数、码率、序号缺口等媒体质量指标仍覆盖完整流。'
+        ]
+    return [
+        '取样说明：本次分析中 RTP 载荷与编码分析只覆盖%s（共 %d 条流的'
+        '载荷被取样截断）；编码结构、首关键帧耗时、GOP 等结论只反映取样'
+        '窗口内的内容，包数、码率、序号缺口等媒体质量指标仍覆盖完整流。'
+        % (window, n),
+    ]
 
 
 def build_markdown(task, file, sessions, streams, diagnostics) -> str:
@@ -267,6 +309,9 @@ def build_markdown(task, file, sessions, streams, diagnostics) -> str:
     add('')
     add('报告中「—」表示该指标无法从抓包中计算，不是 0。')
     add('')
+    for line in _sampling_lines(_sampling_of(task)):
+        add(line)
+        add('')
     return '\n'.join(lines)
 
 
@@ -371,8 +416,7 @@ def build_payload(task, file, sessions, streams, diagnostics) -> dict:
             'id': task.id,
             'name': task.name,
             'status': task.status,
-            'completed_at': (task.completed_at.isoformat()
-                             if task.completed_at else None),
+            'completed_at': utc_iso_z(task.completed_at),
         },
         'file': {
             'filename': file.filename if file else None,
@@ -384,6 +428,13 @@ def build_payload(task, file, sessions, streams, diagnostics) -> dict:
         'sessions': [session_brief(s) for s in sessions],
         'streams': [stream_out(st) for st in streams],
         'diagnostics': [diagnostic_out(d) for d in diagnostics],
+        # 抓包观察范围（含取样说明）：与会话级导出的 capture_scope 同口径。
+        'capture_scope': {
+            'filename': file.filename if file else None,
+            'packet_count': file.packet_count if file else None,
+            'duration': file.duration if file else None,
+            'sampling': _sampling_of(task),
+        },
     }
 
 
@@ -449,18 +500,17 @@ def session_frame(message) -> dict:
     }
 
 
-def _capture_scope(file, session) -> dict:
-    """抓包观察范围：文件名 / 报文数 / 抓包起止 / 时长 / 会话窗口。"""
+def _capture_scope(file, session, sampling=None) -> dict:
+    """抓包观察范围：文件名 / 报文数 / 抓包起止 / 时长 / 会话窗口 / 取样。"""
     return {
         'filename': file.filename if file else None,
         'packet_count': file.packet_count if file else None,
-        'capture_start': (file.capture_start.isoformat()
-                          if file and file.capture_start else None),
-        'capture_end': (file.capture_end.isoformat()
-                        if file and file.capture_end else None),
+        'capture_start': utc_iso_z(file.capture_start if file else None),
+        'capture_end': utc_iso_z(file.capture_end if file else None),
         'duration': file.duration if file else None,
         'session_start': session.start_time,
         'session_end': session.end_time,
+        'sampling': sampling,
     }
 
 
@@ -477,8 +527,7 @@ def build_session_payload(task, file, session, dialogs, messages, streams,
             'id': task.id,
             'name': task.name,
             'status': _enum_text(task.status),
-            'completed_at': (task.completed_at.isoformat()
-                             if task.completed_at else None),
+            'completed_at': utc_iso_z(task.completed_at),
         },
         'file': {
             'filename': file.filename if file else None,
@@ -491,7 +540,7 @@ def build_session_payload(task, file, session, dialogs, messages, streams,
         'frames': [session_frame(m) for m in messages],
         'streams': [stream_out(st) for st in streams],
         'diagnostics': [diagnostic_out(d) for d in diagnostics],
-        'capture_scope': _capture_scope(file, session),
+        'capture_scope': _capture_scope(file, session, _sampling_of(task)),
     }
 
 
@@ -661,6 +710,9 @@ def build_session_markdown(task, file, session, dialogs, messages, streams,
     add('本导出只反映抓包点观察到的流量，不代表端到端网络状况，'
         '也不代表客户端实际播放结果。')
     add('')
+    for line in _sampling_lines(_sampling_of(task)):
+        add(line)
+        add('')
     add('报告中「—」表示该指标无法从抓包中计算，不是 0。')
     add('')
     return '\n'.join(lines)
@@ -1107,6 +1159,11 @@ def _standalone_html(task, file, sessions, streams, diagnostics, messages,
     parts.append('<h2>分析范围</h2><p class="muted">本报告只反映抓包点观察到的流量，'
                  '不代表端到端网络状况，也不代表客户端实际播放结果。'
                  '“—”表示无法从抓包计算，不是 0。</p>')
+    _sampling = ((summary.get('analysis_scope') or {}).get('sampling') or {})
+    # S-07：离线 HTML 与任务/会话 md 共用 _sampling_lines，不再手写
+    # “共 N 条流”——TCP 预算命中且无成流时同样写方向口径。
+    for _line in _sampling_lines(_sampling):
+        parts.append('<p class="warn">' + escape(_line) + '</p>')
     # 内联 JS 只做主题/折叠，不注入任何任务文本。
     parts.append('<script>(function(){var k="gb28181-report-theme";'
                  'var v=null;try{v=localStorage.getItem(k)}catch(e){}'
