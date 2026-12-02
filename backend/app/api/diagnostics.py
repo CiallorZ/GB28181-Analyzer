@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import binascii
+import copy
 import os
 import subprocess
+from collections import OrderedDict
 from xml.etree import ElementTree
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -152,7 +154,7 @@ def get_packet(packet_id: int, db: Session = Depends(get_db)):
         path = task.files[0].stored_path
         try:
             # 有帧偏移时直接定位读取；老任务没有偏移则回退到全量扫描。
-            raw = capture.extract_raw_packet_at(
+            raw, fell_back = capture.extract_raw_packet_at(
                 path, row.packet_number,
                 getattr(row, 'file_offset', 0) or 0,
                 getattr(row, 'raw_length', 0) or 0)
@@ -160,12 +162,54 @@ def get_packet(packet_id: int, db: Session = Depends(get_db)):
             raise HTTPException(503, f"无法读取报文字节：{exc}。请在系统设置中检查 TShark。") from exc
         if raw:
             detail.raw_hex = binascii.hexlify(raw).decode()
-        layers = _build_layers(path, row.packet_number, raw)
+        # R3-P1-10：回退到全量扫描时在响应里标注，引导重分析拿偏移。
+        if fell_back:
+            detail.raw_note = '无偏移回退全量扫描'
+        layers = _build_layers(row.task_id, path, row.packet_number, raw)
         detail.layers = layers
     return detail
 
 
-def _build_layers(path: str, number: int, raw: bytes | None = None) -> list[dict]:
+# R3-P1-10：PDML 协议树进程内小缓存。点开一条报文就要扫一遍整份
+# 抓包，连续点多条时延迟线性累加；同一 (task_id, packet_number)
+# 的 PDML 结果不变，缓存 128 条。只缓存解析成功的非空结果，
+# tshark 失败时不缓存，下次点击可重试；返回深拷贝，调用方改动
+# 不污染缓存。
+# R5-B-02：键只含 (task_id, packet_number) 时，同一任务换文件重分析
+# 后仍返回旧文件的协议树。键里再加文件路径 + 大小/mtime 指纹：换文件
+# （不同路径）与同路径覆写（大小/mtime 变了）都失效；stat 失败时退化
+# 到只含路径的键，仍比旧键正确。
+_LAYERS_CACHE: OrderedDict = OrderedDict()
+LAYERS_CACHE_MAX = 128
+
+
+def _file_fingerprint(path: str) -> tuple[int, int] | None:
+    """文件身份指纹（大小，mtime_ns），stat 失败返回 None。"""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_size, st.st_mtime_ns)
+
+
+def _build_layers(task_id: int, path: str, number: int,
+                  raw: bytes | None = None) -> list[dict]:
+    """按 (task_id, path, packet_number, 文件指纹) 缓存的 PDML 协议树读取。"""
+    key = (task_id, path, number, _file_fingerprint(path))
+    cached = _LAYERS_CACHE.get(key)
+    if cached is not None:
+        _LAYERS_CACHE.move_to_end(key)
+        return copy.deepcopy(cached)
+    layers = _build_layers_uncached(path, number, raw)
+    if layers:
+        _LAYERS_CACHE[key] = copy.deepcopy(layers)
+        while len(_LAYERS_CACHE) > LAYERS_CACHE_MAX:
+            _LAYERS_CACHE.popitem(last=False)
+    return layers
+
+
+def _build_layers_uncached(path: str, number: int,
+                           raw: bytes | None = None) -> list[dict]:
     """Use TShark's declared positions and verify them against the captured bytes."""
     from ..core import analysis_control
     if not capture.TSHARK:
