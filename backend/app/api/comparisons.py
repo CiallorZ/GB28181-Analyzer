@@ -9,6 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, defer
 
 from ..core.db import get_db
+from ..core.timeutil import utc_iso_z
 from ..models.entities import (AnalysisTask, BusinessSession, CaptureFile, DiagnosticEvent,
                                MediaStream, PacketIndex, TaskComparison, TaskStatus)
 from ..schemas.comparison import ComparisonCreate
@@ -30,7 +31,7 @@ def fingerprint(db, task):
         return db.scalar(select(func.count()).select_from(entity).where(entity.task_id == task.id))
     files = db.execute(select(CaptureFile.filename, CaptureFile.checksum)
                        .where(CaptureFile.task_id == task.id).order_by(CaptureFile.id))
-    return dict(task_id=task.id, completed_at=task.completed_at.isoformat() if task.completed_at else None,
+    return dict(task_id=task.id, completed_at=utc_iso_z(task.completed_at),
                 files=[dict(f._mapping) for f in files], sessions=count(BusinessSession), streams=count(MediaStream))
 
 
@@ -53,7 +54,7 @@ def input_rows(db, task):
 
 
 def brief(row):
-    return dict(id=row.id, created_at=row.created_at.isoformat() + 'Z', task_a_id=row.task_a_id,
+    return dict(id=row.id, created_at=utc_iso_z(row.created_at), task_a_id=row.task_a_id,
                 task_b_id=row.task_b_id, label_a=row.label_a, label_b=row.label_b, summary=row.summary)
 
 
