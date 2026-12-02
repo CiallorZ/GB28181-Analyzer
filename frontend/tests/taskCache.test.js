@@ -11,6 +11,27 @@ describe('taskCache', () => {
       .toBe('2026-11-26T00:00:00')
   })
 
+  it('有 revision 时优先取 revision（B-03 前端一半）', () => {
+    expect(taskRevision({ status: 'completed', revision: 3, completed_at: 'A' })).toBe('3')
+    // revision 为 0 是合法的初始版本，不得回退到 completed_at
+    expect(taskRevision({ status: 'completed', revision: 0, completed_at: 'A' })).toBe('0')
+    // revision 缺失（旧库）时回退到 completed_at
+    expect(taskRevision({ status: 'completed', revision: null, completed_at: 'A' })).toBe('A')
+    expect(taskRevision({ status: 'completed', revision: undefined, completed_at: 'A' })).toBe('A')
+    // 两者都缺失时兜底 'completed'
+    expect(taskRevision({ status: 'completed' })).toBe('completed')
+  })
+
+  it('revision 变化即换 key，重新分析不会读到旧结果', () => {
+    const a = cacheKey(7, taskRevision({ status: 'completed', revision: 1 }), 'overview')
+    const b = cacheKey(7, taskRevision({ status: 'completed', revision: 2 }), 'overview')
+    expect(a).not.toBe(b)
+    // 旧库：仅 completed_at 不同也换 key（回退口径不变）
+    const c = cacheKey(7, taskRevision({ status: 'completed', completed_at: 'A' }), 'overview')
+    const d = cacheKey(7, taskRevision({ status: 'completed', completed_at: 'B' }), 'overview')
+    expect(c).not.toBe(d)
+  })
+
   it('版本号变化即换 key，重新分析不会读到旧结果', () => {
     const a = cacheKey(7, taskRevision({ status: 'completed', completed_at: 'A' }), 'overview')
     const b = cacheKey(7, taskRevision({ status: 'completed', completed_at: 'B' }), 'overview')
