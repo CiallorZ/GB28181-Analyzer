@@ -49,7 +49,7 @@ def test_udp_extraction_returns_rtcp_separately(monkeypatch):
     monkeypatch.setattr(capture, 'TSHARK', '/bin/true')
     monkeypatch.setattr(capture, 'iter_fields', lambda *a, **k: iter(rows))
 
-    rtp, rtcp_rows = capture.extract_udp_rtp_and_rtcp('ignored.pcap')
+    rtp, rtcp_rows, _budget = capture.extract_udp_rtp_and_rtcp('ignored.pcap')
 
     assert len(rtp) == 1
     assert rtp[0]['payload'][1] == 96
@@ -68,7 +68,7 @@ def test_udp_extraction_keeps_wall_clock_for_rtcp(monkeypatch):
     monkeypatch.setattr(capture, 'TSHARK', '/bin/true')
     monkeypatch.setattr(capture, 'iter_fields', lambda *a, **k: iter(rows))
 
-    _rtp_rows, rtcp_rows = capture.extract_udp_rtp_and_rtcp('ignored.pcap')
+    _rtp_rows, rtcp_rows, _budget = capture.extract_udp_rtp_and_rtcp('ignored.pcap')
 
     assert rtcp_rows[0]['epoch'] == 1700000000.25
 
