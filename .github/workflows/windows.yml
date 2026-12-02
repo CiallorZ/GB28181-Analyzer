@@ -17,6 +17,23 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
+      - name: PowerShell 语法检查
+        shell: pwsh
+        run: |
+          # R4-P-01 的教训：build-windows.ps1 的 param 块缺逗号曾让脚本完全无法
+          # 解析，而“逐行读过”三轮都没发现。ParseFile 只做语法解析，不执行脚本；
+          # 有错即失败，堵住后续构建与发布。
+          $failed = $false
+          foreach ($script in Get-ChildItem scripts/*.ps1) {
+            $tokens = $null
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($script.FullName, [ref]$tokens, [ref]$errors)
+            foreach ($err in $errors) {
+              $failed = $true
+              Write-Error ("{0}: {1} (行 {2})" -f $script.Name, $err.Message, $err.Extent.StartLineNumber)
+            }
+          }
+          if ($failed) { exit 1 }
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
@@ -29,15 +46,11 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - name: 构建便携包
+        shell: pwsh
         run: |
           python -m pip install -r backend/requirements.txt pyinstaller==6.19.0
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./scripts/build-windows.ps1
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ${{ inputs.artifact-name }}
-          if-no-files-found: error
-          path: build/windows/gb28181-analyzer-windows-x64-v*.zip
       - name: 验证 ZIP 解压与启动
         shell: pwsh
         run: |
@@ -51,3 +64,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:Path = [System.Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [System.Environment]::GetEnvironmentVariable('Path','User')
           python scripts/smoke-windows.py $archive.FullName --browser-only --analyze-sample
+      # 冒烟通过后才上传：坏包不留 Artifact，避免被误下载使用。
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.artifact-name }}
+          if-no-files-found: error
+          path: build/windows/gb28181-analyzer-windows-x64-v*.zip
