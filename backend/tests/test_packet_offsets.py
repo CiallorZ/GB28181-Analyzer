@@ -67,9 +67,21 @@ def test_extract_raw_packet_at_falls_back_without_offset(monkeypatch):
         return b'\x00' * 4
 
     monkeypatch.setattr(capture, 'extract_raw_packet', fake_extract)
-    data = capture.extract_raw_packet_at('x.pcap', 7, 0, 0)
+    data, fell_back = capture.extract_raw_packet_at('x.pcap', 7, 0, 0)
     assert data == b'\x00' * 4
+    assert fell_back is True
     assert called['args'] == ('x.pcap', 7)
+
+
+def test_extract_raw_packet_at_reports_direct_read():
+    """有有效偏移时直接定位读取，不走回退（R3-P1-10 的 fell_back 口径）。"""
+    frames = _frames(PCAP)
+    assert frames, 'fixture 应至少有一帧'
+    offset, incl, payload = frames[0]
+    data, fell_back = capture.extract_raw_packet_at(
+        str(PCAP), 1, offset, incl)
+    assert fell_back is False
+    assert data == payload
 
 
 def test_iter_packets_exposes_offset_fields():
