@@ -142,7 +142,9 @@ def analyze_stream(task_id: int, body: AnalyzeIn = AnalyzeIn(), db: Session = De
                           'expert': body.expert}
                 if _accepts_cancel_event(ai.analyze):
                     kwargs['cancel_event'] = cancelled
-                text = ai.analyze(db, task_id, **kwargs)
+                # 架构-③：worker 线程绝不碰请求线程的 Session。context
+                # 已在请求线程内建好，ai.analyze 在 db=None 时不会再读库。
+                text = ai.analyze(None, task_id, **kwargs)
                 result['text'] = text
                 _put(('done', text))
             except RuntimeError as e:
@@ -214,7 +216,8 @@ def chat(task_id: int, body: ChatIn, db: Session = Depends(get_db)):
                           'expert': body.expert}
                 if _accepts_cancel_event(ai.chat):
                     kwargs['cancel_event'] = cancelled
-                text = ai.chat(db, task_id, body.history, body.question, **kwargs)
+                # 架构-③：同上，worker 不传请求 Session。
+                text = ai.chat(None, task_id, body.history, body.question, **kwargs)
                 _put(('done', text))
             except RuntimeError as e:
                 _put(('error', str(e)))
