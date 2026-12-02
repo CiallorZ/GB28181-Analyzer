@@ -8,8 +8,9 @@
   用户的真实需求是「上传 → 看结果 → 关掉」，历史任务留着只会占盘。
 
 策略（可配置）：
-  KEEP_TASKS=0   不保留：分析完成立刻删原文件与重建产物，
-                 只保留数据库里的统计结果（几十 KB，不占空间）
+  KEEP_TASKS=0   不保留：刚完成的任务本次不删（auto_purge 的
+                 keep_tasks == 0 分支会跳过它），下次触发清理时仍会删
+                 原文件与重建产物，只保留数据库里的统计结果（几十 KB，不占空间）
   KEEP_TASKS=N   保留最近 N 个任务的完整数据
   KEEP_DAYS=N    超过 N 天自动清理
   DISK_BUDGET_MB 总占用超限时，从最旧的开始删
@@ -23,6 +24,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
 import time
@@ -30,13 +32,15 @@ import uuid
 from datetime import timedelta
 
 from sqlalchemy import delete, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from ..core import analysis_control
 from ..core.audit import log_audit
 from ..core.config import settings
-from ..core.timeutil import utcnow
+from ..core.timeutil import utc_iso_z, utcnow
 from ..models.entities import AnalysisTask, TaskComparison, TaskStatus
+
+log = logging.getLogger('gb28181.retention')
 
 
 def _task_size(task: AnalysisTask) -> int:
@@ -342,7 +346,7 @@ def _purge_task_media_locked(db: Session, task_id: int, drop_task: bool,
         task.configuration = {
             **(task.configuration or {}),
             'upload_purged': True,
-            'upload_purged_at': utcnow().isoformat(),
+            'upload_purged_at': utc_iso_z(utcnow()),
         }
     else:
         # 媒体清了，报文索引也就没意义（无法再打开原始报文）
@@ -353,7 +357,7 @@ def _purge_task_media_locked(db: Session, task_id: int, drop_task: bool,
         task.configuration = {
             **(task.configuration or {}),
             'media_purged': True,
-            'media_purged_at': utcnow().isoformat(),
+            'media_purged_at': utc_iso_z(utcnow()),
             'index_purged': True,
         }
 
@@ -399,13 +403,20 @@ def cleanup_orphan_resumes(max_age_hours: float | None = None) -> dict:
 
 
 def auto_purge(db: Session, *, keep_tasks: int | None = None,
-                 trigger: str = 'auto') -> dict:
+                 trigger: str = 'auto', exclude_task_id: int | None = None) -> dict:
     """按策略自动清理
 
     在以下时机调用：
       - 服务启动时（trigger='auto'）
-      - 每次分析完成后（trigger='auto'）
+      - 每次分析完成后（trigger='auto'，exclude_task_id 为刚完成的任务）
       - POST /storage/purge 手动清理（trigger='manual'）
+
+    KEEP_TASKS=0 时 exclude_task_id 指定的任务不参与本次调用的任何清理：
+    否则分析完成当场就把刚出炉的结果媒体清掉，“分析完立刻能看视频”
+    会被自清破坏。M-11：排除语义是“本次调用全局”，不只数量分支——
+    KEEP_UPLOADS=0（只清原始抓包）、保留天数（刚完成不可能过期，除非
+    时钟回拨）、磁盘预算三分支同样跳过它；下次触发（无 exclude）时仍
+    按各自口径清理，不是长期保留。
 
     KEEP_UPLOADS 口径（已核实）：默认 KEEP_UPLOADS=1 时，下面
     ``if not settings.KEEP_UPLOADS`` 的分支绝不执行，保留窗口内任务的
@@ -421,13 +432,18 @@ def auto_purge(db: Session, *, keep_tasks: int | None = None,
     reconciliation = reconcile_quarantine(db)
     resumes = cleanup_orphan_resumes()
 
+    # R4（R3-P2-22）：一次 selectinload 预取全部 files，避免下面三段
+    # 循环里每个任务各发一次 files 懒加载查询（N+1）。
     tasks = db.scalars(
-        select(AnalysisTask).order_by(AnalysisTask.created_at.desc())).all()
+        select(AnalysisTask).options(selectinload(AnalysisTask.files))
+        .order_by(AnalysisTask.created_at.desc())).all()
 
     # KEEP_UPLOADS=0：已完成任务只清原始抓包，保留重建视频与数据库结果。
     # 与 KEEP_TASKS/KEEP_DAYS 无关——即使任务仍在保留窗口内也执行。
     if not settings.KEEP_UPLOADS:
         for t in tasks:
+            if t.id == exclude_task_id:
+                continue
             cfg = t.configuration or {}
             if t.status != TaskStatus.COMPLETED or cfg.get('upload_purged') \
                     or cfg.get('media_purged'):
@@ -455,8 +471,17 @@ def auto_purge(db: Session, *, keep_tasks: int | None = None,
                         **r
                     })
     elif keep_tasks == 0:
-        # 不保留：所有已完成任务都清掉媒体
+        # 不保留：所有已完成任务都清掉媒体，但本次刚完成的任务除外
+        # （B-06c：KEEP_TASKS=0 的配置脚枪，刚完成即清等于白分析）。
+        if exclude_task_id is not None:
+            log.warning(
+                'KEEP_TASKS=0 已生效：除本次刚完成的任务 #%s 外，'
+                '全部已完成任务的媒体将被清理', exclude_task_id)
+        else:
+            log.warning('KEEP_TASKS=0 已生效：全部已完成任务的媒体将被清理')
         for t in tasks:
+            if t.id == exclude_task_id:
+                continue
             if t.status == TaskStatus.COMPLETED and \
                     not (t.configuration or {}).get('media_purged'):
                 r = purge_task_media(db, t.id, drop_task=False)
@@ -473,6 +498,8 @@ def auto_purge(db: Session, *, keep_tasks: int | None = None,
         if expired.rowcount:
             db.commit()
         for t in tasks:
+            if t.id == exclude_task_id:
+                continue
             if t.created_at and t.created_at < cutoff:
                 if t.files and not (t.configuration or {}).get('media_purged'):
                     r = purge_task_media(db, t.id, drop_task=False)
@@ -490,6 +517,8 @@ def auto_purge(db: Session, *, keep_tasks: int | None = None,
         for t in reversed(tasks):
             if usage['total_mb'] <= target:
                 break
+            if t.id == exclude_task_id:
+                continue
             if (t.configuration or {}).get('media_purged'):
                 continue
             r = purge_task_media(db, t.id, drop_task=False)
@@ -498,7 +527,10 @@ def auto_purge(db: Session, *, keep_tasks: int | None = None,
                     'task_id': t.id, 'reason': '磁盘预算',
                     **r
                 })
-                usage = total_disk_usage()
+                # R4（R3-P2-22）：用本次实际释放量增量扣减，不再每删
+                # 一个任务就重走一遍 DATA_DIR（purge_preview 同口径）；
+                # 返回值里的 usage 仍以最后一次全量统计为准。
+                usage['total_mb'] -= r.get('freed_mb', 0)
 
     for _action in actions:
         log_audit(trigger=trigger, task_id=_action.get('task_id'),
