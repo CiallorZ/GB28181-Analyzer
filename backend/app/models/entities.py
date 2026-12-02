@@ -454,7 +454,7 @@ class MediaMetric(Base):
     out_of_order_count: Mapped[int] = mapped_column(Integer, default=0)
     interarrival_gap: Mapped[float | None] = mapped_column(Float)
 
-    stream: Mapped[MediaMetric] = relationship(back_populates='metrics')
+    stream: Mapped[MediaStream] = relationship(back_populates='metrics')
 
     __table_args__ = (
         Index('ix_metric_stream_time', 'stream_id', 'timestamp'),
