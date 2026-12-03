@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [1.8.1] - 2026-12-03
+
+### 热修复：Windows 启动崩溃
+
+- Windows 便携包启动即崩已修（P0）：`backend/app/api/tasks.py` 顶层的 `import resource` 是 Unix 专属标准库，Windows 上不存在，PyInstaller 打包后启动即报 `ModuleNotFoundError: No module named 'resource'`（调用链 `windows_launcher.py ← app/main.py ← app/api/intake.py ← app/api/tasks.py:13`），v1.8.0 的 tag CI 因此在 Windows 冒烟测试 14 秒超时失败、未产出任何附件。改为 `try/except ImportError` 兜底：Windows 上 `resource` 为 `None`，报告导出基线用的峰值 RSS 由新辅助函数 `_peak_rss_kb()` 返回 0，日志照常打；Linux 上行为不变（仍读 `ru_maxrss`）。不引入新依赖（不加 psutil）。启动链另做全量审计：除 `resource` 外无其他 Unix 专属模块（fcntl/pwd/grp/termios/posix 均无），无 `os.uname`/`os.fork`/`signal` 调用，`creationflags` 一律用 `getattr(subprocess, 'CREATE_NO_WINDOW', 0)` 兜底（settings.py 的 winget 路径本身只在 win32 下可达），进程终止用跨平台的 `process.kill()`；`native_scan.py` 的 DLL 加载有 win32 + `_MEIPASS` 双重守卫。Windows 模拟验证（import hook 使 `import resource` 抛 ImportError）：`windows_launcher` 与 `app.main` 整链正常导入，`_peak_rss_kb()` 返回 0，任务路由已注册。
+- v1.8.0 的 Release 已按 `docs/RELEASE.md` §5 撤回：其 tag CI 的 Windows 构建是坏的，从未发布过 Windows 可运行包；请用 v1.8.1。
+- 版本号同步到 1.8.1（7 处，与 1.8.0 同口径）。
+
 ## [1.8.0] - 2026-12-01
 
 ### 终版打磨（分支 `rem/release-final-v1.8`，基底 main c05931f）
