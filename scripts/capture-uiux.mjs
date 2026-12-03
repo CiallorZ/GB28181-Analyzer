@@ -419,6 +419,9 @@ async function main() {
   await navigate(cdp, origin + '/')
   const shots = narrow ? [
     { name: 'workbench', path: '/', task: false, wait: '.capture-home' },
+    // R6：窄屏同样覆盖已完成任务的工作台瀑布（读数 / 仪器 / 点播示意），
+    // 只截 capture-home 验不到这些模块在 390px 下的缩放。
+    { name: 'results', path: `/tasks/${taskId}`, task: true, wait: '.station' },
     { name: 'insight', path: `/insight?task=${taskId}`, task: true, wait: '.insight-page .ins-stage' },
     { name: 'sip', path: `/sip?task=${taskId}`, task: true, wait: '.side .sess, .ladder-svg' },
     { name: 'packets', path: `/packets?task=${taskId}`, task: true,
