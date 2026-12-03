@@ -1,7 +1,7 @@
 {
   "name": "GB28181 Analyzer",
   "id": "dev.gb28181.analyzer",
-  "version": "1.8.0",
+  "version": "1.8.1",
   "build": 1,
   "capabilities": {
     "windows": true,
@@ -9,11 +9,11 @@
     "webview": {
       "hosts": [],
       "runtimeOrigin": true
-    },
-    "process": {
-      "env": [
-        "GB28181_ENGINE_PORT"
-      ]
     }
+  },
+  "process": {
+    "env": [
+      "GB28181_ENGINE_PORT"
+    ]
   }
 }
