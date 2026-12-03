@@ -4,18 +4,7 @@ import { computed, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api/client'
 import { allowedLink, fieldName, formatValue, groups, judgments } from '../utils/compare'
-
-// 后端返回的是不带时区的 UTC 时间，这里统一成 "YYYY-MM-DD HH:MM:SS"，
-// 避免把微秒级精度直接摊在界面上。
-function utcTime(value) {
-  if (!value) return '未知'
-  const iso = /[zZ]|[+-]\d{2}:?\d{2}$/.test(value) ? value : value + 'Z'
-  const date = new Date(iso)
-  if (Number.isNaN(date.getTime())) return String(value)
-  const pad = n => String(n).padStart(2, '0')
-  return date.getUTCFullYear() + '-' + pad(date.getUTCMonth() + 1) + '-' + pad(date.getUTCDate()) +
-    ' ' + pad(date.getUTCHours()) + ':' + pad(date.getUTCMinutes()) + ':' + pad(date.getUTCSeconds())
-}
+import { utcTime } from '../utils/time'
 
 const route = useRoute()
 const router = useRouter()

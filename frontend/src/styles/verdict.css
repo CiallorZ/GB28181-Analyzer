@@ -102,6 +102,14 @@
 .vd-card .vd-headline { font-size: clamp(18px, 1.6vw, 23px); letter-spacing: -.2px; margin-top: 9px; }
 .vd-card .vd-meta { margin-top: 7px; }
 .vd-card .vd-actions { margin-top: 12px; max-width: 84ch; }
+/* F-08：截断余数行——与行动建议同字号同色，只是不编号。 */
+.vd-card .vd-more {
+  margin: 7px 0 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-3);
+}
+.vd-more a { color: var(--color-data-primary); }
 /* 行动建议逐项递进：每项 160–220ms ease-out 淡入，依次错开 40ms。 */
 .vd-card .vd-actions li { animation: vd-item-in var(--dur-lg) var(--ease-out) backwards; }
 .vd-card .vd-actions li:nth-child(1) { animation-delay: 40ms; }

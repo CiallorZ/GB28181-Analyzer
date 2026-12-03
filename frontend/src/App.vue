@@ -1,12 +1,38 @@
 <script setup>
-import { ref, onMounted, onUnmounted, computed, watch, provide, defineAsyncComponent } from 'vue'
+import { ref, onMounted, onUnmounted, computed, watch, provide, defineAsyncComponent, h } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from './api/client'
 import { useTaskStore } from './stores/task'
 import { useShortcuts } from './utils/useShortcuts'
-import ShortcutsHelp from './components/ShortcutsHelp.vue'
 
-const AiPanel = defineAsyncComponent(() => import('./components/AiPanel.vue'))
+// R4-F-01：ShortcutsHelp 只在按 ? / 点快捷键入口时才显示，改异步加载，
+// 不占首屏静态体积；与 AiPanel 同口径配 errorComponent 与 10 秒超时。
+// 不加 v-if：组件常驻挂载才能在关闭时走自身的 focus 恢复分支；
+// chunk 仍在启动时后台并行拉取，不阻塞首屏渲染。
+
+// D-07 预算补偿：AsyncLoadError 只在异步失败时用，改异步加载，不占首屏静态体积。
+// R5-F-02：它本身是 AiPanel 与 ShortcutsHelp 的 errorComponent，却是裸
+// defineAsyncComponent——无 errorComponent、无 timeout，它的 chunk 一旦失败，
+// 两个面板的失败态全都渲染不出来。配一个内联的最小 errorComponent（纯文本，
+// 不依赖外部 chunk；与 WorkbenchView 的 AsyncLoadErrorInline 同款三行定义，
+// 不改回静态 import）与 10 秒超时。
+const AsyncLoadErrorInline = {
+  render: () => h('p', { class: 'async-loading', role: 'alert' }, '组件加载失败，请刷新页面重试。')
+}
+const AsyncLoadErrorComp = defineAsyncComponent({
+  loader: () => import('./components/AsyncLoadError.vue'),
+  errorComponent: AsyncLoadErrorInline, timeout: 10000
+})
+
+// M-10：AiPanel 是裸异步组件，chunk 失败时面板空白；补 errorComponent 与 10 秒超时。
+const AiPanel = defineAsyncComponent({
+  loader: () => import('./components/AiPanel.vue'),
+  errorComponent: AsyncLoadErrorComp, timeout: 10000
+})
+const ShortcutsHelp = defineAsyncComponent({
+  loader: () => import('./components/ShortcutsHelp.vue'),
+  errorComponent: AsyncLoadErrorComp, timeout: 10000
+})
 const store = useTaskStore()
 const route = useRoute()
 const router = useRouter()

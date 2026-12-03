@@ -174,7 +174,7 @@ function drop(event) {
             <strong>缺少 TShark，导入的抓包无法完成信令与报文分析</strong>
             <p>先在设置里配置 TShark 路径或一键安装，再导入；已经导入的文件配置完成后可直接分析，不用重新导入。</p>
             <div class="dep-banner-acts">
-              <router-link class="btn sm primary" to="/settings">去设置 · 运行依赖 配置 TShark</router-link>
+              <router-link class="btn sm primary" to="/settings?tab=dependencies">去设置 · 运行依赖 配置 TShark</router-link>
               <button class="btn sm" type="button" @click="refreshHealth">重新检查</button>
             </div>
           </div>
@@ -182,7 +182,7 @@ function drop(event) {
             <strong>视频预览不可用（缺少 {{ depGuidance.ffmpeg ? 'FFmpeg' : 'FFprobe' }}）</strong>
             <p>信令、报文与诊断分析不受影响；视频重建处会再提示一次。</p>
             <div class="dep-banner-acts">
-              <router-link class="btn sm" to="/settings">去设置 · 运行依赖 配置</router-link>
+              <router-link class="btn sm" to="/settings?tab=dependencies">去设置 · 运行依赖 配置</router-link>
               <button class="btn sm" type="button" @click="refreshHealth">重新检查</button>
             </div>
           </div>

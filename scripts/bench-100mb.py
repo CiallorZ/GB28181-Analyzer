@@ -9,7 +9,8 @@
 
 Usage:
   python scripts/bench-100mb.py --size-mb 100 --keep
-  python scripts/bench-100mb.py --size-mb 100 --python backend/.venv/Scripts/python.exe
+  # 用指定解释器时直接用它运行脚本，例如：
+  # backend/.venv/Scripts/python.exe scripts/bench-100mb.py --size-mb 100
 """
 from __future__ import annotations
 
@@ -128,6 +129,11 @@ def main() -> None:
                 'mb_per_second': round(size / 1024 / 1024 / elapsed, 1) if elapsed else None,
                 'tshark': capture.TSHARK,
             }
+    except ImportError as exc:
+        # R3-P2-21：系统解释器缺依赖（如 dotenv）时记 skipped + 原因
+        # “依赖缺失”，与“提取失败”区分，不让读报告的人误判。
+        result['extract'] = {'status': 'skipped',
+                             'reason': '依赖缺失：%s' % exc}
     except Exception as exc:  # noqa: BLE001 - 基准脚本如实记录失败
         result['extract'] = {'status': 'failed', 'reason': str(exc)}
 

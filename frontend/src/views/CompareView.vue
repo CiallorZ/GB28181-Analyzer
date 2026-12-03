@@ -6,6 +6,7 @@ import { useRouter } from 'vue-router'
 import { api } from '../api/client'
 import CompareCandidates from '../components/CompareCandidates.vue'
 import { candidateKey, confirmedPairs, toggleSelected } from '../utils/pairing'
+import { utcTime } from '../utils/time'
 
 const router = useRouter()
 const tasks = ref([]), history = ref([]), form = ref({task_a_id:null,task_b_id:null,label_a:'',label_b:''})
@@ -65,12 +66,6 @@ onMounted(() => run(async () => {
   }
   await more()
 }))
-
-function localTime(value) {
-  if (!value) return '—'
-  const d = new Date(value)
-  return Number.isNaN(d.getTime()) ? value : d.toLocaleString('zh-CN')
-}
 
 function create() {
   run(async () => {
@@ -158,7 +153,8 @@ function create() {
               <span class="h-pair">
                 {{ h.label_a || 'A' }} #{{ h.task_a_id }} ↔ {{ h.label_b || 'B' }} #{{ h.task_b_id }}
               </span>
-              <time :datetime="h.created_at">{{ localTime(h.created_at) }}</time>
+              <!-- 架构-①：created_at 是 naive UTC 字符串，按 UTC 渲染（见 utils/time）。 -->
+              <time :datetime="h.created_at">{{ utcTime(h.created_at) }}</time>
               <AppIcon name="forward" />
             </router-link>
           </li>
@@ -224,4 +220,3 @@ fieldset { transition:border-color var(--dur),background-color var(--dur); }
 }
 .candidate-head h2 { margin: 0; font-size: var(--fs-h); font-weight: 650; color: var(--text); }
 </style>
-

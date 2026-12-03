@@ -76,6 +76,10 @@ const VD_CONFIDENCE = { confirmed: '已确认', suspected: '疑似', insufficien
 const verdictStatusKey = computed(() => verdict.value && VD_STATUS[verdict.value.status] ? verdict.value.status : 'observation')
 const verdictStatus = computed(() => VD_STATUS[verdictStatusKey.value])
 const verdictConfidence = computed(() => VD_CONFIDENCE[verdict.value?.confidence] || '')
+// F-08 附带修复：68641b1 视觉重构删掉了 verdictActions 的定义，只留了
+// 模板里的 :actions 绑定，导致工作台 LinkVerdict 的「下一步检查」恒为空。
+// 这里把后端 verdict.actions 全量传下去，截断（前 4 条）与余数提示由 LinkVerdict 做。
+const verdictActions = computed(() => Array.isArray(verdict.value?.actions) ? verdict.value.actions : [])
 const counts = computed(() => sum.value.diagnostics)
 const diagnosticTotal = computed(() =>
   Object.values(counts.value || {}).reduce((total, count) => total + (count || 0), 0))

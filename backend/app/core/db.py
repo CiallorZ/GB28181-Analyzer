@@ -4,10 +4,11 @@
 from __future__ import annotations
 
 import logging
+import sqlite3
+import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-import sqlite3
 
 from sqlalchemy import (Boolean, Float, Integer, String, Text, create_engine,
                         event, inspect, text)
@@ -56,6 +57,31 @@ def _count_db_locked(context):
         db_locked_count += 1
         log.warning('数据库写锁冲突（database is locked），累计 %d 次：%s',
                     db_locked_count, msg[:200])
+
+
+def is_db_locked(exc: BaseException) -> bool:
+    """该异常是否由 SQLite 写锁冲突引起。"""
+    return 'database is locked' in str(exc)
+
+
+def retry_on_db_locked(fn, *, attempts: int = 3, base_delay: float = 0.5):
+    """R3-P2-11：写操作遇 database is locked 时有限重试（指数退避）。
+
+    总等待约 base_delay * (2**attempts - 1)（默认 0.5+1.0=1.5 秒），
+    远小于 SQLite 30 秒的 busy 超时；超过 attempts 次即原样抛出。
+    只重试锁冲突，其他异常立即抛出。
+    """
+    delay = base_delay
+    for attempt in range(attempts):
+        try:
+            return fn()
+        except Exception as exc:  # noqa: BLE001 - 按类型分流后重抛
+            if not is_db_locked(exc) or attempt == attempts - 1:
+                raise
+            log.warning('数据库写锁冲突，第 %d/%d 次重试（%.1f 秒后）',
+                        attempt + 1, attempts, delay)
+            time.sleep(delay)
+            delay *= 2
 
 if settings.DATABASE_URL.startswith('sqlite'):
     @event.listens_for(engine, 'connect')
@@ -145,17 +171,56 @@ def ensure_indexes() -> list[str]:
         for table in Base.metadata.sorted_tables:
             if table.name not in tables:
                 continue
+            existing_cols = {c['name'] for c in inspector.get_columns(table.name)}
             for index in table.indexes:
                 if index.name in existing_indexes:
                     continue
                 columns = [c.name for c in index.columns]
                 if not columns:
                     continue
+                if not set(columns) <= existing_cols:
+                    # R4（R4-B-09）：双引号标识符在列不存在时会被 SQLite
+                    # 当字符串字面量，建出无用的表达式索引还不报错。
+                    # 缺列时跳过并告警，等 ensure_columns 补列后再建；
+                    # init_db 里 ensure_columns 先跑，生产路径不受影响。
+                    log.warning(
+                        '跳过索引 %s.%s：缺少列 %s（先补列再建索引）',
+                        table.name, index.name,
+                        sorted(set(columns) - existing_cols))
+                    continue
                 connection.execute(text(
                     'CREATE INDEX IF NOT EXISTS "%s" ON "%s" (%s)'
                     % (index.name, table.name, ', '.join('"%s"' % c for c in columns))))
                 existing_indexes.add(index.name)
                 created.append('%s.%s' % (table.name, index.name))
+        # R4（R3-P2-17）：清掉 PacketIndex 的旧单列索引。模型里的
+        # index=True 已去掉（新库不再建），但旧库里已有的要在这里删。
+        # 先建后删——只有替代复合索引已存在才删对应的单列索引；ssrc
+        # 单列索引无任何查询使用（见 review-4-backend），直接删。
+        # 删除失败只记警告，不影响启动；返回的 created 只含新建索引。
+        legacy_packet_indexes = {
+            'ix_packet_index_task_id': 'ix_packet_task_number',
+            'ix_packet_index_packet_number': 'ix_packet_task_number',
+            'ix_packet_index_timestamp': 'ix_packet_task_time',
+            'ix_packet_index_source_ip': 'ix_packet_flow',
+            'ix_packet_index_destination_ip': 'ix_packet_task_dstip',
+            'ix_packet_index_call_id': 'ix_packet_task_callid',
+            'ix_packet_index_session_id': 'ix_packet_task_session',
+            'ix_packet_index_ssrc': None,
+        }
+        for legacy, replacement in legacy_packet_indexes.items():
+            if legacy not in existing_indexes:
+                continue
+            if replacement is not None and replacement not in existing_indexes:
+                continue
+            try:
+                connection.execute(text(
+                    'DROP INDEX IF EXISTS "%s"' % legacy))
+                existing_indexes.discard(legacy)
+                log.info('删除旧单列索引 packet_index.%s', legacy)
+            except Exception:
+                log.warning('删除旧单列索引 packet_index.%s 失败',
+                            legacy, exc_info=True)
     return created
 
 
@@ -210,7 +275,8 @@ def session_scope():
     db = SessionLocal()
     try:
         yield db
-        db.commit()
+        # R3-P2-11：提交撞写锁时重试，而不是直接把锁冲突抛给调用方。
+        retry_on_db_locked(db.commit)
     except Exception:
         db.rollback()
         raise

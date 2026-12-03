@@ -39,6 +39,11 @@ class DialogInfo:
     end_time: float | None = None
 
     final_code: int | None = None
+    final_cseq: int | None = None
+    # S-08：401/407 摘要认证挑战不是终态，只记挑战码/时间，不定终态；
+    # 同 Dialog 只有挑战、无后续终态时，循环结束后回落为该挑战码。
+    challenged_code: int | None = None
+    challenged_time: float | None = None
     request_count: int = 0
     response_count: int = 0
     retransmissions: int = 0
@@ -51,6 +56,9 @@ class DialogInfo:
     source_ip: str = ''
     destination_ip: str = ''
     device_id: str = ''
+    # R3-P2-01 / R3-P2-03：归属口径的提示（如无 To-Tag 终态被并入首腿、
+    # 共享重传只记首腿）。build_sessions 会抄进会话 notes，随报告落地。
+    notes: list = field(default_factory=list)
 
 
 @dataclass
@@ -106,10 +114,22 @@ class SessionInfo:
 # 1. 按消息归并 Dialog
 # ---------------------------------------------------------------
 def build_dialogs(messages: list[SipInfo]) -> list[DialogInfo]:
-    """按 Call-ID + Tags 归并 Dialog
+    """按 (Call-ID, To-Tag) 归并 Dialog
 
-    注意：请求方向的 To-Tag 为空，响应才有。
-    所以先用 Call-ID 分组，再用首个 response 的 to-tag 补全。
+    分叉（forking）下一个 Call-ID 会对应多个 Dialog：平台向多个设备
+    发 INVITE，各自回不同 To-Tag 的终态。旧实现按 Call-ID 分组、每组
+    只取首个非空 To-Tag，会把两腿合并成一个 Dialog，另一腿的终态
+    （如 486）就此丢失。
+
+    归并规则：
+      * 响应 /  dialog 内请求按其 To-Tag 认领，各成一个 Dialog；
+      * To-Tag 为空的报文（初始 INVITE、重传、re-INVITE 前的请求、
+        无 To-Tag 的 100 Trying）先挂在“待认领”组，再并入该 Call-ID
+        下首个出现的 Dialog——它们是分叉前的共享报文，不专属于任一腿；
+      * 同一 Dialog 内 To-Tag 不变，所以 INVITE 重传（无 To-Tag）与
+        re-INVITE（带同一 To-Tag）都不会误拆出新 Dialog；
+      * 全程无任何响应（只有 INVITE）时，“待认领”组自成一个
+        To-Tag 为空的 Dialog，保持“只有 INVITE 也算一场未完成会话”。
     """
     by_callid: dict[str, list[SipInfo]] = defaultdict(list)
     for m in messages:
@@ -121,75 +141,178 @@ def build_dialogs(messages: list[SipInfo]) -> list[DialogInfo]:
     for call_id, msgs in by_callid.items():
         msgs.sort(key=lambda x: (x.timestamp, x.packet_number))
 
-        # 找出该 Call-ID 下的 to-tag（响应/后续请求里的）
-        to_tag = ''
+        # 各 To-Tag 的首现顺序：决定“待认领”组并入哪一个 Dialog。
+        to_tags: list[str] = []
         for m in msgs:
-            if m.to_tag:
-                to_tag = m.to_tag
-                break
+            if m.to_tag and m.to_tag not in to_tags:
+                to_tags.append(m.to_tag)
 
         from_tag = ''
         for m in msgs:
             if m.from_tag:
                 from_tag = m.from_tag
                 break
+        # M-04：分桶键只用 To-Tag，不用 From-Tag。同一 Call-ID 被不同
+        # 主叫复用（不同 From-Tag、相同 To-Tag 巧合）时会串腿；国标场景
+        # 下极罕见，收紧须同步改 make_dialog_key 与 _match_dialog_id
+        # 的调用约定，面较大，暂不做，记录在案。
 
-        # 与 SipInfo.dialog_key() 保持同一构造：tag 排序后再拼。
-        # 否则请求（To-Tag 为空）与响应算出的键不同，SIP 消息永远回填不上 dialog_id。
-        d = DialogInfo(key=make_dialog_key(call_id, from_tag, to_tag),
-                       call_id=call_id, from_tag=from_tag, to_tag=to_tag)
-        d.messages = msgs
-
-        # 统计
-        seen_branches: dict[str, int] = {}
+        # 按 To-Tag 分桶；To-Tag 为空的进“待认领”桶（键 ''）。
+        buckets: dict[str, list[SipInfo]] = defaultdict(list)
         for m in msgs:
+            buckets[m.to_tag or ''].append(m)
+
+        pending = buckets.pop('', [])
+        if not to_tags:
+            # 没有任何响应：整组就是一个未建立的 Dialog。
+            to_tags = ['']
+
+        # R3-P2-01：待认领组里若有无 To-Tag 的非 1xx 终态响应（401/407
+        # 摘要挑战不算终态，见 S-08），它会被并入首腿；首腿若已有终态，
+        # 该响应按“首个终态定死”被忽略，分叉里某一腿的拒绝会静默消失。
+        # 报文本身无法区分归属，无完美解法，至少在首腿记一条 note。
+        pending_finals = [m for m in pending
+                          if not m.is_request and m.status_code is not None
+                          and 200 <= m.status_code <= 699
+                          and m.status_code not in (401, 407)]
+        # R3-P2-03：待认领组里若有共享请求重传（同 branch 同 CSeq 再次
+        # 出现），重传计数只记在首腿；后腿的 0 不是“无重传”，要注明。
+        _seen_tx: dict = {}
+        pending_retrans = False
+        for m in pending:
             if m.is_request:
-                d.request_count += 1
-                if not d.method:
-                    d.method = m.method
-                # 重传：同 branch 同 CSeq 再次出现
                 tk = m.transaction_key()
-                seen_branches[tk] = seen_branches.get(tk, 0) + 1
-                if seen_branches[tk] > 1:
-                    d.retransmissions += 1
-            else:
-                d.response_count += 1
+                _seen_tx[tk] = _seen_tx.get(tk, 0) + 1
+                if _seen_tx[tk] > 1:
+                    pending_retrans = True
 
-            # 关键时间点
-            if m.method == 'INVITE' and m.is_request:
-                if d.invite_time is None:
-                    d.invite_time = m.timestamp
-                    d.source_ip = m.source_ip
-                    d.destination_ip = m.destination_ip
-                    if m.sdp:
-                        d.sdp_offer = m.sdp.to_dict()
-                        d.sdp_offer_packet = m.packet_number
-                    # 从 To 头取设备 ID
-                    d.device_id = _uri_id(m.headers.get('to', ''))
-            elif m.method == 'INVITE' and not m.is_request:
-                if m.status_code is not None and 100 <= m.status_code < 200:
-                    if d.provisional_time is None:
-                        d.provisional_time = m.timestamp
-                elif m.status_code is not None and 200 <= m.status_code <= 699:
-                    if d.answer_time is None:
-                        d.answer_time = m.timestamp
-                        d.final_code = m.status_code
-                        if m.sdp:
-                            d.sdp_answer = m.sdp.to_dict()
-                            d.sdp_answer_packet = m.packet_number
-            elif m.method == 'ACK' and m.is_request:
-                if d.ack_time is None:
-                    d.ack_time = m.timestamp
-            elif m.method == 'BYE' and m.is_request:
-                if d.bye_time is None:
-                    d.bye_time = m.timestamp
-
-        d.end_time = msgs[-1].timestamp if msgs else None
-        dialogs.append(d)
+        for to_tag in to_tags:
+            bucket = buckets.get(to_tag, [])
+            if to_tag == to_tags[0]:
+                # 分叉前的共享报文挂在首个 Dialog 上：邀请、重传与
+                # 无 To-Tag 的临时响应都属于这次呼叫的起点。
+                bucket = sorted(pending + bucket,
+                                key=lambda x: (x.timestamp, x.packet_number))
+            if not bucket:
+                continue
+            d = _build_one_dialog(call_id, from_tag, to_tag, bucket)
+            if to_tag == to_tags[0]:
+                if pending_finals:
+                    own_final = any(not m.is_request and m.status_code is not None
+                                    and 200 <= m.status_code <= 699
+                                    and m.status_code not in (401, 407)
+                                    for m in buckets.get(to_tag, []))
+                    if own_final:
+                        codes = '、'.join(str(m.status_code) for m in pending_finals)
+                        d.notes.append(
+                            '无 To-Tag 的终态响应（%s）无法归属到分叉腿，已并入'
+                            '本腿且未改变本腿终态；被拒绝的点播可能因此未被'
+                            '单独记为失败' % codes)
+            elif pending_retrans:
+                d.notes.append('共享报文的重传只记首腿，本腿重传数为 0 '
+                               '不代表无重传')
+            dialogs.append(d)
 
     dialogs.sort(key=lambda d: (d.invite_time or d.messages[0].timestamp
                                 if d.messages else 0))
     return dialogs
+
+
+def _build_one_dialog(call_id: str, from_tag: str, to_tag: str,
+                      msgs: list[SipInfo]) -> DialogInfo:
+    """把已分好桶的一组报文归纳成一个 Dialog（统计 + 关键时间点）。"""
+    # 与 SipInfo.dialog_key() 保持同一构造：tag 排序后再拼。
+    # 否则请求（To-Tag 为空）与响应算出的键不同，SIP 消息永远回填不上 dialog_id。
+    d = DialogInfo(key=make_dialog_key(call_id, from_tag, to_tag),
+                   call_id=call_id, from_tag=from_tag, to_tag=to_tag)
+    d.messages = msgs
+
+    # 统计
+    seen_branches: dict[str, int] = {}
+    for m in msgs:
+        if m.is_request:
+            d.request_count += 1
+            if not d.method:
+                d.method = m.method
+            # 重传：同 branch 同 CSeq 再次出现
+            tk = m.transaction_key()
+            seen_branches[tk] = seen_branches.get(tk, 0) + 1
+            if seen_branches[tk] > 1:
+                d.retransmissions += 1
+        else:
+            d.response_count += 1
+            # 只有响应、没有请求报文的 Dialog（如分叉后到的腿、抓包从
+            # 对话中间开始）：方法从 CSeq 取，否则 build_sessions 会
+            # 把它当成非 INVITE Dialog 跳过，整条腿直接消失。
+            # 注：解析器已按 CSeq 给响应填过 method（sip_parser.py），
+            # 此处是双保险；M-02：首条响应的 CSeq 方法未必是 INVITE
+            # （如首条是 BYE 的 200 OK），循环结束后再扫一遍补正。
+            if not d.method and m.cseq_method:
+                d.method = m.cseq_method
+
+        # 关键时间点
+        if m.method == 'INVITE' and m.is_request:
+            if d.invite_time is None:
+                d.invite_time = m.timestamp
+                d.source_ip = m.source_ip
+                d.destination_ip = m.destination_ip
+                if m.sdp:
+                    d.sdp_offer = m.sdp.to_dict()
+                    d.sdp_offer_packet = m.packet_number
+                # 从 To 头取设备 ID
+                d.device_id = _uri_id(m.headers.get('to', ''))
+        elif m.method == 'INVITE' and not m.is_request:
+            if m.status_code is not None and 100 <= m.status_code < 200:
+                if d.provisional_time is None:
+                    d.provisional_time = m.timestamp
+            elif m.status_code is not None and 200 <= m.status_code <= 699:
+                if m.status_code in (401, 407):
+                    # S-08：摘要认证挑战不是终态——只记挑战，不写
+                    # answer_time/final_code；同 Dialog 后续的 2xx 或
+                    # 其他终态再定终态。只剩挑战时循环结束后回落。
+                    if d.challenged_code is None:
+                        d.challenged_code = m.status_code
+                        d.challenged_time = m.timestamp
+                elif d.answer_time is None:
+                    d.answer_time = m.timestamp
+                    d.final_code = m.status_code
+                    d.final_cseq = m.cseq_number
+                    if m.sdp:
+                        d.sdp_answer = m.sdp.to_dict()
+                        d.sdp_answer_packet = m.packet_number
+                elif (200 <= m.status_code < 300
+                        and d.final_code is not None
+                        and 200 <= d.final_code < 300 and m.sdp
+                        and m.cseq_number is not None
+                        and d.final_cseq is not None
+                        and m.cseq_number > d.final_cseq):
+                    # M-13：re-INVITE 的 2xx 带新 SDP 时刷新协商参数；
+                    # 终态码与接通时间不动（首个 2xx 已定）。
+                    d.sdp_answer = m.sdp.to_dict()
+                    d.sdp_answer_packet = m.packet_number
+        elif m.method == 'ACK' and m.is_request:
+            if d.ack_time is None:
+                d.ack_time = m.timestamp
+        elif m.method == 'BYE' and m.is_request:
+            if d.bye_time is None:
+                d.bye_time = m.timestamp
+
+    # M-02 补正：任一响应的 CSeq 方法为 INVITE 即定为 INVITE，避免
+    # 首条响应是 BYE 的 200 OK 时整条腿被误判为非 INVITE 而跳过。
+    if d.method != 'INVITE':
+        for m in msgs:
+            if not m.is_request and m.cseq_method == 'INVITE':
+                d.method = 'INVITE'
+                break
+
+    # S-08 回落：Dialog 内只有 401/407 挑战、无后续终态时，挑战码
+    # 就是终态（仍判失败）；有后续终态时上面已定，此处不覆盖。
+    if d.final_code is None and d.challenged_code is not None:
+        d.final_code = d.challenged_code
+        d.answer_time = d.challenged_time
+
+    d.end_time = msgs[-1].timestamp if msgs else None
+    return d
 
 
 def _uri_id(header: str) -> str:
@@ -204,41 +327,78 @@ def _uri_id(header: str) -> str:
 # ---------------------------------------------------------------
 # 2. 从 Dialog 归纳业务会话
 # ---------------------------------------------------------------
+def _origin_invite(siblings: list[DialogInfo],
+                    d: DialogInfo) -> SipInfo | None:
+    """找一条 INVITE 请求：先看本 Dialog，再看同 Call-ID 的兄弟 Dialog。
+
+    分叉时共享 INVITE 只挂在首个 Dialog 的报文里，其余腿没有自己的
+    INVITE；没有它就借兄弟的那条。同一 Call-ID 下只会有一条初始
+    INVITE（重传算同一条事务），所以取首条即可。
+    """
+    for cand in [d, *[s for s in siblings if s is not d]]:
+        for m in cand.messages:
+            if m.method == 'INVITE' and m.is_request:
+                return m
+    return None
+
+
 def build_sessions(dialogs: list[DialogInfo],
                    messages: list[SipInfo]) -> list[SessionInfo]:
     """一个 INVITE Dialog = 一次点播业务会话
 
+    分叉出的每个 INVITE Dialog 各成一场会话（共享 INVITE，各有终态）。
     非 INVITE 的 Dialog（REGISTER/MESSAGE/SUBSCRIBE 等）不构成点播会话，
     除非能明确关联到某个 INVITE 会话。
     """
     sessions: list[SessionInfo] = []
 
+    # 同一 Call-ID 下的分叉腿共享同一条 INVITE：它只挂在首个 Dialog
+    # 的报文里，其余腿要从兄弟 Dialog 借这条 INVITE 的发起信息
+    # （时间、SDP offer、设备 ID、Subject SSRC），否则后到的腿
+    # 连开始时间与协商参数都没有。
+    by_callid: dict[str, list[DialogInfo]] = defaultdict(list)
+    for d in dialogs:
+        by_callid[d.call_id].append(d)
+
     for d in dialogs:
         if d.method != 'INVITE':
             continue
 
+        origin = _origin_invite(by_callid.get(d.call_id, []), d)
+        invite_time = (d.invite_time if d.invite_time is not None
+                       else (origin.timestamp if origin else None))
+        # M-01：后腿 Dialog 行也补上借来的 INVITE 时间（会话层之前
+        # 已借补 start_time，Dialog 层入库时 invite_time 仍是空）。
+        if d.invite_time is None and invite_time is not None:
+            d.invite_time = invite_time
+
         s = SessionInfo()
         s.dialogs.append(d)
+        # R3-P2-01 / R3-P2-03：Dialog 归属口径的提示抄进会话，随
+        # BusinessSession.extra.notes 落库、在报告里可见。
+        s.notes.extend(d.notes)
         s.call_ids.append(d.call_id)
         s.final_code = d.final_code
-        s.device_id = d.device_id
-        s.channel_id = d.device_id          # 国标点播通常是通道 ID
-        s.initiator_ip = d.source_ip
-        s.receiver_ip = d.destination_ip
-        s.start_time = d.invite_time
+        s.device_id = d.device_id or (
+            _uri_id(origin.headers.get('to', '')) if origin else '')
+        s.channel_id = s.device_id          # 国标点播通常是通道 ID
+        s.initiator_ip = d.source_ip or (origin.source_ip if origin else '')
+        s.receiver_ip = d.destination_ip or (
+            origin.destination_ip if origin else '')
+        s.start_time = invite_time
 
         # 从 INVITE 的 From/To 判断发起方 ID
-        for m in d.messages:
-            if m.method == 'INVITE' and m.is_request:
-                s.initiator_id = _uri_id(m.headers.get('from', ''))
-                s.receiver_id = _uri_id(m.headers.get('to', ''))
-                break
+        if origin is not None:
+            s.initiator_id = _uri_id(origin.headers.get('from', ''))
+            s.receiver_id = _uri_id(origin.headers.get('to', ''))
 
         # 协商参数
         # 关键：国标 TCP 模式下，offer 给的是"我方监听端口"（如 8808），
         # answer 常回 m=video 9 + setup:active，表示"由我主动连你的 8808"。
         # 所以端口要优先用 offer，不能只看 answer，否则永远匹配不到实际连接。
         offer = d.sdp_offer or {}
+        if not offer and origin is not None and origin.sdp:
+            offer = origin.sdp.to_dict()
         answer = d.sdp_answer or {}
         sdp = answer or offer
         if sdp:
@@ -261,22 +421,26 @@ def build_sessions(dialogs: list[DialogInfo],
             s.negotiated_transport = 'TCP' if is_tcp else 'UDP'
             s.sdp_ssrc = (answer.get('y_ssrc') or offer.get('y_ssrc') or '')
             if s.sdp_ssrc:
-                s.sdp_ssrc_packet = d.sdp_answer_packet if answer.get('y_ssrc') else d.sdp_offer_packet
+                # SSRC 来自 answer 时指向 answer 包，否则指向 offer 包；
+                # 分叉腿借共享 INVITE 的 offer 时，offer 包号也从那条借。
+                s.sdp_ssrc_packet = (
+                    d.sdp_answer_packet if answer.get('y_ssrc')
+                    else (d.sdp_offer_packet
+                          or (origin.packet_number if origin else None)))
 
         # Subject 里的 SSRC（格式：设备ID:SSRC,平台ID:SSRC）
-        for m in d.messages:
-            if m.method == 'INVITE' and m.is_request and m.subject:
-                parts = m.subject.split(',')
-                if parts:
-                    seg = parts[0].split(':')
-                    if len(seg) >= 2:
-                        s.subject_ssrc = seg[1].strip()
-                        s.subject_packet = m.packet_number
-                break
+        # 分叉腿自己的报文里没有 INVITE，用共享的那条。
+        if origin is not None and origin.subject:
+            parts = origin.subject.split(',')
+            if parts:
+                seg = parts[0].split(':')
+                if len(seg) >= 2:
+                    s.subject_ssrc = seg[1].strip()
+                    s.subject_packet = origin.packet_number
 
         # ---- 耗时计算（None 安全） ----
-        if d.invite_time is not None and d.answer_time is not None:
-            s.invite_latency = round(d.answer_time - d.invite_time, 3)
+        if invite_time is not None and d.answer_time is not None:
+            s.invite_latency = round(d.answer_time - invite_time, 3)
         if d.provisional_time is not None and d.answer_time is not None:
             s.sdp_negotiation_latency = round(d.answer_time - d.provisional_time, 3)
 
@@ -294,8 +458,19 @@ def build_sessions(dialogs: list[DialogInfo],
             if not has_final:
                 s.notes.append('抓包中未观察到 BYE 成功响应')
         elif d.answer_time is not None:
-            s.end_reason = 'capture_ended'
-            s.notes.append('抓包结束时会话仍在进行（未见 BYE），需确认抓包范围')
+            if d.final_code is not None and 300 <= d.final_code < 400:
+                # M-09：3xx 是重定向不是拒绝，终态未跟进。
+                s.end_reason = 'redirected'
+            elif d.final_code == 487:
+                # M-09：487 是主叫取消，不是被拒绝。
+                s.end_reason = 'cancelled'
+            elif d.final_code is not None and 300 <= d.final_code <= 699:
+                # 终态拒绝（4xx–6xx，487 除外）：会话已经终结，不是“仍在进行”；
+                # 不写“仍在进行”note，也不触发 session_cut_end 警告。
+                s.end_reason = 'rejected'
+            else:
+                s.end_reason = 'capture_ended'
+                s.notes.append('抓包结束时会话仍在进行（未见 BYE），需确认抓包范围')
             s.end_time = d.end_time
         else:
             s.end_reason = 'unknown'
@@ -447,6 +622,41 @@ def link_media(sessions: list[SessionInfo], streams: list[dict]) -> None:
             else:
                 # 媒体在会话窗口外，仍记录流但不给耗时指标
                 s.media_duration = None
+
+    # ---- 分叉媒体归属口径（B-01）----
+    # link_media 是全局贪心独占分配：一条流只能归属一个会话。分叉的两场
+    # 会话共享同一条 INVITE、同一份 SDP/Subject SSRC，SSRC 精确匹配
+    # 的分数相同，先排到的会话会独占这条流，后到的那场分不到精确流。
+    # 这不是“后到的腿没有媒体”，而是“同一条流无法同时确证属于两场
+    # 会话”——后到的那场如实标注待人工确认，不把弱关联流算成已确认。
+    exact_owner: dict = {}   # SSRC -> 先独占到该流的会话下标
+    for si, s in enumerate(sessions):
+        for ti in per_session_exact.get(si, ()):
+            raw = streams[ti].get('ssrc')
+            if raw:
+                exact_owner.setdefault(raw, si)
+    for si, s in enumerate(sessions):
+        if per_session_exact.get(si):
+            continue
+        for want in (s.sdp_ssrc, s.subject_ssrc):
+            if not want:
+                continue
+            for st in streams:
+                if st.get('ssrc') and ssrc_matches(want, st['ssrc']) \
+                        and exact_owner.get(st['ssrc']) not in (None, si):
+                    # M-01：note 补独占方定位信息（设备 ID / Call-ID），
+                    # 否则“另一分叉会话”在多腿场景下无法定位是哪一场。
+                    owner = sessions[exact_owner[st['ssrc']]]
+                    owner_label = owner.device_id or (
+                        owner.call_ids[0] if owner.call_ids else '未知')
+                    s.notes.append(
+                        '与同一 Call-ID 的另一分叉会话共享 SSRC，媒体流已被'
+                        '设备 %s 的会话独占认领，本场未确认媒体归属（按 SSRC + '
+                        '时间窗人工复核）' % owner_label)
+                    break
+            else:
+                continue
+            break
 
     return
 

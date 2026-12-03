@@ -4,11 +4,14 @@
 from __future__ import annotations
 
 from pathlib import Path
+import errno
 import hashlib
 import json
 import logging
 import os
 import re
+import resource
+import time
 import uuid
 from typing import Literal
 
@@ -82,6 +85,12 @@ async def upload_file(file: UploadFile = File(...),
     except HTTPException:
         dest.unlink(missing_ok=True)
         raise
+    except OSError as e:
+        # R3-P2-14：磁盘满与断点续传同口径返 507（可重试），而不是 500。
+        dest.unlink(missing_ok=True)
+        if e.errno == errno.ENOSPC:
+            raise HTTPException(507, '剩余空间不足以保存上传文件，释放空间后可重试')
+        raise HTTPException(500, '写入文件失败：%s' % e)
     except Exception as e:
         dest.unlink(missing_ok=True)
         raise HTTPException(500, '写入文件失败：%s' % e)
@@ -211,6 +220,7 @@ def _task_detail(db: Session, t: AnalysisTask) -> S.TaskDetail:
         id=t.id, name=t.name, status=t.status, progress=t.progress,
         stage=t.stage, created_at=t.created_at,
         started_at=t.started_at, completed_at=t.completed_at,
+        revision=t.revision if t.revision is not None else 0,
         error_message=t.error_message,
         error_code=t.error_code,
         error_hint=(errors.error_info(t.error_code)['hint']
@@ -244,6 +254,11 @@ def task_report(task_id: int, format: Literal['md', 'json', 'csv', 'html'] = 'md
     报告只读已入库的结果，不重新分析 —— 同一个任务在页面与报告里
     必须给出同一组数字。
     """
+    # R4（R3-P2-23）：报告导出是全量加载路径（会话/流/诊断/SIP 消息
+    # 一次性进内存再拼串），记耗时/行数/峰值 RSS 增量作基线；分批取数
+    # 或流式重建仍延后（见 review-4-backend），先有数再决定是否值得做。
+    started = time.monotonic()
+    rss0 = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     task = db.get(AnalysisTask, task_id)
     if not task:
         raise HTTPException(404, '任务不存在')
@@ -265,9 +280,17 @@ def task_report(task_id: int, format: Literal['md', 'json', 'csv', 'html'] = 'md
         .order_by(severity_order_clause(DiagnosticEvent.severity),
                   DiagnosticEvent.id)).all()
 
+    def _log_export(fmt: str, extra: str = '') -> None:
+        rss1 = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        log.info('报告导出：任务 #%s format=%s 会话 %d 条/流 %d 条/诊断 %d 条%s，'
+                 '耗时 %.2f 秒，峰值 RSS 增量 %.1f MiB',
+                 task_id, fmt, len(sessions), len(streams), len(diagnostics),
+                 extra, time.monotonic() - started, (rss1 - rss0) / 1024)
+
     if format == 'json':
         payload = report.build_payload(task, file, sessions, streams,
                                        diagnostics)
+        _log_export('json')
         return Response(
             json.dumps(payload, ensure_ascii=False, indent=2),
             media_type='application/json; charset=utf-8',
@@ -275,6 +298,7 @@ def task_report(task_id: int, format: Literal['md', 'json', 'csv', 'html'] = 'md
                      'attachment; filename="gb28181-report-%d.json"' % task_id})
 
     if format == 'csv':
+        _log_export('csv')
         return Response(report.build_csv(diagnostics), media_type='text/csv',
                         headers={'Content-Disposition': f'attachment; filename="diagnostics-{task_id}.csv"'})
     if format == 'html':
@@ -284,6 +308,7 @@ def task_report(task_id: int, format: Literal['md', 'json', 'csv', 'html'] = 'md
         html = report.build_standalone_html(
             task, file, sessions, streams, diagnostics, messages,
             options={'ip': redact_ip, 'device': redact_device})
+        _log_export('html', ' / SIP 消息 %d 条' % len(messages))
         return Response(html, media_type='text/html; charset=utf-8',
                         headers={'Content-Disposition':
                                  f'attachment; filename="gb28181-report-{task_id}.html"',
@@ -293,6 +318,7 @@ def task_report(task_id: int, format: Literal['md', 'json', 'csv', 'html'] = 'md
         raise HTTPException(400, '不支持的格式，可选 md / json / csv / html')
 
     md = report.build_markdown(task, file, sessions, streams, diagnostics)
+    _log_export('md')
     return Response(
         md, media_type='text/markdown; charset=utf-8',
         headers={'Content-Disposition':

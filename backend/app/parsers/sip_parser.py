@@ -245,7 +245,10 @@ def parse_sdp(text: str) -> SdpInfo | None:
                     'connection': '',
                 }
                 if cur_media['port'] is None or not 0 <= cur_media['port'] <= 65535:
+                    # R3-P1-05：超范围端口只记错不够——它会经 negotiated_port
+                    # 原样入库（SQLite INTEGER 溢出）。直接置 None。
                     sdp.errors.append('m= 行媒体端口无效')
+                    cur_media['port'] = None
                 if not cur_media['formats']:
                     sdp.errors.append('m= 行缺少媒体格式')
                 sdp.media.append(cur_media)
@@ -446,7 +449,14 @@ def build_message(raw_header: str, raw_body: bytes, meta: dict) -> SipInfo | Non
     cseq = h.get('cseq', '')
     mc = re.match(r'\s*(\d+)\s+(\S+)', cseq)
     if mc:
-        info.cseq_number = int(mc.group(1))
+        # R3-P1-05：CSeq 数字无上界会让 SQLite 入库抛 OverflowError，
+        # 单条畸形报文杀死整次分析。超过 2^31-1 即记 parse_errors 且
+        # 置 None（与“缺少 CSeq”同一口径），不让非法值进库。
+        value = int(mc.group(1))
+        if value > 2**31 - 1:
+            info.parse_errors.append('CSeq 数值超出范围：%s' % mc.group(1)[:20])
+        else:
+            info.cseq_number = value
         info.cseq_method = mc.group(2).upper()
     if not info.method and info.cseq_method:
         info.method = info.cseq_method

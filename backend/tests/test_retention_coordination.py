@@ -58,7 +58,8 @@ def test_resume_directories_count_toward_upload_usage(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize('failure,status', [
-    (asyncio.CancelledError(), None), (OSError(errno.ENOSPC, 'disk full'), 500),
+    # R3-P2-14：磁盘满与断点续传同口径返 507（旧期望 500 已过时）。
+    (asyncio.CancelledError(), None), (OSError(errno.ENOSPC, 'disk full'), 507),
 ])
 def test_upload_failure_removes_partial_file(db, tmp_path, monkeypatch, failure, status):
     from fastapi import HTTPException

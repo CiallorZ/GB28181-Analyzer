@@ -14,3 +14,18 @@ from datetime import datetime, timezone
 def utcnow() -> datetime:
     """当前 UTC 时间（naive，供数据库 DateTime 列直接存储）"""
     return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def utc_iso_z(value: datetime | None) -> str | None:
+    """naive UTC datetime → 'YYYY-MM-DDTHH:MM:SSZ'（API 对外统一口径，
+    架构-①）。
+
+    DB 存 naive UTC；直接 isoformat() 不带时区后缀，浏览器会按本地
+    时区解析（Asia/Shanghai 下差 8 小时）。aware 值先转 UTC 再去
+    tzinfo；None 保持 None。
+    """
+    if value is None:
+        return None
+    if value.tzinfo is not None:
+        value = value.astimezone(timezone.utc).replace(tzinfo=None)
+    return value.isoformat() + 'Z'

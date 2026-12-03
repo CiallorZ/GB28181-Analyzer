@@ -281,7 +281,9 @@ def test_media_extraction_capture_error_fails_task(db, make_task, monkeypatch, t
     if transport == 'udp':
         monkeypatch.setattr(capture, 'extract_udp_rtp_and_rtcp', fail_extraction)
     else:
-        monkeypatch.setattr(capture, 'extract_udp_rtp_and_rtcp', lambda _path: ([], []))
+        monkeypatch.setattr(capture, 'extract_udp_rtp_and_rtcp', lambda _path: ([], [], {
+            'hit': False, 'truncated_streams': 0, 'truncated_packets': 0,
+            'truncated_stream_keys': []}))
         monkeypatch.setattr(capture, 'dump_tcp_segments', fail_extraction)
     monkeypatch.setattr(analyzer, '_run',
                         lambda session, row: analyzer._analyze_rtp(session, row, 'ignored.pcap'))

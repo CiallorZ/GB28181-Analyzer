@@ -2,7 +2,7 @@ name: Release
 
 on:
   push:
-    tags: ['v*']
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
 
 permissions:
   contents: read
@@ -20,6 +20,21 @@ jobs:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
+
+      - name: 校验 tag 与代码版本一致
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          # M-06：__version__ 格式被改坏时不再抛裸 AttributeError——
+          # 正则无匹配即 version 为空，给一句可读的错误再失败（仍响亮失败）。
+          version=$(python3 -c "import re; print(re.search(r\"__version__ = '([^']+)'\", open('backend/app/__init__.py').read()).group(1))" 2>/dev/null || true)
+          if [ -z "$version" ]; then
+            echo "::error::backend/app/__init__.py 里找不到 __version__ = 'x.y.z'，版本号格式可能被改坏了，请先修好再打 tag"
+            exit 1
+          fi
+          if [ "$tag" != "$version" ]; then
+            echo "::error::tag v$tag 与 backend/app/__init__.py 的 __version__ ($version) 不一致，请先改代码版本再打 tag"
+            exit 1
+          fi
 
       - uses: actions/setup-node@v5
         with:

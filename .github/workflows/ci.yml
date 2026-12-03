@@ -3,7 +3,7 @@ name: CI
 on:
   push:
     branches: [main]
-    tags: ['v*']
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
   pull_request:
     branches: [main]
 
@@ -130,6 +130,8 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           # Node 22 提供全局 WebSocket，bench-ui 的 CDP 客户端无需额外依赖。
+          # 测试用 Node 22 是有意的；打包仍以 Node 20 为准
+          # （见 windows.yml / release.yml 与 docs/RELEASE.md §5）。
           node-version: '22'
           cache: npm
           cache-dependency-path: frontend/package-lock.json
@@ -147,7 +149,7 @@ jobs:
         working-directory: frontend
 
       - name: 依赖漏洞审计
-        run: npm audit --audit-level=moderate
+        run: npm audit --audit-level=moderate --registry=https://registry.npmjs.org
         working-directory: frontend
 
       - name: 构建

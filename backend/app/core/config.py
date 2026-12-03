@@ -70,7 +70,7 @@ class Settings:
     ENABLE_DOCS: bool = _env('ENABLE_DOCS', '1') == '1'
 
     # ---- 任务保留策略 ----
-    # KEEP_TASKS=0 表示不保留历史：分析完成后立即清理原文件与重建产物
+    # KEEP_TASKS=0 表示不保留历史：刚完成的任务本次不删，下次触发清理时仍会清理原文件与重建产物
     # KEEP_TASKS=N 表示只保留最近 N 个任务
     KEEP_TASKS: int = int(_env('KEEP_TASKS', '5'))
     # 任务最大保留天数（0=不按时间清理）

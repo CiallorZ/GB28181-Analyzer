@@ -145,7 +145,7 @@ async function chart(id, opt) {
   charts[id].setOption({ animation: false, ...opt }, true)
 }
 
-// 任务完成时间作为缓存版本号。深链直接进 /media 时任务详情可能还没加载，
+// 任务版本号（revision，旧库回退 completed_at）作为缓存版本号。深链直接进 /media 时任务详情可能还没加载，
 // 版本号从 null 变成实际值后，用已经取到的结果补写缓存，不重复请求。
 const revision = computed(() => taskRevision(store.task))
 let loaded = null        // { taskId, key, items }
@@ -499,7 +499,7 @@ watch([activeMetric, streams, loading], async () => {
         <div v-if="videoGuidance?.videoBlocked" class="ffmpeg-note" role="status">
           <strong>视频重建不可用（缺少 {{ videoGuidance.ffmpeg ? 'FFmpeg' : 'FFprobe' }}）</strong>
           <span>趋势、流质量对比与报文分析不受影响。</span>
-          <router-link class="btn-mini" to="/settings">去设置 · 运行依赖 配置</router-link>
+          <router-link class="btn-mini" to="/settings?tab=dependencies">去设置 · 运行依赖 配置</router-link>
           <button class="btn-mini" type="button" @click="refreshMediaHealth">重新检查</button>
         </div>
         <div class="card-body tight">

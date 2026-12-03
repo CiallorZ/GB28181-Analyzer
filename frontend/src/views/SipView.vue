@@ -57,8 +57,13 @@ async function selectSession(id) {
   sip.value = []
   selectedMsg.value = null
   try {
-    const r = await api.sessionSip(id)
-    if (request === selectionRequest) sip.value = r.items || []
+    // R3-P1-09：会话 SIP 按 review-3 约定取 page/page_size（上限 500），
+    // 后端未落地分页时忽略参数、仍返全量，前端按 total 有无自动适配。
+    const r = await api.sessionSip(id, { page: 1, page_size: 500 })
+    if (request === selectionRequest) {
+      sip.value = r.items || []
+      sipTotal.value = r.total ?? sip.value.length
+    }
   } catch (e) {
     if (request === selectionRequest) err.value = '加载会话信令失败：' + e.message
   } finally {
@@ -73,6 +78,8 @@ const methods = computed(() => {
 })
 
 const MESSAGE_ROW_LIMIT = 500
+const sipTotal = ref(0) // R3-P1-09：会话 SIP 总数（分页接口返回 total 时才有）
+const sipTruncated = computed(() => sipTotal.value > sip.value.length)
 const messageRows = computed(() => filtered.value.slice(0, MESSAGE_ROW_LIMIT))
 
 const filtered = computed(() => {
@@ -394,7 +401,10 @@ onMounted(() => {
                 </tr>
               </tbody>
             </table>
-            <p v-if="filtered.length > MESSAGE_ROW_LIMIT" class="message-limit">
+            <p v-if="sipTruncated" class="message-limit">
+              会话 SIP 消息仅加载前 {{ sip.value.length }} 条（共 {{ sipTotal }} 条）；请用方法或 Call-ID 过滤缩小范围。
+            </p>
+            <p v-else-if="filtered.length > MESSAGE_ROW_LIMIT" class="message-limit">
               仅显示前 {{ MESSAGE_ROW_LIMIT }} / {{ filtered.length }} 条；请用方法或 Call-ID 过滤缩小范围。
             </p>
           </div>

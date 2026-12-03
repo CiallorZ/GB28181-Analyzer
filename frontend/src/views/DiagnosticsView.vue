@@ -295,6 +295,12 @@ onUnmounted(() => window.removeEventListener('workspace-shortcut-enter', onShort
         </div></div>
       </aside>
       </div>
+      <!-- R3-P2-24：无限追加无总量提示——常驻“已加载 N / 共 M 条”；追加超过
+           1,000 条时提示改用严重度/规则筛选，避免页面越用越卡。 -->
+      <p v-if="items.length" class="loaded-hint" role="status">
+        已加载 {{ items.length }} / 共 {{ total }} 条
+        <span v-if="items.length > 1000"> · 已加载超过 1,000 条，列表会越来越卡，建议改用上方严重度 / 规则筛选缩小范围。</span>
+      </p>
       <div v-if="loading" class="loading-state" role="status">
         <div class="state-illustration" aria-hidden="true"><span class="spin"></span></div>
         <p class="state-title">正在读取诊断…</p>
@@ -369,6 +375,9 @@ onUnmounted(() => window.removeEventListener('workspace-shortcut-enter', onShort
 
 .ev-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .ev-label { font-size: 11.5px; color: var(--text-4); }
+
+/* R3-P2-24：已加载量提示（常驻），超 1,000 条时附筛选建议。 */
+.loaded-hint { font-size: 12px; color: var(--text-3); margin: 2px 0 12px; }
 
 .diag-list { display: flex; flex-direction: column; gap: 10px; }
 .rule-group > summary {

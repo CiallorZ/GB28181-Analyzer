@@ -16,11 +16,37 @@ from __future__ import annotations
 import bisect
 from dataclasses import dataclass, field
 
+from ..core import analysis_control
+
 CLOCK_RATE_DEFAULT = 90000     # 国标 PS 流常用 90kHz
 
 # RTCP 的 PT 占满第二个字节（200-207）；RTP 的 PT 只有低 7 位。
 # 不能先 & 0x7f 再判断，否则 RTCP SR 的 200 会被掩成 72。
 RTCP_PAYLOAD_TYPES = frozenset(range(200, 208))
+
+
+class _PeriodicCheckpoint:
+    """长循环里的定期取消检查点（R5-B-07）。
+
+    每 8,192 次 tick 调一次 analysis_control.checkpoint()，让取消在
+    纯 Python 长循环里及时生效。parsers 层不能反向依赖 services 层，
+    故本地一份；与 services.analyzer._PeriodicCheckpoint（每 2,000 次
+    或每 1 秒）的差别：本模块循环单次迭代是微秒级操作，8,192 次约
+    8 毫秒，时间分支与 2,000 次的节奏买不到响应性，只会让逐 tick 的
+    开销成为热路径负担（every=2000 时实测 20 万包单流 +0.38 秒）。
+    倒数计数让每 tick 只有一次减法与比较。无 Control 登记时
+    checkpoint() 是空操作。
+    """
+
+    def __init__(self, every: int = 8192):
+        self.every = every
+        self.remaining = every
+
+    def tick(self) -> None:
+        self.remaining -= 1
+        if self.remaining == 0:
+            analysis_control.checkpoint()
+            self.remaining = self.every
 
 
 def is_rtcp(payload: bytes) -> bool:
@@ -113,7 +139,9 @@ def unwrap_sequences(packets: list[RtpPacket]) -> None:
         return
     base = 0
     prev_raw = None
+    cp = _PeriodicCheckpoint()
     for p in packets:
+        cp.tick()
         if prev_raw is None:
             p.seq_unwrapped = p.seq
         else:
@@ -143,7 +171,9 @@ def compute_jitter(packets: list[RtpPacket], clock_rate: int) -> tuple:
     jitter = 0.0
     series = []
     prev = packets[0]
+    cp = _PeriodicCheckpoint()
     for p in packets[1:]:
+        cp.tick()
         transit_prev = prev.arrival - (prev.timestamp / clock_rate)
         transit_cur = p.arrival - (p.timestamp / clock_rate)
         d = abs((transit_cur - transit_prev))
@@ -209,7 +239,11 @@ def analyze_stream(packets: list[RtpPacket], transport: str = 'UDP',
     seen = set()
     unique = []
     dup = 0
+    # R5-B-07：以下四处 O(n) 循环共用一个检查点（每 8,192 包），
+    # 单流 20 万包不再是 1.60 秒不可取消的整段。
+    cp = _PeriodicCheckpoint()
     for p in packets:                     # packets 已按到达顺序排好
+        cp.tick()
         u = p.seq_unwrapped
         if u in seen:
             dup += 1
@@ -221,6 +255,7 @@ def analyze_stream(packets: list[RtpPacket], transport: str = 'UDP',
     ooo = 0
     max_seen = None
     for p in unique:
+        cp.tick()
         if max_seen is not None and p.seq_unwrapped < max_seen:
             ooo += 1
         if max_seen is None or p.seq_unwrapped > max_seen:
@@ -230,6 +265,7 @@ def analyze_stream(packets: list[RtpPacket], transport: str = 'UDP',
     gaps = []
     ordered = sorted(unique, key=lambda p: p.seq_unwrapped)
     for prev, cur in zip(ordered, ordered[1:]):
+        cp.tick()
         missing = cur.seq_unwrapped - prev.seq_unwrapped - 1
         if missing > 0:
             gaps.append({
@@ -268,6 +304,7 @@ def analyze_stream(packets: list[RtpPacket], transport: str = 'UDP',
     interruptions = 0
     prev = packets[0]
     for p in packets[1:]:
+        cp.tick()
         gap = p.arrival - prev.arrival
         inter.append({'t': round(p.arrival - st.start_time, 3),
                       'g': round(gap * 1000, 1)})
@@ -292,7 +329,10 @@ def analyze_stream(packets: list[RtpPacket], transport: str = 'UDP',
     st.ts_anomalies = _detect_ts_anomalies(packets, clock_rate)
 
     # ---- 帧索引（TCP 的 first_pkt_ts 在解析阶段写入）----
-    st.frame_index = build_frame_index(packets, st.start_time, clock_rate)
+    # R4（R3-P2-25）：packets 入口已按 (arrival, seq) 原地排好序，
+    # 这里不再重复 sorted。
+    st.frame_index = build_frame_index(packets, st.start_time, clock_rate,
+                                       already_sorted=True)
     st.frame_index['ssrc'] = st.ssrc
     st.frame_index['transport'] = transport
 
@@ -314,11 +354,13 @@ def _bitrate_series(packets: list[RtpPacket], t0: float,
     idx = 0
     n = len(packets)
     cur_start = t0
+    cp = _PeriodicCheckpoint()
     while cur_start < t0 + total_span + bucket:
         cur_end = cur_start + bucket
         nbytes = 0
         cnt = 0
         while idx < n and packets[idx].arrival < cur_end:
+            cp.tick()
             nbytes += packets[idx].size
             cnt += 1
             idx += 1
@@ -351,7 +393,9 @@ def _detect_ts_anomalies(packets: list[RtpPacket],
         return out
     rate = clock_rate if clock_rate > 0 else CLOCK_RATE_DEFAULT
     prev = packets[0]
+    cp = _PeriodicCheckpoint()
     for p in packets[1:]:
+        cp.tick()
         d = p.timestamp - prev.timestamp
         # 允许 32 位回绕
         if d < -2**31:
@@ -388,27 +432,81 @@ def reassemble_tcp_with_spans(segments: dict, seg_ts: dict | None = None,
                               seg_last_ts: dict | None = None):
     """拼接 TCP 段并返回每段落在缓冲区中的字节范围与捕获时间。
 
-    返回 (buf, spans)，spans 元素：
+    返回 (buf, spans, info)，spans 元素：
       {start, end, first_ts, last_ts, seq}
     空洞补零不产生 span；重叠段只记录实际追加的字节范围。
+
+    R3-P1-03：空洞补零有全局预算 TCP_GAP_MAX_BYTES（16 MiB）。单个
+    空洞超过剩余预算时只补预算内的零字节，超出的空洞直接丢弃、后续
+    段按新基准续接；info['truncated'] 置 True 并累计截掉的字节数，
+    供上层记入 media_limits。spans 始终按实际缓冲区位置记录，帧时
+    间映射不受截断影响（截断处没有 span，_frame_times 会退到相邻段）。
+
+    R3-P2-15：32 位序号回绕。按首段（到达顺序第一段）序号做有符号
+    展开：delta = (seq - anchor) mod 2^32，超过 2^31 的视为 anchor
+    之前（与 unwrap_sequences 的 16 位回绕同思路）。展开后排序与
+    空洞计算都在展开空间里做，spans 仍记原始 seq。info['wrapped']
+    为 True 表示窗口内确实跨过 2^32-1 → 0 的回绕点。假设：同一方向
+    的序号跨度 < 2^31（保留载荷 ≤ 256 MiB，空洞另有预算截断）。
+    R5-B-04：wrapped 不再由“展开值 ≥ 2^32”判定——该式只在 anchor
+    取自回绕前才成立，首段先到回绕后时漏报。现看展开后的起始序号
+    是否跨 2^32 倍数（floor(min/2^32) != floor(max/2^32)），与
+    到达顺序无关。
+
+    R4-B-01：未超预算的空洞也要上报。之前 info 只有 truncated*
+    键：16 MiB 以内的空洞被静默补零，对齐扫描只返回空洞一侧的帧，
+    上层完全不知道流在空洞处断开了。现在 info 另含 gap_count /
+    gap_bytes（全部空洞的个数与总字节数，含被截断的部分），供上层
+    记入 media_limits。
     """
     if not segments:
-        return b'', []
+        return b'', [], {'truncated': False, 'truncated_gaps': 0,
+                         'truncated_bytes': 0, 'wrapped': False,
+                         'gap_count': 0, 'gap_bytes': 0}
     out = bytearray()
     spans = []
+    gap_budget = TCP_GAP_MAX_BYTES
+    truncated_gaps = 0
+    truncated_bytes = 0
+    gap_count = 0
+    gap_bytes = 0
+    wrapped = False
+    anchor = next(iter(segments))
+
+    def _unwrap(seq: int) -> int:
+        delta = (seq - anchor) & 0xFFFFFFFF
+        if delta > 0x7FFFFFFF:
+            delta -= 0x100000000
+        return anchor + delta
+
     last = None
     first_ts = seg_ts or {}
     last_ts = seg_last_ts or {}
-    for seq in sorted(segments):
+    min_useq = None
+    max_useq = None
+    for seq in sorted(segments, key=_unwrap):
         data = segments[seq]
+        useq = _unwrap(seq)
+        # R5-B-04：回绕判定看展开区间的跨度，不看首段到达顺序。
+        min_useq = useq if min_useq is None else min(min_useq, useq)
+        max_useq = useq if max_useq is None else max(max_useq, useq)
         appended_from = None
         if last is None:
             appended_from = 0
-        elif seq > last:
-            out += b'\x00' * (seq - last)     # 空洞
+        elif useq > last:
+            gap = useq - last
+            gap_count += 1
+            gap_bytes += gap
+            fill = min(gap, gap_budget)
+            if fill:
+                out += b'\x00' * fill
+                gap_budget -= fill
+            if fill < gap:
+                truncated_gaps += 1
+                truncated_bytes += gap - fill
             appended_from = 0
-        elif seq < last:
-            skip = last - seq
+        elif useq < last:
+            skip = last - useq
             if skip >= len(data):
                 continue
             appended_from = skip
@@ -425,8 +523,19 @@ def reassemble_tcp_with_spans(segments: dict, seg_ts: dict | None = None,
                 'last_ts': last_ts.get(seq, first_ts.get(seq)),
                 'seq': seq,
             })
-        last = seq + len(data)
-    return bytes(out), spans
+        last = useq + len(data)
+    # R5-B-04：展开后的起始序号跨 2^32 倍数即窗口内含回绕点（见上）。
+    # Python // 是向下取整，与 floor(min/2^32) != floor(max/2^32) 同义。
+    if min_useq is not None:
+        wrapped = (min_useq // 0x100000000) != (max_useq // 0x100000000)
+    return bytes(out), spans, {
+        'truncated': truncated_gaps > 0,
+        'truncated_gaps': truncated_gaps,
+        'truncated_bytes': truncated_bytes,
+        'wrapped': wrapped,
+        'gap_count': gap_count,
+        'gap_bytes': gap_bytes,
+    }
 
 
 def _frame_times(spans, starts, start: int, end: int):
@@ -464,13 +573,35 @@ def _frame_times(spans, starts, start: int, end: int):
 
 MAX_RTP_PACKET = 65535     # RFC4571 的长度字段是 2 字节，上限就是 65535
 DEFAULT_MAX_SCAN = 32768   # 抓包起点可能落在很长的 SIP 消息之后
+# R3-P1-04：RFC4571 对齐扫描的全局工作量预算（累计解析帧次）。超过即停，
+# 返回当前最优（或 None + scan_info 说明），不再让“始终不对齐”的缓冲
+# 以二次复杂度空转数小时。
+RFC4571_MAX_FRAME_OPS = 2_000_000
+# 偏移循环内每隔这么多个偏移检查一次取消。
+RFC4571_CHECKPOINT_EVERY = 1024
+# R5-B-01：内层帧循环每隔这么多个 frame_ops 检查一次取消。之前内层
+# 全程无检查点，外层每 1024 偏移的检查点在 2,000,000 帧次预算耗尽前
+# 轮不到——10MB 全异 SSRC 缓冲要 ~11 秒才响应取消，现约 0.5 秒内。
+RFC4571_INNER_CHECKPOINT_EVERY = 65536
+# R3-P1-03：TCP 空洞补零的全局预算。超过后截断重组、后续段按新基准续接。
+TCP_GAP_MAX_BYTES = 16 * 1024 * 1024
 
 
 def parse_rfc4571_streams(buf: bytes, max_scan: int = DEFAULT_MAX_SCAN,
-                          min_pkts: int = 3, spans: list | None = None):
+                          min_pkts: int = 3, spans: list | None = None,
+                          max_frame_ops: int = RFC4571_MAX_FRAME_OPS,
+                          scan_info: dict | None = None):
     """扫描对齐偏移，按 SSRC 分组解析 RFC4571 帧
 
     返回 (offset, {ssrc: [RtpPacket]}, stats) 或 None。
+
+    R3-P1-04：累计解析帧次超过 max_frame_ops 即停止扫描，返回当前最优
+    （或 None）；scan_info（若传入）会填入 aborted / frame_ops，供上层
+    记入 media_limits。偏移循环内每 RFC4571_CHECKPOINT_EVERY 个偏移调
+    一次 analysis_control.checkpoint()，取消可中断扫描。R5-B-01：内层
+    帧循环每 RFC4571_INNER_CHECKPOINT_EVERY 个 frame_ops 再调一次，
+    否则单个偏移内的长帧串（10MB 全异 SSRC 缓冲）要等预算耗尽才轮到
+    外层检查点。
 
     同一条 TCP 连接上可能承载多路媒体（共享 8808 端口时并不少见），
     各 SSRC 的帧可能顺序出现，也可能交织出现。早期实现一遇到 SSRC
@@ -491,7 +622,11 @@ def parse_rfc4571_streams(buf: bytes, max_scan: int = DEFAULT_MAX_SCAN,
     best = None
     span_starts = [span['start'] for span in (spans or [])]
     limit = min(max_scan, max(0, len(buf) - 14))
+    frame_ops = 0
+    aborted = False
     for off in range(limit):
+        if off % RFC4571_CHECKPOINT_EVERY == 0:
+            analysis_control.checkpoint()
         if (buf[off + 2] >> 6) != 2:          # 快速过滤：RTP 版本必须为 2
             continue
         o = off
@@ -499,6 +634,12 @@ def parse_rfc4571_streams(buf: bytes, max_scan: int = DEFAULT_MAX_SCAN,
         rtcp_frames: list = []
         truncated = 0
         while o + 2 <= len(buf):
+            frame_ops += 1
+            if frame_ops % RFC4571_INNER_CHECKPOINT_EVERY == 0:
+                analysis_control.checkpoint()
+            if frame_ops > max_frame_ops:
+                aborted = True
+                break
             L = int.from_bytes(buf[o:o + 2], 'big')
             # 合法的 RTCP 帧最小 8 字节（空 RR / BYE 都是 8），RTP 至少 12。
             # 下限必须放到 8：否则一个 8 字节 RR 会在 is_rtcp 判断之前把
@@ -557,9 +698,17 @@ def parse_rfc4571_streams(buf: bytes, max_scan: int = DEFAULT_MAX_SCAN,
                     {'truncated': truncated, 'rtcp': rtcp_frames})
             if total > 400:                   # 已足够确认对齐正确
                 break
+        if aborted:
+            break
+    if scan_info is not None:
+        scan_info.update({'aborted': aborted, 'frame_ops': frame_ops,
+                          'offsets_tried': min(limit, off + 1) if limit else 0})
     if best is None:
         return None
     _total, off, groups, stats = best
+    if aborted:
+        stats['scan_aborted'] = True
+        stats['scan_frame_ops'] = frame_ops
     return off, groups, stats
 
 
@@ -624,22 +773,31 @@ def _wrap_delta(value: int, base: int) -> int:
 
 def build_frame_index(packets: list[RtpPacket], stream_start: float | None = None,
                       clock_rate: int = CLOCK_RATE_DEFAULT,
-                      max_frames: int = 6000) -> dict:
+                      max_frames: int = 6000,
+                      already_sorted: bool = False) -> dict:
     """按 RTP 时间戳把包聚成帧，输出可扩展的帧索引。
 
     每帧字段：frame / capture_ts（相对流起点）/ first_pkt_ts / last_pkt_ts /
     rtp_seq / rtp_ts / video_ts（相对首帧 RTP 时基）/ packets / bytes /
     marker / keyframe / payload_type。TCP 的 first_pkt_ts 来自实际分段，
     UDP 回退到包到达时间。
+
+    R4（R3-P2-25）：already_sorted=True 时跳过 sorted——唯一调用方
+    analyze_stream 入口已按同一键 (arrival, seq) 原地排好序，且排序
+    之后没有任何重排（unwrap 只写属性，其余步骤只读）；外部调用默认
+    仍排序。跳过一次全量排序（74k 包约 0.6MB 临时列表 + 排序耗时）。
     """
     if not packets:
         return {'source': 'rtp', 'frames': [], 'truncated': False,
                 'clock_rate': clock_rate, 'stream_start': stream_start}
-    ordered = sorted(packets, key=lambda p: (p.arrival, p.seq))
+    ordered = packets if already_sorted else sorted(
+        packets, key=lambda p: (p.arrival, p.seq))
     origin = stream_start if stream_start is not None else ordered[0].arrival
     groups = []
     current = []
+    cp = _PeriodicCheckpoint()
     for p in ordered:
+        cp.tick()
         if current and p.timestamp != current[0].timestamp:
             groups.append(current)
             current = []
@@ -653,6 +811,7 @@ def build_frame_index(packets: list[RtpPacket], stream_start: float | None = Non
     base_rtp = groups[0][0].timestamp if groups else 0
     frames = []
     for index, group in enumerate(groups[:max_frames]):
+        cp.tick()
         first = group[0]
         first_ts = next((p.first_pkt_ts for p in group if p.first_pkt_ts is not None), None)
         last_ts = max((p.last_pkt_ts for p in group if p.last_pkt_ts is not None),

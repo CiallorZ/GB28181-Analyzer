@@ -67,6 +67,56 @@ describe('getMaxUploadMb', () => {
   })
 })
 
+describe('error interceptor (R4-F-06)', () => {
+  // 拦截器在模块 import 时注册；取最后一次注册的 rejection handler。
+  const rejectionHandler = async () => {
+    await import('../src/api/client.js')
+    const calls = mockUse.mock.calls
+    expect(calls.length).toBeGreaterThan(0)
+    return calls[calls.length - 1][1]
+  }
+
+  it.each([
+    [500, 'Internal Server Error', '服务内部错误，请稍后重试'],
+    [507, 'Insufficient Storage', '存储空间不足，请释放空间后重试'],
+    [404, 'Not Found', '请求的资源不存在'],
+    [422, 'Unprocessable Entity', '请求参数有误，请检查后重试']
+  ])('纯文本错误体（%s）按状态码给中文兜底，不出现英文 axios 文案', async (status, body, expected) => {
+    const handler = await rejectionHandler()
+    const err = { response: { status, data: body }, message: `Request failed with status code ${status}` }
+    await expect(handler(err)).rejects.toThrow(expected)
+  })
+
+  it('R3-P1-01 统一错误体 {error, status, code} 原样取 error', async () => {
+    const handler = await rejectionHandler()
+    const err = { response: { status: 500, data: { error: '服务内部错误，请稍后重试', status: 500, code: 'internal_error' } }, message: 'Request failed with status code 500' }
+    await expect(handler(err)).rejects.toThrow('服务内部错误，请稍后重试')
+  })
+
+  it('422 的 {"detail": 字符串} 原样返回（session_metrics 超限提示）', async () => {
+    const handler = await rejectionHandler()
+    const err = { response: { status: 422, data: { detail: '该会话共 15 条媒体流，超过单次返回上限 12 条，请用 stream_id 参数按流筛选' } }, message: 'Request failed with status code 422' }
+    await expect(handler(err)).rejects.toThrow('该会话共 15 条媒体流，超过单次返回上限 12 条，请用 stream_id 参数按流筛选')
+  })
+
+  it('507 的 {"detail": 字符串} 原样返回（磁盘满断点续传口径）', async () => {
+    const handler = await rejectionHandler()
+    const err = { response: { status: 507, data: { detail: '剩余空间不足以保存分片，释放空间后可重试' } }, message: 'Request failed with status code 507' }
+    await expect(handler(err)).rejects.toThrow('剩余空间不足以保存分片，释放空间后可重试')
+  })
+
+  it('404 的 {error: 任务不存在} 原样取 error', async () => {
+    const handler = await rejectionHandler()
+    const err = { response: { status: 404, data: { error: '任务不存在', status: 404, code: 'http_error' } }, message: 'Request failed with status code 404' }
+    await expect(handler(err)).rejects.toThrow('任务不存在')
+  })
+
+  it('短中文纯文本错误体直接展示', async () => {
+    const handler = await rejectionHandler()
+    const err = { response: { status: 503, data: '服务暂不可用' }, message: 'Request failed with status code 503' }
+    await expect(handler(err)).rejects.toThrow('服务暂不可用')
+  })
+})
 describe('translateValidationDetail', () => {
   it('字符串原样返回', async () => {
     const { translateValidationDetail } = await import('../src/api/client.js')

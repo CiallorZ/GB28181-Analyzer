@@ -20,7 +20,7 @@ const names = {
 export const fieldName = k => names[k] || k
 const values = {
   success:'成功', failed:'失败', incomplete:'不完整', received:'已收到媒体', no_media:'未观察到媒体',
-  undecodable:'无法解码', normal:'正常结束', abnormal:'异常结束', capture_ended:'抓包结束',
+  undecodable:'无法解码', normal:'正常结束', abnormal:'异常结束', capture_ended:'抓包结束', rejected:'被拒绝', redirected:'已重定向', cancelled:'已取消',
   critical:'严重', warning:'警告', info:'提示', live:'实时点播', playback:'录像回放'
 }
 export function formatValue(v, field) {

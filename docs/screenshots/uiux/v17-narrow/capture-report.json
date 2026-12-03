@@ -1,0 +1,730 @@
+{
+  "screenshots": [
+    {
+      "view": "workbench",
+      "theme": "light",
+      "file": "/home/hatch/workspace/GB28181-Analyzer/docs/screenshots/uiux/v17-narrow/workbench-narrow-light.png",
+      "overflow": false,
+      "scrollWidth": 390,
+      "clientWidth": 390,
+      "redButtons": 0,
+      "innerWidth": 390,
+      "layout": {
+        "main": {
+          "left": 56,
+          "right": 390,
+          "width": 334,
+          "pad": "0px",
+          "margin": "0px"
+        },
+        "page": {
+          "left": 56,
+          "right": 390,
+          "width": 334,
+          "pad": "12px",
+          "margin": "0px"
+        },
+        "spy": null
+      },
+      "offenders": []
+    },
+    {
+      "view": "workbench",
+      "theme": "dark",
+      "file": "/home/hatch/workspace/GB28181-Analyzer/docs/screenshots/uiux/v17-narrow/workbench-narrow-dark.png",
+      "overflow": false,
+      "scrollWidth": 390,
+      "clientWidth": 390,
+      "redButtons": 0,
+      "innerWidth": 390,
+      "layout": {
+        "main": {
+          "left": 56,
+          "right": 390,
+          "width": 334,
+          "pad": "0px",
+          "margin": "0px"
+        },
+        "page": {
+          "left": 56,
+          "right": 390,
+          "width": 334,
+          "pad": "12px",
+          "margin": "0px"
+        },
+        "spy": null
+      },
+      "offenders": []
+    },
+    {
+      "view": "insight",
+      "theme": "light",
+      "file": "/home/hatch/workspace/GB28181-Analyzer/docs/screenshots/uiux/v17-narrow/insight-narrow-light.png",
+      "overflow": false,
+      "scrollWidth": 390,
+      "clientWidth": 390,
+      "redButtons": 0,
+      "innerWidth": 390,
+      "layout": {
+        "main": {
+          "left": 56,
+          "right": 390,
+          "width": 334,
+          "pad": "0px",
+          "margin": "0px"
+        },
+        "page": {
+          "left": 56,
+          "right": 390,
+          "width": 334,
+          "pad": "12px",
+          "margin": "0px"
+        },
+        "spy": null
+      },
+      "offenders": []
+    },
+    {
+      "view": "insight",
+      "theme": "dark",
+      "file": "/home/hatch/workspace/GB28181-Analyzer/docs/screenshots/uiux/v17-narrow/insight-narrow-dark.png",
+      "overflow": false,
+      "scrollWidth": 390,
+      "clientWidth": 390,
+      "redButtons": 0,
+      "innerWidth": 390,
+      "layout": {
+        "main": {
+          "left": 56,
+          "right": 390,
+          "width": 334,
+          "pad": "0px",
+          "margin": "0px"
+        },
+        "page": {
+          "left": 56,
+          "right": 390,
+          "width": 334,
+          "pad": "12px",
+          "margin": "0px"
+        },
+        "spy": null
+      },
+      "offenders": []
+    },
+    {
+      "view": "sip",
+      "theme": "light",
+      "file": "/home/hatch/workspace/GB28181-Analyzer/docs/screenshots/uiux/v17-narrow/sip-narrow-light.png",
+      "overflow": false,
+      "scrollWidth": 390,
+      "clientWidth": 390,
+      "redButtons": 0,
+      "innerWidth": 390,
+      "layout": {
+        "main": {
+          "left": 56,
+          "right": 390,
+          "width": 334,
+          "pad": "0px",
+          "margin": "0px"
+        },
+        "page": {
+          "left": 56,
+          "right": 390,
+          "width": 334,
+          "pad": "12px",
+          "margin": "0px"
+        },
+        "spy": null
+      },
+      "offenders": [
+        {
+          "sel": "span.ph-line",
+          "left": 309,
+          "right": 397,
+          "width": 88
+        },
+        {
+          "sel": "div.ph.ok",
+          "left": 353,
+          "right": 441,
+          "width": 88
+        },
+        {
+          "sel": "div.ph-node",
+          "left": 353,
+          "right": 441,
+          "width": 88
+        },
+        {
+          "sel": "span.ph-dot",
+          "left": 392,
+          "right": 402,
+          "width": 10
+        }
+      ]
+    },
+    {
+      "view": "sip",
+      "theme": "dark",
+      "file": "/home/hatch/workspace/GB28181-Analyzer/docs/screenshots/uiux/v17-narrow/sip-narrow-dark.png",
+      "overflow": false,
+      "scrollWidth": 390,
+      "clientWidth": 390,
+      "redButtons": 0,
+      "innerWidth": 390,
+      "layout": {
+        "main": {
+          "left": 56,
+          "right": 390,
+          "width": 334,
+          "pad": "0px",
+          "margin": "0px"
+        },
+        "page": {
+          "left": 56,
+          "right": 390,
+          "width": 334,
+          "pad": "12px",
+          "margin": "0px"
+        },
+        "spy": null
+      },
+      "offenders": [
+        {
+          "sel": "span.ph-line",
+          "left": 309,
+          "right": 397,
+          "width": 88
+        },
+        {
+          "sel": "div.ph.ok",
+          "left": 353,
+          "right": 441,
+          "width": 88
+        },
+        {
+          "sel": "div.ph-node",
+          "left": 353,
+          "right": 441,
+          "width": 88
+        },
+        {
+          "sel": "span.ph-dot",
+          "left": 392,
+          "right": 402,
+          "width": 10
+        }
+      ]
+    },
+    {
+      "view": "packets",
+      "theme": "light",
+      "file": "/home/hatch/workspace/GB28181-Analyzer/docs/screenshots/uiux/v17-narrow/packets-narrow-light.png",
+      "overflow": false,
+      "scrollWidth": 390,
+      "clientWidth": 390,
+      "redButtons": 0,
+      "innerWidth": 390,
+      "layout": {
+        "main": {
+          "left": 56,
+          "right": 390,
+          "width": 334,
+          "pad": "0px",
+          "margin": "0px"
+        },
+        "page": null,
+        "spy": null
+      },
+      "offenders": [
+        {
+          "sel": "table.pkt-tbl.compact",
+          "left": 74,
+          "right": 668,
+          "width": 594
+        },
+        {
+          "sel": "thead.",
+          "left": 74,
+          "right": 668,
+          "width": 594
+        },
+        {
+          "sel": "tr.",
+          "left": 74,
+          "right": 668,
+          "width": 594
+        },
+        {
+          "sel": "th.",
+          "left": 295,
+          "right": 405,
+          "width": 110
+        }
+      ]
+    },
+    {
+      "view": "packets",
+      "theme": "dark",
+      "file": "/home/hatch/workspace/GB28181-Analyzer/docs/screenshots/uiux/v17-narrow/packets-narrow-dark.png",
+      "overflow": false,
+      "scrollWidth": 390,
+      "clientWidth": 390,
+      "redButtons": 0,
+      "innerWidth": 390,
+      "layout": {
+        "main": {
+          "left": 56,
+          "right": 390,
+          "width": 334,
+          "pad": "0px",
+          "margin": "0px"
+        },
+        "page": null,
+        "spy": null
+      },
+      "offenders": [
+        {
+          "sel": "table.pkt-tbl.compact",
+          "left": 74,
+          "right": 668,
+          "width": 594
+        },
+        {
+          "sel": "thead.",
+          "left": 74,
+          "right": 668,
+          "width": 594
+        },
+        {
+          "sel": "tr.",
+          "left": 74,
+          "right": 668,
+          "width": 594
+        },
+        {
+          "sel": "th.",
+          "left": 295,
+          "right": 405,
+          "width": 110
+        }
+      ]
+    },
+    {
+      "view": "diagnostics",
+      "theme": "light",
+      "file": "/home/hatch/workspace/GB28181-Analyzer/docs/screenshots/uiux/v17-narrow/diagnostics-narrow-light.png",
+      "overflow": false,
+      "scrollWidth": 390,
+      "clientWidth": 390,
+      "redButtons": 0,
+      "innerWidth": 390,
+      "layout": {
+        "main": {
+          "left": 56,
+          "right": 390,
+          "width": 334,
+          "pad": "0px",
+          "margin": "0px"
+        },
+        "page": {
+          "left": 56,
+          "right": 390,
+          "width": 334,
+          "pad": "12px",
+          "margin": "0px"
+        },
+        "spy": null
+      },
+      "offenders": []
+    },
+    {
+      "view": "diagnostics",
+      "theme": "dark",
+      "file": "/home/hatch/workspace/GB28181-Analyzer/docs/screenshots/uiux/v17-narrow/diagnostics-narrow-dark.png",
+      "overflow": false,
+      "scrollWidth": 390,
+      "clientWidth": 390,
+      "redButtons": 0,
+      "innerWidth": 390,
+      "layout": {
+        "main": {
+          "left": 56,
+          "right": 390,
+          "width": 334,
+          "pad": "0px",
+          "margin": "0px"
+        },
+        "page": {
+          "left": 56,
+          "right": 390,
+          "width": 334,
+          "pad": "12px",
+          "margin": "0px"
+        },
+        "spy": null
+      },
+      "offenders": []
+    },
+    {
+      "view": "session-detail",
+      "theme": "light",
+      "file": "/home/hatch/workspace/GB28181-Analyzer/docs/screenshots/uiux/v17-narrow/session-detail-narrow-light.png",
+      "overflow": false,
+      "scrollWidth": 390,
+      "clientWidth": 390,
+      "redButtons": 0,
+      "innerWidth": 390,
+      "layout": {
+        "main": {
+          "left": 56,
+          "right": 390,
+          "width": 334,
+          "pad": "0px",
+          "margin": "0px"
+        },
+        "page": {
+          "left": 56,
+          "right": 390,
+          "width": 334,
+          "pad": "12px",
+          "margin": "0px"
+        },
+        "spy": null
+      },
+      "offenders": [
+        {
+          "sel": "div.diagram-stage",
+          "left": 70,
+          "right": 530,
+          "width": 460
+        },
+        {
+          "sel": "div.",
+          "left": 70,
+          "right": 530,
+          "width": 460
+        },
+        {
+          "sel": "svg.ladder-svg",
+          "left": 70,
+          "right": 530,
+          "width": 460
+        },
+        {
+          "sel": "line.",
+          "left": 420,
+          "right": 420,
+          "width": 0
+        }
+      ]
+    },
+    {
+      "view": "session-detail",
+      "theme": "dark",
+      "file": "/home/hatch/workspace/GB28181-Analyzer/docs/screenshots/uiux/v17-narrow/session-detail-narrow-dark.png",
+      "overflow": false,
+      "scrollWidth": 390,
+      "clientWidth": 390,
+      "redButtons": 0,
+      "innerWidth": 390,
+      "layout": {
+        "main": {
+          "left": 56,
+          "right": 390,
+          "width": 334,
+          "pad": "0px",
+          "margin": "0px"
+        },
+        "page": {
+          "left": 56,
+          "right": 390,
+          "width": 334,
+          "pad": "12px",
+          "margin": "0px"
+        },
+        "spy": null
+      },
+      "offenders": [
+        {
+          "sel": "div.diagram-stage",
+          "left": 70,
+          "right": 530,
+          "width": 460
+        },
+        {
+          "sel": "div.",
+          "left": 70,
+          "right": 530,
+          "width": 460
+        },
+        {
+          "sel": "svg.ladder-svg",
+          "left": 70,
+          "right": 530,
+          "width": 460
+        },
+        {
+          "sel": "line.",
+          "left": 420,
+          "right": 420,
+          "width": 0
+        }
+      ]
+    },
+    {
+      "view": "settings",
+      "theme": "light",
+      "file": "/home/hatch/workspace/GB28181-Analyzer/docs/screenshots/uiux/v17-narrow/settings-narrow-light.png",
+      "overflow": false,
+      "scrollWidth": 390,
+      "clientWidth": 390,
+      "redButtons": 0,
+      "innerWidth": 390,
+      "layout": {
+        "main": {
+          "left": 56,
+          "right": 390,
+          "width": 334,
+          "pad": "0px",
+          "margin": "0px"
+        },
+        "page": {
+          "left": 56,
+          "right": 390,
+          "width": 334,
+          "pad": "12px",
+          "margin": "0px"
+        },
+        "spy": null
+      },
+      "offenders": []
+    },
+    {
+      "view": "settings",
+      "theme": "dark",
+      "file": "/home/hatch/workspace/GB28181-Analyzer/docs/screenshots/uiux/v17-narrow/settings-narrow-dark.png",
+      "overflow": false,
+      "scrollWidth": 390,
+      "clientWidth": 390,
+      "redButtons": 0,
+      "innerWidth": 390,
+      "layout": {
+        "main": {
+          "left": 56,
+          "right": 390,
+          "width": 334,
+          "pad": "0px",
+          "margin": "0px"
+        },
+        "page": {
+          "left": 56,
+          "right": 390,
+          "width": 334,
+          "pad": "12px",
+          "margin": "0px"
+        },
+        "spy": null
+      },
+      "offenders": []
+    },
+    {
+      "view": "tasks",
+      "theme": "light",
+      "file": "/home/hatch/workspace/GB28181-Analyzer/docs/screenshots/uiux/v17-narrow/tasks-narrow-light.png",
+      "overflow": false,
+      "scrollWidth": 390,
+      "clientWidth": 390,
+      "redButtons": 0,
+      "innerWidth": 390,
+      "layout": {
+        "main": {
+          "left": 56,
+          "right": 390,
+          "width": 334,
+          "pad": "0px",
+          "margin": "0px"
+        },
+        "page": {
+          "left": 56,
+          "right": 390,
+          "width": 334,
+          "pad": "12px",
+          "margin": "0px"
+        },
+        "spy": null
+      },
+      "offenders": [
+        {
+          "sel": "table.tbl.clickable",
+          "left": 69,
+          "right": 759,
+          "width": 690
+        },
+        {
+          "sel": "thead.",
+          "left": 69,
+          "right": 759,
+          "width": 690
+        },
+        {
+          "sel": "tr.",
+          "left": 69,
+          "right": 759,
+          "width": 690
+        },
+        {
+          "sel": "th.",
+          "left": 328,
+          "right": 399,
+          "width": 71
+        }
+      ]
+    },
+    {
+      "view": "tasks",
+      "theme": "dark",
+      "file": "/home/hatch/workspace/GB28181-Analyzer/docs/screenshots/uiux/v17-narrow/tasks-narrow-dark.png",
+      "overflow": false,
+      "scrollWidth": 390,
+      "clientWidth": 390,
+      "redButtons": 0,
+      "innerWidth": 390,
+      "layout": {
+        "main": {
+          "left": 56,
+          "right": 390,
+          "width": 334,
+          "pad": "0px",
+          "margin": "0px"
+        },
+        "page": {
+          "left": 56,
+          "right": 390,
+          "width": 334,
+          "pad": "12px",
+          "margin": "0px"
+        },
+        "spy": null
+      },
+      "offenders": [
+        {
+          "sel": "table.tbl.clickable",
+          "left": 69,
+          "right": 759,
+          "width": 690
+        },
+        {
+          "sel": "thead.",
+          "left": 69,
+          "right": 759,
+          "width": 690
+        },
+        {
+          "sel": "tr.",
+          "left": 69,
+          "right": 759,
+          "width": 690
+        },
+        {
+          "sel": "th.",
+          "left": 328,
+          "right": 399,
+          "width": 71
+        }
+      ]
+    }
+  ],
+  "behaviour": [
+    {
+      "name": "ConfirmDialog role/aria-modal",
+      "pass": true,
+      "detail": "{\"role\":\"dialog\",\"modal\":\"true\",\"focused\":\"btn\",\"text\":\"删除任务\\n\\n确定删除任务「平台侧-同一点播.pcapng」？文件与分析结果都会删\"}"
+    },
+    {
+      "name": "ConfirmDialog initial focus on cancel",
+      "pass": true,
+      "detail": "btn"
+    },
+    {
+      "name": "Esc closes ConfirmDialog",
+      "pass": true
+    },
+    {
+      "name": "? opens shortcut sheet",
+      "pass": true
+    },
+    {
+      "name": "Esc closes shortcut sheet",
+      "pass": true
+    },
+    {
+      "name": "/ focuses filter",
+      "pass": true,
+      "detail": "Call-ID 过滤"
+    },
+    {
+      "name": "[ (narrow) toggles sidebar state only",
+      "pass": true
+    },
+    {
+      "name": "[ (narrow) sidebar toggle hidden",
+      "pass": true
+    },
+    {
+      "name": "Enter jumps to raw packet",
+      "pass": true,
+      "detail": "?task=1&number=1"
+    },
+    {
+      "name": "Ctrl+1 opens overview",
+      "pass": true,
+      "detail": "/tasks/1"
+    },
+    {
+      "name": "narrow session list has 2+ sessions",
+      "pass": true,
+      "detail": "3"
+    },
+    {
+      "name": "j moves selection in stacked session list",
+      "pass": true,
+      "detail": "0 -> 1"
+    },
+    {
+      "name": "k moves selection back in stacked session list",
+      "pass": true,
+      "detail": "1 -> 0"
+    },
+    {
+      "name": "narrow / focuses filter",
+      "pass": true
+    },
+    {
+      "name": "narrow / filter narrows message list",
+      "pass": true,
+      "detail": "7 -> 0"
+    },
+    {
+      "name": "narrow clearing filter restores message list",
+      "pass": true,
+      "detail": "0 -> 7"
+    },
+    {
+      "name": "candidate pair starts unconfirmed",
+      "pass": true
+    },
+    {
+      "name": "checking a candidate marks it chosen",
+      "pass": true
+    },
+    {
+      "name": "confirmed pair creates comparison",
+      "pass": true,
+      "detail": "/compare/1"
+    }
+  ],
+  "narrow": true
+}

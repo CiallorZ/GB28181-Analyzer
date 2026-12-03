@@ -6,48 +6,93 @@
  *   上传 → 自动分析 → 结果按"信令 → 媒体 → 编码 → 诊断 → 报文"逐层展开，
  *   每节可折叠、可跳转，滚动时自动高亮当前节（滚动叙事）。
  */
-import { defineAsyncComponent, shallowRef, ref, computed, onMounted, onUnmounted, nextTick, watch } from 'vue'
-import BackButton from '../components/BackButton.vue'
+import { defineAsyncComponent, h, shallowRef, ref, computed, onMounted, onUnmounted, nextTick, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { loadECharts } from '../utils/chartLoader'
 import { chartPalette } from '../utils/chartTheme'
 import { bindChartResize } from '../utils/chartResize'
-import { api } from '../api/client'
+import { api, isTaskDeleted } from '../api/client'
 import { metricTone, THRESHOLDS } from '../utils/metrics'
 import { useTaskStore } from '../stores/task'
 import { cachedLoad, cacheKey, clearTask, taskRevision } from '../utils/taskCache'
-import VideoPlayer from '../components/VideoPlayer.vue'
-import AiSummarySection from '../components/AiSummarySection.vue'
-import CaptureIntake from '../components/CaptureIntake.vue'
-import ConfirmDialog from '../components/ConfirmDialog.vue'
 import { feedback } from '../stores/interface'
-import CaptureEvidence from '../components/CaptureEvidence.vue'
-import CaptureFlow from '../components/CaptureFlow.vue'
 import { saveReturnContext, takeRestoreScroll } from '../router/taskNavigation'
+import { createConfirmSlot } from '../utils/confirmSlot'
 
-const PrecisionWorkspace = defineAsyncComponent(() => import('../components/PrecisionWorkspace.vue'))
-const ExportReportDialog = defineAsyncComponent(() => import('../components/ExportReportDialog.vue'))
+// D-07 预算补偿：AsyncLoadError 只在异步失败时用，改异步加载，首屏不再
+// 为它付静态体积；失败态本身仍是同一组件（加载它的小 chunk 失败时才留白）。
+// R3-P2-06：AsyncLoadError 自身也是异步组件，它的 chunk 一旦失败，八个异步
+// 组件的失败态全都渲染不出来。给它配一个内联的最小 errorComponent（纯文本，
+// 不依赖外部 chunk）；不改回静态 import（会吃首屏余量）。
+const AsyncLoadErrorInline = {
+  render: () => h('p', { class: 'async-loading', role: 'alert' }, '组件加载失败，请刷新页面重试。')
+}
+const AsyncLoadErrorComp = defineAsyncComponent({
+  loader: () => import('../components/AsyncLoadError.vue'),
+  errorComponent: AsyncLoadErrorInline
+})
+// D-07 预算补偿：BackButton 只在任务面包屑里出现，改异步加载。
+// R5-F-03：原裸异步组件无 errorComponent、无 timeout，chunk 失败时面包屑
+// 区域静默留白；配 errorComponent 与 10 秒超时（与 asyncView 同口径）。
+// 不改回静态 import（会吃首屏余量）。
+const BackButton = defineAsyncComponent({
+  loader: () => import('../components/BackButton.vue'),
+  errorComponent: AsyncLoadErrorComp, timeout: 10000
+})
+
+/* ---- 自定义确认框（promise 式，替代原生 confirm()） ---- */
+const confirmState = ref(null)
+// R3-P2-04：单槽位守卫——已有待结算的确认时，第二次 askConfirm 直接按
+// 取消结算，不覆盖第一次的 resolve（否则第一次的 Promise 永远挂起）。
+const confirmSlot = createConfirmSlot()
+function askConfirm({ title, body = '', confirmLabel = '确定', danger = false }) {
+  if (confirmSlot.hasPending) return Promise.resolve(false)
+  confirmState.value = { title, body, confirmLabel, danger }
+  return confirmSlot.ask()
+}
+function resolveConfirm(ok) {
+  confirmState.value = null
+  confirmSlot.settle(ok)
+}
+
+// F-01：首屏 JS 压到 ≤100KB——工作台的重型静态子组件改为异步加载，
+// 只在对应区块渲染时才拉取对应 chunk；写法与 PrecisionWorkspace 的异步先例一致。
+// CaptureIntake 也异步：它只在无任务分支渲染（v-else-if="!task"），有任务的
+// 常规工作台根本用不到；无任务首屏时它随 chunk 到达，本地加载几乎无感知。
+// ConfirmDialog 同样异步：只在 confirmState 非空时渲染，平时不占首屏。
+// S-06/S-10：异步组件补加载失败态——有 errorComponent（失败提示 + 刷新按钮）
+// 与 10 秒超时，chunk 加载失败不再静默留白；S-10 的两个旧异步组件
+// （PrecisionWorkspace、ExportReportDialog）同样走 asyncView。
+// M-16：慢加载时给一个极简加载态（delay 200ms，快加载不闪烁）。
+// S-09：ConfirmDialog 加载失败/超时时 onError 把待处理的确认当作“取消”
+// resolve，避免 askConfirm 的 Promise 永远挂起、取消/重分析流程卡死。
+const AsyncLoading = {
+  render: () => h('p', { class: 'async-loading', role: 'status' }, '正在加载…')
+}
+const asyncView = (loader, onError) => defineAsyncComponent({
+  loader, errorComponent: AsyncLoadErrorComp, loadingComponent: AsyncLoading,
+  delay: 200, timeout: 10000, ...(onError ? { onError } : {})
+})
+const PrecisionWorkspace = asyncView(() => import('../components/PrecisionWorkspace.vue'))
+const ExportReportDialog = asyncView(() => import('../components/ExportReportDialog.vue'))
+const CaptureIntake = asyncView(() => import('../components/CaptureIntake.vue'))
+const ConfirmDialog = asyncView(() => import('../components/ConfirmDialog.vue'),
+  () => resolveConfirm(false))
+const VideoPlayer = asyncView(() => import('../components/VideoPlayer.vue'))
+const AiSummarySection = asyncView(() => import('../components/AiSummarySection.vue'))
+const CaptureEvidence = asyncView(() => import('../components/CaptureEvidence.vue'))
+const CaptureFlow = asyncView(() => import('../components/CaptureFlow.vue'))
+// R4-F-01：结果瀑布区异步化（D-07 补偿方向）——编码区正文拆为异步子组件，
+// 外壳（#sec-codec、折叠头）仍留本文件，滚动监听与章节跳转不受影响。
+const WorkbenchCodecBody = asyncView(() => import('../components/WorkbenchCodecBody.vue'))
+const WorkbenchDiagBody = asyncView(() => import('../components/WorkbenchDiagBody.vue'))
+const WorkbenchPacketBody = asyncView(() => import('../components/WorkbenchPacketBody.vue'))
 // 分析完成后完整报告默认展开；展开态存 localStorage，刷新不复位（未存过时默认展开）。
 const REPORT_EXPANDED_KEY = 'gb28181-expanded-report'
 function readStoredExpanded() {
   try { return localStorage.getItem(REPORT_EXPANDED_KEY) !== 'false' } catch { return true }
 }
 const expandedReport = ref(readStoredExpanded())
-
-/* ---- 自定义确认框（promise 式，替代原生 confirm()） ---- */
-const confirmState = ref(null)
-let confirmResolve = null
-function askConfirm({ title, body = '', confirmLabel = '确定', danger = false }) {
-  return new Promise((resolve) => {
-    confirmResolve = resolve
-    confirmState.value = { title, body, confirmLabel, danger }
-  })
-}
-function resolveConfirm(ok) {
-  confirmState.value = null
-  confirmResolve?.(ok)
-  confirmResolve = null
-}
 const router = useRouter()
 const route = useRoute()
 const store = useTaskStore()
@@ -559,11 +604,19 @@ async function loadSample() {
   loadingSample.value = true
   err.value = ''
   try {
-    const response = await fetch('/samples/gb28181-demo.pcap')
-    if (!response.ok) throw new Error('示例抓包暂时无法读取。')
-    await handleFile(new File([await response.blob()], 'gb28181-demo.pcap'))
+    // 示例逻辑抽到 utils/sample.js（与首跑向导共用）；动态 import，
+    // 不进首屏静态图（见 winui3-route-c-plan §5.3）。
+    const uploadRoute = router.currentRoute.value
+    const { startSampleAnalysis } = await import('../utils/sample.js')
+    const id = await startSampleAnalysis()
+    startFailure.value = null
+    await store.refreshActive()
+    if (router.currentRoute.value === uploadRoute) {
+      await router.push({ name: 'task', params: { id } })
+    }
   } catch (error) {
-    err.value = error.message
+    if (error.taskId) startFailure.value = { id: error.taskId, message: error.message }
+    else err.value = error.message
   } finally {
     loadingSample.value = false
   }
@@ -572,16 +625,21 @@ async function loadSample() {
 let pollTimer = null
 let pollGeneration = 0
 let unbindResize = null
+// R3-P2-05：轮询放弃逻辑——loadTask 连续失败 5 次后停轮询并写终态文案；
+// 404（任务已被删除）立即停轮询，不再每秒打无效请求、错误横幅不再永久挂着。
+const POLL_MAX_FAILURES = 5
 function startPoll() {
   stopPoll()
   resetProgressWatch()
   const generation = pollGeneration
   const tid = store.currentTaskId
+  let failures = 0
   const active = () => generation === pollGeneration && tid === store.currentTaskId
   async function poll() {
     try {
       const current = await store.loadTask(tid)
       if (!active()) return
+      failures = 0
       if (err.value.startsWith('暂时无法读取分析进度')) err.value = ''
       task.value = current
       busyStage.value = task.value.stage || ''
@@ -599,8 +657,21 @@ function startPoll() {
           feedback('error')
         }
       }
-    } catch {
-      if (active()) err.value = '暂时无法读取分析进度，正在重试…'
+    } catch (error) {
+      if (!active()) return
+      // 任务已被删（另一标签页/另一端删除）：直接写终态文案并停轮询。
+      if (isTaskDeleted(error)) {
+        err.value = '任务已被删除'
+        stopPoll()
+        return
+      }
+      failures++
+      if (failures >= POLL_MAX_FAILURES) {
+        err.value = '多次读取分析进度失败，已停止轮询，请刷新页面重试。'
+        stopPoll()
+        return
+      }
+      err.value = '暂时无法读取分析进度，正在重试…'
     }
     if (active()) pollTimer = setTimeout(poll, 1000)
   }
@@ -914,6 +985,15 @@ function onThemeChange() {
 onMounted(() => {
   window.addEventListener('alma-theme-changed', onThemeChange)
   unbindResize = bindChartResize(charts)
+  // 首跑门（WinUI 3 路线 c）：无完成标记、无当前任务、且在根路径无 query
+  // 时进新手引导；只用本文件已 import 的 router 与 localStorage，零新增依赖。
+  try {
+    if (!localStorage.getItem('gb28181-onboarding')
+      && !store.currentTaskId
+      && route.path === '/' && Object.keys(route.query).length === 0) {
+      router.replace('/onboarding')
+    }
+  } catch { /* 存储不可用时不拦截，直接进工作台 */ }
 })
 onUnmounted(() => {
   clearResults()
@@ -1340,7 +1420,7 @@ watch(openSections, () => nextTick(renderCharts), { deep: true })
                 </td>
                 <td>
                   <span class="badge" :class="s.end_reason === 'normal' ? 'ok' : 'warning'">
-                    {{ { normal:'正常', abnormal:'异常', capture_ended:'抓包结束', unknown:'未知' }[s.end_reason] }}
+                    {{ { normal:'正常', abnormal:'异常', capture_ended:'抓包结束', rejected:'被拒绝', redirected:'已重定向', cancelled:'已取消', unknown:'未知' }[s.end_reason] }}
                   </span>
                 </td>
                 <td>
@@ -1425,7 +1505,7 @@ watch(openSections, () => nextTick(renderCharts), { deep: true })
               </div>
               <div>
                 <div class="vn-t">未能还原出视频画面</div>
-                <div class="vn-s">请在<router-link to="/settings">设置 · 运行依赖</router-link>检查 FFmpeg，或查看编码分析中的解析结果。缺少 FFmpeg 只影响视频重建，信令与报文分析不受影响。</div>
+                <div class="vn-s">请在<router-link to="/settings?tab=dependencies">设置 · 运行依赖</router-link>检查 FFmpeg，或查看编码分析中的解析结果。缺少 FFmpeg 只影响视频重建，信令与报文分析不受影响。</div>
               </div>
             </div>
 
@@ -1508,81 +1588,7 @@ watch(openSections, () => nextTick(renderCharts), { deep: true })
         </div>
         <Transition name="panel-slide">
         <div v-show="openSections.codec" class="sec-body">
-          <template v-if="codecList.length">
-            <div class="codec-kpis">
-              <div class="ck">
-                <i>编码格式</i>
-                <b>{{ codecSummary.codecs.join(' / ') || '未识别' }}</b>
-              </div>
-              <div class="ck">
-                <i>分辨率</i>
-                <b>{{ codecSummary.resolution || '未解析' }}</b>
-              </div>
-              <div class="ck">
-                <i>总帧数</i>
-                <b>{{ codecSummary.totalFrames ?? '—' }}</b>
-              </div>
-              <div class="ck">
-                <i>关键帧</i>
-                <b>{{ codecSummary.totalKeyframes ?? '—' }}</b>
-              </div>
-            </div>
-
-            <div class="codec-table mt-20">
-              <table class="tbl">
-                <thead>
-                  <tr>
-                    <th>SSRC</th><th>编码</th><th>Profile / Level</th>
-                    <th>分辨率</th><th>帧数</th><th>关键帧</th>
-                    <th>参数集</th><th>PS 包</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr v-for="x in codecList" :key="x.id">
-                    <td class="mono">0x{{ x.ssrc?.toString(16) }}</td>
-                    <td>
-                      <span v-if="x.codec" class="badge brand">{{ x.codec }}</span>
-                      <span v-else class="text-na">未识别</span>
-                    </td>
-                    <td class="mono-sm">
-                      {{ x.ps?.video?.profile || '—' }}
-                      <template v-if="x.ps?.video?.level"> / L{{ x.ps.video.level }}</template>
-                      <template v-if="x.ps?.video?.bit_depth"> · {{ x.ps.video.bit_depth }} bit</template>
-                    </td>
-                    <td class="mono-sm">
-                      {{ x.width && x.height ? `${x.width}×${x.height}` : '—' }}
-                    </td>
-                    <td class="num">{{ x.frameCount ?? '—' }}</td>
-                    <td class="num" :class="x.keyframeCount ? 'text-ok' : ''">
-                      {{ x.keyframeCount ?? '—' }}
-                    </td>
-                    <td>
-                      <span v-if="x.ps?.video?.has_sps && x.ps?.video?.has_pps"
-                            class="badge ok">SPS+PPS</span>
-                      <span v-else-if="x.ps?.video?.has_sps" class="badge warning">仅 SPS</span>
-                      <span v-else class="badge critical">缺失</span>
-                    </td>
-                    <td class="num">{{ x.ps?.pack_count ?? '—' }}</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-
-            <div class="info-box mt-14">
-              <strong>解析说明</strong>：分辨率与帧结构由 SPS 解析得出，不依赖 ffmpeg。
-              若抓包起始于 GOP 中间，可能缺少参数集导致无法解析——
-              此时显示「未识别」而非猜测值。
-              <template v-if="codecList.some(x => x.psSampled)">
-                编码结构只取样流开头 60 秒或 256 MiB，媒体质量指标仍覆盖完整流。
-              </template>
-            </div>
-          </template>
-          <div v-else class="empty">
-            没有可解析的视频 ES 数据
-            <div class="hint">
-              可能原因：未捕获媒体流、载荷非 PS 封装、或抓包不完整
-            </div>
-          </div>
+          <WorkbenchCodecBody :codec-list="codecList" :codec-summary="codecSummary" />
         </div>
         </Transition>
       </section>
@@ -1602,32 +1608,7 @@ watch(openSections, () => nextTick(renderCharts), { deep: true })
         </div>
         <Transition name="panel-slide">
         <div v-show="openSections.diag" class="sec-body">
-          <div v-if="diagnostics.length" class="diag-list">
-            <div v-for="d in diagnostics.slice(0, 8)" :key="d.id"
-                 class="diag-item" :class="d.severity">
-              <div class="di-head">
-                <span class="badge" :class="SEV_CLS[d.severity]">{{ SEV_LABEL[d.severity] || d.severity }}</span>
-                <span class="di-rule mono">{{ d.rule_id }}</span>
-                <span class="di-title">{{ d.title }}</span>
-                <span class="spacer"></span>
-                <span class="badge" :class="EV_CLS[d.evidence_level]">
-                  {{ EV[d.evidence_level] }}
-                </span>
-              </div>
-              <div class="di-desc">{{ d.description }}</div>
-              <div class="di-foot">
-                <span v-if="d.device_id" class="mono-sm">设备 {{ d.device_id }}</span>
-                <span v-if="d.timestamp != null" class="mono-sm">{{ d.timestamp.toFixed(2) }}s</span>
-                <span v-if="d.session_id" class="di-link" @click="goSession(d.session_id)">
-                  会话 #{{ d.session_id }} →
-                </span>
-              </div>
-            </div>
-          </div>
-          <div v-else class="empty">
-            未发现异常
-            <div class="hint">规则引擎未在该任务中检测到问题</div>
-          </div>
+          <WorkbenchDiagBody :diagnostics="diagnostics" @go-session="goSession" />
         </div>
         </Transition>
       </section>
@@ -1644,24 +1625,7 @@ watch(openSections, () => nextTick(renderCharts), { deep: true })
         </div>
         <Transition name="panel-slide">
         <div v-show="openSections.packet" class="sec-body flush">
-          <table class="tbl clickable">
-            <thead>
-              <tr><th>#</th><th>时间</th><th>协议</th><th>源 → 目的</th><th>长度</th></tr>
-            </thead>
-            <tbody>
-              <tr v-for="p in packets" :key="p.id" tabindex="0" @click="goPacket(p.packet_number)" @keydown.enter="goPacket(p.packet_number)" @keydown.space.prevent="goPacket(p.packet_number)">
-                <td class="mono">{{ p.packet_number }}</td>
-                <td class="mono-sm">{{ p.timestamp?.toFixed(3) }}</td>
-                <td><span class="proto">{{ p.protocol }}</span></td>
-                <td class="mono-sm truncate" style="max-width:340px">
-                  {{ p.source_ip }}:{{ p.source_port ?? '-' }} →
-                  {{ p.destination_ip }}:{{ p.destination_port ?? '-' }}
-                </td>
-                <td class="num">{{ p.length }}</td>
-              </tr>
-            </tbody>
-          </table>
-          <div v-if="!packets.length" class="empty">暂无报文</div>
+          <WorkbenchPacketBody :packets="packets" @go-packet="goPacket" />
         </div>
         </Transition>
       </section>
@@ -1694,6 +1658,7 @@ watch(openSections, () => nextTick(renderCharts), { deep: true })
 #sec-video { scroll-margin-top:calc(var(--app-header-height) + 58px); }
 .task-breadcrumb { display:flex; align-items:center; gap:10px; color:var(--text-3); font-size:12px; margin-bottom:32px; }
 .task-breadcrumb strong { color:var(--text-2); }
+.async-loading { color:var(--text-3); font-size:12px; padding:8px 0; }
 
 /* ============ 分析中 ============ */
 .analyzing-wrap {
@@ -1929,7 +1894,6 @@ section.rise:nth-of-type(7) { animation-delay: .30s; }
   font-size: 11px; color: var(--text-4); line-height: 1.55;
 }
 
-
 /* 视频区 */
 .video-sec { margin-bottom: 20px; }
 .vs-head {
@@ -2019,62 +1983,9 @@ section.rise:nth-of-type(7) { animation-delay: .30s; }
   transition: transform .35s var(--ease);
 }
 
-/* 编码 */
-.codec-kpis {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: 12px;
-}
-.ck {
-  background: var(--surface-2);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  padding: 13px 16px;
-}
-.ck i {
-  display: block; font-size: 10.5px;
-  color: var(--text-4); font-style: normal; margin-bottom: 5px;
-}
-.ck b {
-  font-size: 16px; font-weight: 650;
-  color: var(--text); letter-spacing: -.3px;
-}
-.codec-table {
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  overflow: hidden;
-}
+/* 编码样式已随正文移入 WorkbenchCodecBody.vue（R4-F-01），此处不再保留。 */
 
-/* 诊断 */
-.diag-list { display: flex; flex-direction: column; gap: 10px; }
-.diag-item {
-  background: var(--surface-2);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  padding: 13px 16px;
-  transition: border-color var(--dur) var(--ease);
-}
-.diag-item:hover { border-color: var(--line-strong); }
-
-.di-head {
-  display: flex; align-items: center; gap: 9px;
-  flex-wrap: wrap; margin-bottom: 6px;
-}
-.di-rule { font-size: 11px; color: var(--text-4); }
-.di-title { font-size: 13px; font-weight: 600; color: var(--text); }
-.di-desc {
-  font-size: 12.5px; color: var(--text-2);
-  line-height: 1.72;
-}
-.di-foot {
-  display: flex; gap: 16px; flex-wrap: wrap;
-  margin-top: 8px; align-items: center;
-}
-.di-link {
-  font-size: 11.5px; color: var(--brand-lt);
-  cursor: pointer; font-weight: 500;
-}
-.di-link:hover { text-decoration: underline; }
+/* 诊断样式已随正文移入 WorkbenchDiagBody.vue（R4-F-01），此处不再保留。 */
 
 /* 底部 */
 .foot-note {

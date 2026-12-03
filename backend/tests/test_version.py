@@ -48,7 +48,11 @@ def test_desktop_version_matches():
 
 
 def test_frontend_version_matches():
-    pkg = Path(__file__).resolve().parents[2] / 'frontend' / 'package.json'
+    root = Path(__file__).resolve().parents[2]
+    pkg = root / 'frontend' / 'package.json'
     if not pkg.exists():
         pytest.skip('仅后端目录时跳过前端版本校验')
     assert json.loads(pkg.read_text(encoding='utf-8'))['version'] == __version__
+    lock = json.loads((root / 'frontend' / 'package-lock.json').read_text(encoding='utf-8'))
+    assert lock['version'] == __version__
+    assert lock['packages']['']['version'] == __version__

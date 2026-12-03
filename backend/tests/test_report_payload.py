@@ -56,7 +56,7 @@ def test_json_payload_has_expected_top_level_keys(client, db, make_task):
     _seed(db, task)
     body = client.get('/api/v1/tasks/%d/report?format=json' % task.id).json()
     assert set(body) == {'task', 'file', 'summary', 'sessions', 'streams',
-                         'diagnostics'}
+                         'diagnostics', 'capture_scope'}
     assert body['task']['id'] == task.id
     assert body['task']['status'] == TaskStatus.COMPLETED
     assert body['summary']['packet_count'] == 126

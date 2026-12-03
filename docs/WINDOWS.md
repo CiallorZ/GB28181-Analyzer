@@ -4,11 +4,21 @@
 
 程序使用 Microsoft Edge WebView2 Runtime 显示独立窗口。Windows 10/11 一般已自带；离线设备可安装微软的 Evergreen Standalone Installer。可执行文件未做代码签名，可对照 Release 的 `SHA256SUMS.txt` 校验下载。
 
-## 浏览器便携模式
+## 安装器（推荐，v1.8.0 新增）
 
-解压文件名以 `-browser.zip` 结尾的包，双击 `Start-Analyzer.cmd`。本地服务会打开系统默认浏览器。启动窗口需保持打开，按 Ctrl+C 停止服务。该模式使用浏览器文件选择器导入抓包，运行依赖可在设置页手工输入路径。默认固定在回环端口 8791，端口冲突时可用 `Start-Analyzer.cmd --port 8792`。
+安装器 `gb28181-analyzer-windows-x64-vX.Y.Z-setup.exe`（Inno Setup 6 打包）目前不在 Release 页提供——CI/发布接线（W-04）须等 Windows 实测通过后再接，本版先在 Windows 开发机用 `scripts/build-installer.ps1` 本地生成（见《发布流程》§3 安装器冒烟）。双击后默认装到 `%LOCALAPPDATA%\Programs\GB28181 Analyzer`，单用户安装，不需要管理员权限；桌面图标可选（开始菜单图标固定创建），装完可直接启动。首次启动会走 4 步新手引导（欢迎 → 依赖检查 → 试跑示例 → 完成），随时可跳过；之后在「设置 → 界面」点“重新显示新手引导”可再看一遍。
 
-从源码构建浏览器包时使用 `scripts/build-windows.ps1 -BrowserOnly`。构建脚本为 ZIP 生成 `.sha256` 校验文件。可用 `python scripts/smoke-windows.py <ZIP> --browser-only --analyze-sample` 验证解包启动和真实抓包分析。执行分析冒烟前需准备 TShark。
+覆盖安装：同一安装目录直接覆盖升级，不留多份旧版。标准卸载不删用户数据（`%LOCALAPPDATA%\GB28181 Analyzer\data` 与日志），重装后数据还在。程序正在运行时安装器会先提示关闭再继续。
+
+安装器只在 Windows 上生成（`scripts/build-installer.ps1`，需先装 Inno Setup 6，内部复用 `build-windows.ps1 -StageOnly` 铺暂存包）；安装器包仍需在 Windows 实机上冒烟一次，见《发布流程》§3。
+
+## 浏览器便携模式（仅源码构建，不随 Release 发布）
+
+浏览器包仅供从源码构建，Release 页只提供桌面版（`gb28181-analyzer-windows-x64-vX.Y.Z.zip`）。
+
+从源码构建浏览器包时使用 `scripts/build-windows.ps1 -BrowserOnly`，产物为文件名以 `-browser.zip` 结尾的包。解压后双击 `Start-Analyzer.cmd`，本地服务会打开系统默认浏览器。启动窗口需保持打开，按 Ctrl+C 停止服务。该模式使用浏览器文件选择器导入抓包，运行依赖可在设置页手工输入路径。默认固定在回环端口 8791，端口冲突时可用 `Start-Analyzer.cmd --port 8792`。
+
+构建脚本为 ZIP 生成 `.sha256` 校验文件。可用 `python scripts/smoke-windows.py <ZIP> --browser-only --analyze-sample` 验证解包启动和真实抓包分析。执行分析冒烟前需准备 TShark。
 
 ## 外部依赖
 

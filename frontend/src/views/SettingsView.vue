@@ -1,9 +1,21 @@
 <script setup>
 import InterfacePreferences from '../components/InterfacePreferences.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
-import { inject, ref, computed, nextTick, onMounted } from 'vue'
+import { createConfirmSlot } from '../utils/confirmSlot'
+import { inject, ref, computed, nextTick, onMounted, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api/client'
 import PageNav from '../components/PageNav.vue'
+
+const route = useRoute()
+const router = useRouter()
+
+// WinUI 3 路线 c：重新显示新手引导——清掉完成标记并跳向导页。
+// 键名与 WorkbenchView 首跑门、OnboardingView 共用：'gb28181-onboarding'。
+function resetOnboarding() {
+  try { localStorage.removeItem('gb28181-onboarding') } catch { /* 忽略存储失败 */ }
+  router.push('/onboarding')
+}
 
 const health = ref(null)
 const rules = ref([])
@@ -16,18 +28,18 @@ const auditEntries = ref(null) // null = 审计区尚未加载出数据（加载
 const auditError = ref(false) // 审计接口不可用时为 true，审计区显示明确错误文案
 
 /* ---- 自定义确认框（promise 式，替代原生 confirm()） ---- */
+// R4-F-08：与 WorkbenchView 同款单槽位守卫（R3-P2-04 同类）：第二次并发
+// 调用直接按取消结算，不覆盖第一次的 resolve。
 const confirmState = ref(null)
-let confirmResolve = null
+const confirmSlot = createConfirmSlot()
 function askConfirm({ title, body = '', confirmLabel = '确定', danger = false }) {
-  return new Promise((resolve) => {
-    confirmResolve = resolve
-    confirmState.value = { title, body, confirmLabel, danger }
-  })
+  if (confirmSlot.hasPending) return Promise.resolve(false)
+  confirmState.value = { title, body, confirmLabel, danger }
+  return confirmSlot.ask()
 }
 function resolveConfirm(ok) {
   confirmState.value = null
-  confirmResolve?.(ok)
-  confirmResolve = null
+  confirmSlot.settle(ok)
 }
 
 async function loadStoragePolicy() {
@@ -267,7 +279,24 @@ async function resetTools() {
   }
 }
 
+const SETTINGS_TABS = ['interface', 'dependencies', 'storage', 'rules']
+function applyTabFromQuery() {
+  const tab = route.query.tab
+  if (typeof tab === 'string' && SETTINGS_TABS.includes(tab)) activeTab.value = tab
+  // R5-F-05：tab 缺失时显式回到默认 interface 分区（同路由跳裸 /settings
+  // 时不再保持上一次的分区，与“缺失值仍默认”口径一致）；非法值仍忽略，
+  // 保持当前分区不动。
+  else if (tab == null) activeTab.value = 'interface'
+}
+
 onMounted(async () => {
+  // F-06：依赖横幅深链 ?tab=dependencies 落到「运行依赖」分区；
+  // 非法值忽略，保持默认 interface 分区。
+  applyTabFromQuery()
+  // R4-F-02：只在 onMounted 读一次 query 时，已在设置页内再跳
+  // /settings?tab=…（同路由、组件复用）不会重挂载，tab 切不过去；
+  // 监听 query，后续深链与前进/后退同样生效。非法值仍忽略。
+  watch(() => route.query.tab, applyTabFromQuery)
   try {
     await Promise.all([refreshHealth(), loadTools(), loadStoragePolicy(), loadAudit()])
     const r = await api.rules()
@@ -317,6 +346,10 @@ onMounted(async () => {
         </select>
       </div>
       <InterfacePreferences />
+      <div class="card card-body mb-16">
+        <p class="tool-help">首次启动的新手引导（依赖检查与示例试跑）只在第一次打开时自动出现。</p>
+        <button class="btn sm" type="button" @click="resetOnboarding">重新显示新手引导</button>
+      </div>
     </section>
 
     <section v-show="activeTab === 'dependencies'" id="settings-panel-dependencies"
@@ -334,7 +367,7 @@ onMounted(async () => {
           </div>
           <p class="dep-note" :class="{ warn: missingDeps.length }">
             {{ missingDeps.length
-              ? '缺少 ' + missingDeps.map(dep => dep.label).join('、') + '，相关功能受限，可在下方手动指定路径。'
+              ? '缺少 ' + missingDeps.map(dep => dep.label).join('、') + '，相关功能受限，可在下方手动指定路径。也可以点“一键安装缺失依赖”通过 WinGet 安装（需要联网）。'
               : '依赖全部就绪：抓包分析、视频预览与实时采集均可用。' }}
           </p>
           <div class="dep-meta">
@@ -439,6 +472,10 @@ onMounted(async () => {
             <b>{{ storagePolicy.disk_budget_mb }}</b> MB
             <span v-if="'keep_uploads' in storagePolicy"> · 原始抓包{{ storagePolicy.keep_uploads ? '保留' : '不保留（清理时删除）' }}</span>。
             自动清理在服务启动与每次分析后触发。
+          </p>
+          <!-- D-06：KEEP_TASKS=0 醒目提示——刚完成的任务本次不删，下次触发仍会删。 -->
+          <p v-if="storagePolicy.keep_tasks === 0" class="tool-warn" role="status">
+            不保留历史已开启：刚完成的任务本次不删，下次自动清理触发时仍会删（只留数据库里的统计结果）。如需保留本次结果，请在下次清理触发前导出报告。
           </p>
           <router-link to="/tasks" class="btn sm">去任务列表查看将被清理的任务</router-link>
         </div>

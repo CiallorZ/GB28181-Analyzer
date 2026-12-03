@@ -388,6 +388,9 @@ if(props.embedded && items.value[0])openPacket(items.value[0])
           <div v-if="listLoading" class="loading-state bare" role="status">
             <div class="state-illustration" aria-hidden="true"><span class="spin"></span></div>
             <p class="state-title">读取中…</p>
+            <!-- R3-P2-16：非嵌入视图单次拉 50,000 行，大任务首屏等待长；
+                 先给一句明确的加载提示（分段预取改动面大，见差距清单后续方案）。 -->
+            <p v-if="!embedded" class="state-detail">单次最多读取 50,000 行，大任务可能需要几秒。</p>
           </div>
           <div v-else-if="!visiblePackets.length && !err" class="empty-state bare">
             <div class="state-illustration" aria-hidden="true"><AppIcon name="info" /></div>

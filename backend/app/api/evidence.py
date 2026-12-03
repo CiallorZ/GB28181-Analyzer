@@ -61,21 +61,67 @@ def topology(task_id: int, db: Session = Depends(get_db)):
 
 @router.get('/tasks/{task_id}/nat-topology')
 def nat_topology(task_id: int, db: Session = Depends(get_db)):
-    """SDP 声明地址 vs RTP 实际流向的任务级拓扑摘要（只读）。"""
+    """SDP 声明地址 vs RTP 实际流向的任务级拓扑摘要（只读）。
+
+    R4（R3-P2-26）：之前全量拉三张表（SIP 消息含大正文、全部媒体流、
+    全部会话 ORM）。summarize 只读少量字段，改瘦身查询，输出与之前
+    完全一致：
+    - 会话：只取 summarize 读到的 7 列；
+    - 媒体流：每会话只取 packet_count 最大的一条（summarize 只用
+      primary 流；并列时取 id 最小，与 Python max 取首个最大一致），
+      无会话归属的流本来就匹配不到任何会话，直接排除；
+    - SIP 消息：只取带 SDP 连接地址的消息（_first_sdp 只认这类，
+      其余消息对输出没有任何影响），且只取用到的列。注意 packet 列
+      保持与之前一致：SipMessage 的列名是 packet_id，summarize 读
+      的 packet_number 在 ORM 上本就是 None，这里同样不取，别名也不加。
+    """
     if not db.get(AnalysisTask, task_id):
         raise HTTPException(404, '任务不存在')
     sessions = db.execute(
-        select(BusinessSession).where(BusinessSession.task_id == task_id)
+        select(BusinessSession.id, BusinessSession.call_ids,
+               BusinessSession.device_id, BusinessSession.channel_id,
+               BusinessSession.session_type, BusinessSession.initiator_ip,
+               BusinessSession.receiver_ip)
+        .where(BusinessSession.task_id == task_id)
         .order_by(BusinessSession.start_time, BusinessSession.id)
-    ).scalars().all()
+    ).mappings().all()
+    # mappings() 给的是 RowMapping，不是 dict；summarize 的 _value 只认
+    # dict 或属性访问，转成真 dict 再传。
+    sessions = [dict(row) for row in sessions]
+    ranked = (
+        select(
+            MediaStream.id, MediaStream.session_id, MediaStream.source_ip,
+            MediaStream.source_port, MediaStream.destination_ip,
+            MediaStream.destination_port, MediaStream.ssrc,
+            MediaStream.payload_type, MediaStream.transport,
+            MediaStream.packet_count,
+            func.row_number().over(
+                partition_by=MediaStream.session_id,
+                order_by=(MediaStream.packet_count.desc(),
+                          MediaStream.id)).label('rn'))
+        .where(MediaStream.task_id == task_id,
+               MediaStream.session_id.is_not(None))
+    ).subquery()
     streams = db.execute(
-        select(MediaStream).where(MediaStream.task_id == task_id)
-        .order_by(MediaStream.id)
-    ).scalars().all()
+        select(ranked.c.id, ranked.c.session_id, ranked.c.source_ip,
+               ranked.c.source_port, ranked.c.destination_ip,
+               ranked.c.destination_port, ranked.c.ssrc,
+               ranked.c.payload_type, ranked.c.transport,
+               ranked.c.packet_count)
+        .where(ranked.c.rn == 1)
+    ).mappings().all()
+    streams = [dict(row) for row in streams]
     messages = db.execute(
-        select(SipMessage).where(SipMessage.task_id == task_id)
+        select(SipMessage.id, SipMessage.session_id, SipMessage.call_id,
+               SipMessage.timestamp, SipMessage.sdp, SipMessage.packet_id,
+               SipMessage.source_ip)
+        .where(
+            SipMessage.task_id == task_id,
+            func.json_extract(SipMessage.sdp, '$.connection_address')
+            .is_not(None))
         .order_by(SipMessage.timestamp, SipMessage.id)
-    ).scalars().all()
+    ).mappings().all()
+    messages = [dict(row) for row in messages]
     return topology_service.summarize(sessions, streams, messages)
 
 
@@ -126,7 +172,13 @@ def stream_capture(stream_id: int, db: Session = Depends(get_db)):
     proto = stream.transport.lower()
     if proto not in ('tcp', 'udp'):
         raise HTTPException(422, '不支持的传输协议')
-    src, dst = ipaddress.ip_address(stream.source_ip), ipaddress.ip_address(stream.destination_ip)
+    # R3-P2-07：脏 IP（如旧库迁移残留）直接 422，不让 ValueError
+    # 穿出变成 500 纯文本；R3-P1-01 的通用 handler 是第二道兜底。
+    try:
+        src, dst = (ipaddress.ip_address(stream.source_ip),
+                    ipaddress.ip_address(stream.destination_ip))
+    except ValueError as exc:
+        raise HTTPException(422, '媒体端点地址无效') from exc
     ip = 'ip' if src.version == 4 else 'ipv6'
     expr = (f'{ip}.src == {src} && {ip}.dst == {dst} && '
             f'{proto}.srcport == {stream.source_port} && {proto}.dstport == {stream.destination_port}')

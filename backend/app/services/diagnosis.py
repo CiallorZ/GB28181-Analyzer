@@ -582,13 +582,27 @@ def _check_signal(sessions: list, messages: list,
         # SIP-003 失败响应
         if signal_status == 'failed':
             code = s.get('final_code')
+            # M-09：3xx/487 不是“被拒绝”——重定向与主叫取消各有文案，
+            # signal_status 仍为 failed（见 _judge_signal），只修正结论措辞。
+            if code and 300 <= code < 400:
+                sip003_title = '点播被重定向（SIP %s）' % code
+                sip003_desc = ('设备 %s 的 INVITE 返回 %s，对端要求重定向'
+                               '到另一地址，本次点播未跟进。'
+                               % (dev or '未知', code))
+            elif code == 487:
+                sip003_title = '点播被取消（SIP 487）'
+                sip003_desc = ('设备 %s 的 INVITE 在建立前被主叫取消'
+                               '（487），不是对端拒绝。' % (dev or '未知'))
+            else:
+                sip003_title = '点播被拒绝（SIP %s）' % (code or '错误响应')
+                sip003_desc = ('设备 %s 的 INVITE 返回 %s，点播未建立。'
+                               % (dev or '未知', code or '非 2xx 响应'))
             out.append(Diagnostic(
                 rule_id='SIP-003',
                 severity=CRITICAL,
                 evidence_level=CONFIRMED,
-                title='点播被拒绝（SIP %s）' % (code or '错误响应'),
-                description=('设备 %s 的 INVITE 返回 %s，点播未建立。'
-                             % (dev or '未知', code or '非 2xx 响应')),
+                title=sip003_title,
+                description=sip003_desc,
                 session_id=sid, device_id=dev,
                 timestamp=s.get('start_time'),
                 evidence={'final_code': code},
