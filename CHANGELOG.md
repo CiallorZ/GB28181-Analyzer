@@ -14,6 +14,7 @@
 - 分析引擎 SIP-004 误判修复（R6 第 6 点）：「重复 SIP 请求」判定改为只有同一 CSeq 出现多份、且 Via 分支或 Call-ID 不同才报；CSeq 递增的先后请求（注册鉴权 401 后重发、查询、云台控制、检索、目录分片推送、re-INVITE）属正常事务序列，不再报；CSeq 缺失时按不报处理（宁可漏报）。诊断证据只统计命中的副本，文案同步写明「CSeq 相同」与「CSeq 递增属正常序列」。新增 10 个回归测试：五类正常流程 + re-INVITE 全部 0 诊断、结论 healthy；真阳性对照（同 CSeq 换分支、REGISTER 32 秒无响应、孤 200 OK）报警行为不变。
 
 - 验证（本轮实测）：后端 pytest 711 passed / 5 skipped（1 条已知 StarletteDeprecationWarning）、ruff clean；前端 ESLint 0、Vitest 346 passed、vite build 通过、首屏同步 JS 98.3 KB（gzip，目标 100 KB、硬门禁 110 KB）；窄屏未重跑（版本号改动不碰布局，沿用 v18 结论）。
+
 ## [1.8.1] - 2026-12-03
 
 ### 热修复：Windows 启动崩溃
