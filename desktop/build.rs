@@ -28,6 +28,14 @@ fn main() {
             parts.next().unwrap_or(0),
         );
         let icon = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("icons/icon.ico");
+        // .rc 文件里的引号字符串把反斜杠当转义符：Windows 绝对路径
+        // D:\a\... 里的 \a 会被当成响铃转义，rc.exe 就会报 RC2135 找不到文件
+        //（PR #28 的 CI 就是这么倒的）。winres 的 escape_string 也是这么处理
+        // 的：反斜杠写成双反斜杠。Linux/macOS 路径没有反斜杠，不受影响。
+        let icon = icon
+            .to_str()
+            .expect("icon path is not valid UTF-8")
+            .replace('\\', "\\\\");
         let rc = format!(
             "#pragma code_page(65001)\n\
              1 VERSIONINFO\n\
@@ -54,7 +62,6 @@ fn main() {
              }}\n\
              }}\n\
              1 ICON \"{icon}\"\n",
-            icon = icon.to_str().expect("icon path is not valid UTF-8"),
         );
         let out_dir = std::env::var("OUT_DIR").expect("OUT_DIR is not set");
         let rc_path = std::path::Path::new(&out_dir).join("icon.rc");
