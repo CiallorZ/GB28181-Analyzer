@@ -508,12 +508,25 @@
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   }
 }
+/* 点播交互示意放在 instrument-grid 里时占满两列，去掉自身外边距。 */
+.station :deep(.instrument-grid > .scope) {
+  grid-column: 1 / -1;
+  margin: 0;
+  align-self: stretch;
+}
 @media (max-width: 1450px) {
   .withRail .readings i {
     display: none;
   }
   .context {
     gap: 9px;
+  }
+}
+/* 读数区 6 列只在 ≥1401px 宽屏保留；1400px 以下先收到 4 列，
+   再按 1080px → 3 列、760px → 2 列逐级收，避免 6 列直接跳 3 列。 */
+@media (max-width: 1400px) {
+  .readings {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 }
 @media (max-width: 1080px) {
@@ -610,9 +623,6 @@
 }
 .station .video-facts :deep(.vp) {
   align-self: start;
-}
-.station :deep(.diagram-stage) {
-  min-width: 460px;
 }
 .station :deep(.embedded .tri-pane) {
   flex: none;
