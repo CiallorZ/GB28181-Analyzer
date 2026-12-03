@@ -70,6 +70,7 @@ export function isFailureMessage(m) {
 import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 
 import { usePacketReplay } from '../utils/usePacketReplay'
+import { dialogStateForMessage } from '../utils/sipPhases'
 
 const props = defineProps({
   messages: { type: Array, default: () => [] },
@@ -82,11 +83,16 @@ const emit = defineEmits(['select'])
 const svgContainer = ref(null)
 const viewport = ref(null)
 const viewportWidth = ref(700)
-const laneWidth = computed(() => Math.max(viewportWidth.value, 220 + (parties.value.length - 1) * 162))
+// 窄屏紧凑车道：视口 < 520px 时收窄车道间距与端点卡片，让两方时序在 390px
+// 视口内不用横向滚动；三方以上仍在 .ladder-scroll 内横向滚动（有界容器）。
+const compactLanes = computed(() => viewportWidth.value < 520)
+const lanePad = computed(() => compactLanes.value ? 64 : 110)
+const laneStep = computed(() => compactLanes.value ? 132 : 162)
+const laneWidth = computed(() => Math.max(viewportWidth.value, lanePad.value * 2 + (parties.value.length - 1) * laneStep.value))
 let resize
 onMounted(() => {
   resize = new ResizeObserver(([entry]) => {
-    viewportWidth.value = Math.max(460, Math.floor(entry.contentRect.width))
+    viewportWidth.value = Math.max(0, Math.floor(entry.contentRect.width))
   })
   resize.observe(viewport.value)
 })
@@ -106,6 +112,16 @@ const zoom = ref(1)
 const density = ref(36)
 const FIRST_ROW = 72
 const { index, playing, reduced, play, pause, select } = usePacketReplay(() => props.messages.length)
+
+// 回放当前帧说明：方法/响应 + 方向（点播方/被点播方）+ 会话状态；
+// 只描述当前这一条消息，不推断整段历史（结论口径不动）。
+const replayCaption = computed(() => {
+  const msg = props.messages[index.value]
+  if (!msg) return ''
+  const partyLabel = (ip) => parties.value.find(p => p.ip === (ip || ''))?.label || '未知端点'
+  return `报文 ${index.value + 1} / ${props.messages.length} · ${styleOf(msg).label} · ` +
+    `${partyLabel(msg.source_ip)} → ${partyLabel(msg.destination_ip)} · ${dialogStateForMessage(msg)}`
+})
 
 // 消息集合变化时尽力保留原先选中项所在的页，避免视口跳回开头。
 watch(() => props.messages, (next, prev) => {
@@ -228,7 +244,7 @@ function laneX(ip, list) {
   const i = list.findIndex(p => p.ip === (ip || ''))
   if (i < 0) return laneWidth.value / 2
   if (list.length === 1) return laneWidth.value / 2
-  const pad = 110
+  const pad = lanePad.value
   return pad + i * ((laneWidth.value - pad * 2) / (list.length - 1))
 }
 
@@ -278,18 +294,23 @@ function buildSvg(msgs, start, interactive) {
       <path d="M0,0 L10,5 L0,10 z" fill="var(--text-4)"/></marker>
   </defs>`)
 
-  // 参与方立柱 + 头部卡片
+  // 参与方立柱 + 头部卡片（窄屏紧凑：卡片 152px → 120px，地址截得更短）
+  const cardHalf = compactLanes.value ? 60 : 76
+  const addrMax = compactLanes.value ? 16 : 20
   list.forEach(p => {
     const x = laneX(p.ip, list)
     out.push(`<line x1="${x}" y1="49" x2="${x}" y2="${H - 20}"
       stroke="var(--line-2)" stroke-width="1" stroke-dasharray="4 4" opacity=".9"/>`)
-    out.push(`<rect x="${x - 76}" y="8" width="152" height="38" rx="8"
+    out.push(`<rect x="${x - cardHalf}" y="8" width="${cardHalf * 2}" height="38" rx="8"
       fill="var(--surface-2)" stroke="var(--line-2)" stroke-width="1"/>`)
-    out.push(`<circle cx="${x - 53}" cy="21" r="3" fill="${p.color}"/>`)
+    out.push(`<circle cx="${x - cardHalf + 23}" cy="21" r="3" fill="${p.color}"/>`)
     out.push(`<text x="${x + 4}" y="24" text-anchor="middle"
-      fill="var(--text)" font-size="13" font-weight="600">${esc(p.label)}</text>`)
+      fill="var(--text)" font-size="${compactLanes.value ? 12 : 13}" font-weight="600">${esc(p.label)}</text>`)
+    const addr = p.address.length > addrMax
+      ? p.address.slice(0, 7) + '…' + p.address.slice(-(addrMax - 8))
+      : p.address
     out.push(`<text x="${x}" y="38" text-anchor="middle"
-      fill="var(--text-3)" font-size="11.5" font-family="monospace"><title>${esc(p.address || '地址缺失')}</title>${esc(p.address.length > 20 ? p.address.slice(0, 9) + '…' + p.address.slice(-10) : p.address || '地址缺失')}</text>`)
+      fill="var(--text-3)" font-size="${compactLanes.value ? 10.5 : 11.5}" font-family="monospace"><title>${esc(p.address || '地址缺失')}</title>${esc(addr || '地址缺失')}</text>`)
   })
 
   // 消息行（仅当前页）
@@ -439,7 +460,7 @@ function onWheel(e) {
   <div class="ladder-wrap" @wheel="onWheel">
     <div class="ladder-tools"><select v-model.number="density" class="inp sm" aria-label="信令行高"><option :value="26">紧凑</option><option :value="36">标准</option><option :value="48">详细</option></select>
       <button v-if="messages.length" class="btn xs" @click="playing ? pause() : play()">{{playing?'暂停回放':'回放信令'}}</button>
-      <span v-if="messages.length" class="lt-hint">报文 {{index+1}} / {{messages.length}} · 等间隔演示</span>
+      <span v-if="messages.length" class="lt-hint" aria-live="polite">{{ replayCaption }} · 示意等间隔，非真实时间</span>
       <button v-if="failures.length" class="btn xs" @click="nextFailure">定位失败响应 · {{ failures.length }}</button>
       <span class="lt-hint">Ctrl + 滚轮缩放</span>
       <span class="spacer"></span>
@@ -549,7 +570,7 @@ function onWheel(e) {
     linear-gradient(90deg, var(--grid-line) 1px, transparent 1px);
   background-size: 40px 40px;
 }
-.ladder-scroll > div { min-width: 460px; }
+.ladder-scroll > div { min-width: 0; }
 .ladder-tip { display: none; }
 .ladder-scroll :deep(.hit:focus-visible) { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 .ladder-scroll :deep(.hit:hover) { fill: var(--surface-3); fill-opacity: .28; }

@@ -1475,8 +1475,9 @@ def _observations(sessions, streams, messages, capture_end):
         if all(v is not None and v != '' for v in key):
             (requests if msg.get('is_request') else responses)[key].append(msg)
         # 重复请求分组：同一方向 + 同一方法 + 同一会话/Call-ID。
-        # 事务标识（Via 分支 / Call-ID）相同的副本属于重传，
-        # 标识不同的副本说明请求被重新发起过。
+        # 事务标识（Via 分支 / Call-ID）相同的副本属于重传；
+        # 标识不同且 CSeq 也相同时才是请求被重新发起过
+        # （CSeq 递增的先后请求是正常事务序列，下游按 CSeq 分组排除）。
         if msg.get('is_request') and method and method.upper() != 'ACK':
             endpoints = (msg.get('source_ip'), msg.get('source_port'),
                          msg.get('destination_ip'), msg.get('destination_port'))
@@ -1490,31 +1491,56 @@ def _observations(sessions, streams, messages, capture_end):
     for dkey in sorted(dup_groups, key=lambda k: (k[0], str(k[1]), str(k[2]))):
         method, endpoints, session_id = dkey
         copies = dup_groups[dkey]
-        # 同一 Call-ID 内出现不同 Via 分支，或同一会话内出现不同 Call-ID：
-        # 都不是同一事务的重传，而是请求被重新发起。
-        by_call = defaultdict(set)
+        # 同一 CSeq 的请求被重新发起，才算"重复请求"。
+        # CSeq 是同一 Dialog 内区分先后事务的序号：REGISTER 摘要鉴权
+        # （401 后重发）、REGISTER 刷新、Keepalive、云台控制、目录分片
+        # 推送、re-INVITE 等正常流程都会沿用同一 Call-ID、换新 Via 分支、
+        # 递增 CSeq 重新发请求；只看分支/Call-ID 不同就报"重复请求"，
+        # 会把这些正常序列全误报成 warning，连标准鉴权流程都中招。
+        # 只有同一 CSeq 出现多份、且分支或 Call-ID 不同，才是同一事务
+        # 被重新发起（CSeq 未递增却换了事务标识），值得怀疑。
+        # CSeq 缺失时无法确认是否同一事务，按不报处理，宁可漏报。
+        by_cseq: dict = defaultdict(list)
         for msg in copies:
-            by_call[msg.get('call_id')].add(msg.get('via_branch'))
-        same_call_new_branch = any(len(branches) > 1 for branches in by_call.values())
-        same_session_new_call = (session_id is not None
-                                  and len(by_call) > 1)
-        if len(copies) < 2 or not (same_call_new_branch or same_session_new_call):
+            cseq = msg.get('cseq_number')
+            if cseq is not None:
+                by_cseq[cseq].append(msg)
+        qualifying: list = []
+        for cseq_copies in by_cseq.values():
+            if len(cseq_copies) < 2:
+                continue
+            by_call = defaultdict(set)
+            for msg in cseq_copies:
+                by_call[msg.get('call_id')].add(msg.get('via_branch'))
+            same_call_new_branch = any(len(branches) > 1
+                                       for branches in by_call.values())
+            same_session_new_call = (session_id is not None
+                                     and len(by_call) > 1)
+            if same_call_new_branch or same_session_new_call:
+                qualifying.extend(cseq_copies)
+        if len(qualifying) < 2:
             continue
         yield Diagnostic(
             rule_id='SIP-004', severity=WARNING, evidence_level=SUSPECTED,
             title='同一通道出现重复 SIP 请求（事务标识不同）',
-            description=('同一方向、同一 %s 请求出现 %d 份副本，但 Via 分支或 Call-ID 不同：'
-                         '这不是同一事务的重传，而是请求被重新发起，'
+            description=('同一方向、同一 %s 请求出现 %d 份副本，CSeq 相同'
+                         '（%s），但 Via 分支或 Call-ID 不同：'
+                         '这不是同一事务的重传，而是同一事务被重新发起，'
                          '可能造成对端重复建立会话。'
-                         '若为同一会话内的合法再邀请，CSeq 会不同，可据此排除。'
-                         % (method, len(copies))),
-            session_id=session_id, timestamp=copies[0].get('timestamp'),
-            related_packet_ids=_packet_ids(copies),
+                         'CSeq 递增的先后请求属正常事务序列，不在此列。'
+                         % (method, len(qualifying),
+                            '、'.join(str(c) for c in sorted(
+                                {m.get('cseq_number') for m in qualifying
+                                 if m.get('cseq_number') is not None})))),
+            session_id=session_id, timestamp=qualifying[0].get('timestamp'),
+            related_packet_ids=_packet_ids(qualifying),
             evidence={'kind': 'duplicate', 'method': method,
-                      'observations': len(copies), 'endpoints': list(endpoints),
-                      'via_branches': sorted({b for b in by_call.values() for b in b if b}),
-                      'call_ids': sorted({c for c in by_call if c}),
-                      'cseq_numbers': sorted({m.get('cseq_number') for m in copies
+                      'observations': len(qualifying), 'endpoints': list(endpoints),
+                      'via_branches': sorted({m.get('via_branch') for m in qualifying
+                                                if m.get('via_branch')}),
+                      'call_ids': sorted({c for c in
+                                          (m.get('call_id') for m in qualifying) if c}),
+                      'cseq_numbers': sorted({m.get('cseq_number') for m in qualifying
                                               if m.get('cseq_number') is not None})},
         )
 

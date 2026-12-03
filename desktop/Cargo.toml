@@ -1,6 +1,6 @@
 [package]
 name = "gb28181-desktop"
-version = "1.8.1"
+version = "1.9.0"
 edition = "2021"
 publish = false
 
@@ -12,3 +12,12 @@ crate-type = ["cdylib"]
 # lib.rs 中的 Annex-B 扫描函数是纯 Rust，可跨平台构建 cdylib。
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_Controls_Dialogs", "Win32_System_JobObjects", "Win32_Security", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+
+# R6 图标：把 desktop/icons/icon.ico 嵌进桌面壳 exe。
+# 故意不用 [target.'cfg(windows)'.build-dependencies]：
+# target 限定的构建依赖按目标解析，Linux 机上
+# build.rs 编译时就找不到 winres（E0433）。
+# winres 本身是纯 Rust，各平台都能编译；
+# 真正的平台判断在 build.rs 里用 CARGO_CFG_WINDOWS（目标）做。
+[build-dependencies]
+winres = "0.1"

@@ -378,6 +378,12 @@ onUnmounted(() => {
   border-radius: var(--radius-sm); background: transparent; color: var(--text-2);
   text-align: start; font: inherit; font-size: var(--fs-body); white-space: nowrap;
 }
+/* 图标激活反馈：当前页图标描边加粗（字重 650 附近取 2px），不另出填充版；
+   按下时图标缩到 0.96、150ms ease-out（.app-icon 自带 transition）。 */
+.sidebar :is(.current, .router-link-exact-active) .app-icon { stroke-width: 2; }
+.sidebar :is(a, button):active:not(:disabled) .app-icon { transform: scale(.96); }
+.nav-setting:active:not(:disabled) { transform: scale(.96); }
+.nav-setting { transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease), border-color var(--dur) var(--ease), transform 150ms ease-out; }
 .sidebar .app-icon { flex: none; width: 16px; height: 16px; }
 .sidebar :is(a, button):hover { background: var(--surface-3); text-decoration: none; }
 .sidebar :is(.current, .router-link-exact-active) { color: var(--brand-lt); background: var(--bg-selected); border-inline-start-color: var(--color-data-primary); }
@@ -445,12 +451,17 @@ onUnmounted(() => {
   .bar-task, .tool-status { display: none; }
 }
 .route-surface { min-width:0; }
-.route-slide-enter-active { transition: opacity var(--dur) var(--ease), translate var(--dur) var(--ease-out); }
-.route-slide-leave-active { transition: opacity var(--dur-xs) var(--ease); }
-.route-slide-enter-from { translate: 0 8px; }
-.route-slide-enter-from, .route-slide-leave-to { opacity: 0; }
+/* 路由切换：进入 250ms ease-out（opacity + 4px blur + 8px 上移，页面过渡位移
+   取 8px），退出 150ms、比进入短（opacity + 4px blur + 固定 -12px 上移）。
+   只动 opacity / translate / filter，不用 transition: all。仍不同时等离场
+   （不用 mode="out-in"，见模板注释：后台标签页 transitionend 可能被节流）。 */
+.route-slide-enter-active { transition: opacity 250ms var(--ease-out), translate 250ms var(--ease-out), filter 250ms var(--ease-out); }
+.route-slide-leave-active { transition: opacity 150ms var(--ease), translate 150ms var(--ease), filter 150ms var(--ease); }
+.route-slide-enter-from { opacity: 0; translate: 0 8px; filter: blur(4px); }
+.route-slide-leave-to { opacity: 0; translate: 0 -12px; filter: blur(4px); }
 @media (prefers-reduced-motion: reduce) {
   .route-slide-enter-active, .route-slide-leave-active { transition: none; }
+  .route-slide-enter-from, .route-slide-leave-to { filter: none; }
 }
 .sidebar { background: var(--bg-2); padding: 10px 8px; }
 .nav-group { border-top:0; padding-block:9px; }

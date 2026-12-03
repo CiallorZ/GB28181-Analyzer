@@ -55,12 +55,18 @@ button:is(:hover,:focus-visible):enabled .rail { background:var(--brand-lt); ani
 .flow-stages strong { margin:3px 0; font-size:var(--fs-display); font-variant-numeric:tabular-nums; }
 .stage-detail { padding-right:12px; }
 .stage-action { margin-top:auto; padding-top:12px; color:var(--brand-lt); font-size:var(--fs-sm); }
-@media(max-width:680px) {
+/* 流程图 4 列只在宽屏保留；1080px 以下先收到 2 列（横向连接线隐藏，
+   纵向排布不断），560px 以下再改单列纵向时间线，避免 4 列直接跳 1 列。 */
+@media(max-width:1080px) {
+  .flow-stages { grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+  .flow-stages .rail { display:none; }
+}
+@media(max-width:560px) {
   .flow-stages { grid-template-columns:1fr; }
   .flow-stages button { position:relative; padding:0 0 16px 40px; }
   .stage-top { position:absolute; inset:0 auto 0 0; width:32px; flex-direction:column; }
   .stage-index { flex:none; }
-  .rail { width:1px; margin:4px 0; }
+  .flow-stages .rail { display:block; width:1px; margin:4px 0; }
   .stage-label { margin:0; }
   .stage-action { padding-top:4px; }
 }

@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { api } from '../api/client'
 import { useTaskStore } from '../stores/task'
 import SipLadder from './SipLadder.vue'
+import PlaybackIllustration from './PlaybackIllustration.vue'
 import LinkVerdict from './LinkVerdict.vue'
 import VideoPlayer from './VideoPlayer.vue'
 import MetricScope from './MetricScope.vue'
@@ -342,6 +343,9 @@ watch(filtered, (items) => {
             >
           </div>
         </section>
+        <!-- 点播交互示意：规范流程的示意图（非本次抓包时序），接在真实信令时序图
+             之后；只有解析出会话时才出现，无会话的任务不展示。 -->
+        <PlaybackIllustration v-if="sessions.length" />
         <section class="instrument">
           <header>
             <h2>媒体质量分析</h2>

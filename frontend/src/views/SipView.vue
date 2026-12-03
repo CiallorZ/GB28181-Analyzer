@@ -464,7 +464,7 @@ onMounted(() => {
   padding: 10px 13px;
   border-bottom: 1px solid var(--line);
   cursor: pointer;
-  transition: .13s;
+  transition: background-color 130ms ease;
 }
 .sess:hover { background: var(--surface-2); }
 .sess.on {
@@ -490,6 +490,17 @@ onMounted(() => {
   display: flex; gap: 0;
   overflow-x: auto; padding: 16px 8px 12px;
 }
+/* 窄屏阶段条：6 个阶段横排在 390px 下放不下，改纵向时间线——
+   每行“圆点 + 名称 + 时间 + 间隔”，不横向滚动。
+   选择器带 .phase-strip 前缀，优先级高于后面的基础规则。 */
+@media (max-width: 680px) {
+  .phase-strip { flex-direction: column; overflow-x: visible; padding: 12px 14px; }
+  .phase-strip .ph { flex-direction: row; align-items: baseline; min-width: 0; gap: 8px; padding: 2px 0; }
+  .phase-strip .ph-node { width: 14px; flex: none; height: auto; align-self: stretch; align-items: flex-start; }
+  .phase-strip .ph-dot { margin-top: 3px; }
+  .phase-strip .ph-line { top: 13px; left: 50%; width: 1.5px; height: calc(100% - 11px); margin-left: -0.75px; }
+  .phase-strip .ph-time { margin-left: auto; }
+}
 .ph {
   flex: 1; min-width: 88px;
   display: flex; flex-direction: column;
@@ -507,7 +518,7 @@ onMounted(() => {
   border: 2px solid var(--surface);
   box-shadow: 0 0 0 1.5px var(--text-4);
   z-index: 2;
-  transition: all .2s;
+  transition: background-color 200ms ease, box-shadow 200ms ease;
 }
 .ph.info .ph-dot { background: var(--info); box-shadow: 0 0 0 1.5px var(--info); }
 .ph.ok .ph-dot { background: var(--color-data-primary); box-shadow: 0 0 0 1.5px var(--color-data-primary); }

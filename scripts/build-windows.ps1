@@ -10,6 +10,10 @@ $root = Split-Path -Parent $PSScriptRoot
 $output = Join-Path $root 'build/windows'
 $frontend = Join-Path $root 'frontend'
 $name = 'GB28181-Analyzer'
+# R6 图标：两个自产 exe 同用这个图标。
+# 桌面壳 exe 的图标由 Rust 构建脚本（desktop/build.rs，winres）嵌入，
+# 这里的 --icon 只给 PyInstaller 引擎 AnalyzerEngine.exe 用。
+$icon = Join-Path $root 'desktop/icons/icon.ico'
 $variant = if ($BrowserOnly) { 'browser' } else { 'desktop' }
 
 Push-Location $root
@@ -36,6 +40,11 @@ try {
         throw "Build requires PyInstaller 6.19.0 (found $pyinstallerVersion). See docs/RELEASE.md §5."
     }
 
+    # R6 图标：图标文件不在就响亮失败，不让打包默默产出无图标的 exe。
+    if (!(Test-Path -LiteralPath $icon)) {
+        throw "Application icon missing: $icon."
+    }
+
     npm.cmd --prefix $frontend ci --no-audit --no-fund
     if ($LASTEXITCODE -ne 0) { throw 'Frontend dependency install failed.' }
     npm.cmd --prefix $frontend run build
@@ -43,6 +52,7 @@ try {
 
     $packArgs = @(
         '--noconfirm', '--clean', '--noupx', '--onedir', '--console',
+        '--icon', $icon,
         '--name', 'AnalyzerEngine', '--paths', "$root/backend",
         '--hidden-import', 'uvicorn.loops.asyncio',
         '--hidden-import', 'uvicorn.protocols.http.h11_impl',

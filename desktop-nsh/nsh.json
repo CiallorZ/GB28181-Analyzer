@@ -1,8 +1,9 @@
 {
   "name": "GB28181 Analyzer",
   "id": "dev.gb28181.analyzer",
-  "version": "1.8.1",
+  "version": "1.9.0",
   "build": 1,
+  "icon": "icon.png",
   "capabilities": {
     "windows": true,
     "application": true,

@@ -27,6 +27,29 @@ def free_port():
         probe.bind(('127.0.0.1', 0))
         return probe.getsockname()[1]
 
+def assert_has_icon(exe):
+    """EXE 必须嵌有图标资源（RT_GROUP_ICON id 1），
+    否则资源管理器里显示未知图标。
+
+    两个打包器都把图标写成 id 1 的 RT_GROUP_ICON：
+    PyInstaller 6.19.0（utils/win32/icon.py：iconid 从 1 开始）与
+    winres 的 set_icon（默认 id "1"）。LOAD_LIBRARY_AS_DATAFILE 只读资源不执行。
+    """
+    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    LOAD_LIBRARY_AS_DATAFILE = 0x2
+    RT_GROUP_ICON = 14
+    kernel32.LoadLibraryExW.argtypes = [wintypes.LPCWSTR, wintypes.HANDLE, wintypes.DWORD]
+    kernel32.LoadLibraryExW.restype = wintypes.HMODULE
+    kernel32.FindResourceW.argtypes = [wintypes.HMODULE, wintypes.LPVOID, wintypes.LPVOID]
+    kernel32.FindResourceW.restype = wintypes.HANDLE
+    kernel32.FreeLibrary.argtypes = [wintypes.HMODULE]
+    handle = kernel32.LoadLibraryExW(str(exe), None, LOAD_LIBRARY_AS_DATAFILE)
+    assert handle, f'Cannot load {exe}'
+    try:
+        assert kernel32.FindResourceW(handle, 1, RT_GROUP_ICON), f'No icon resource in {exe}'
+    finally:
+        kernel32.FreeLibrary(handle)
+
 
 def expect_ready(base, process):
     deadline = time.monotonic() + 14
@@ -189,6 +212,15 @@ def smoke(archive, browser_only=False, run_analysis=False, desktop_window=False)
         root = Path(temp)
         with zipfile.ZipFile(archive) as bundle:
             bundle.extractall(root)
+        # R6 图标：两个自产 exe 必须嵌有图标资源。
+        # NSH 壳的图标不走 PE 资源断言：
+        # nsh package 在 Windows 打包时把它嵌进 exe、同时写出
+        # shell/nsh/icon.ico（运行时窗口/任务栏图标从这里读），
+        # 这里断言该文件存在。浏览器包没有桌面壳。
+        assert_has_icon(root / 'GB28181-Analyzer' / 'engine' / 'AnalyzerEngine.exe')
+        if not browser_only:
+            assert_has_icon(root / 'GB28181-Analyzer' / 'GB28181-Analyzer.exe')
+            assert (root / 'GB28181-Analyzer' / 'shell' / 'nsh' / 'icon.ico').is_file(), 'NSH shell icon.ico missing'
         exe = root / 'GB28181-Analyzer' / 'engine' / 'AnalyzerEngine.exe'
         version = subprocess.check_output([exe, '--version'], text=True, timeout=10).strip()
         port = free_port()
