@@ -1,4 +1,3 @@
-
 /** @vitest-environment jsdom */
 /* global process */
 // 菜单栏与箭头图标：单一图标体系——24 网格、描边 1.5px、只用 currentColor，
