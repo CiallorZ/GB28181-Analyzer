@@ -446,8 +446,26 @@ onMounted(() => { loadStorage(); loadTrend() })
 .trend-card .axis button[aria-pressed=true] { color: var(--brand-lt); background: var(--bg-selected); }
 .purge-preview { border-radius: 12px; box-shadow: var(--panel-shadow); }
 .sc-left { display:flex; align-items:center; gap:13px; flex:1 1 230px; min-width:0; }
-.task-list .table-scroll { overflow:auto; }
+.task-list .table-scroll { overflow:auto; overscroll-behavior:contain; }
 .task-list table { min-width:690px; }
+@media (max-width: 720px) {
+  /* 窄屏任务表改堆叠卡片（与工作台事件列表同款做法）：表头隐藏，
+     每行变一张卡，信息一列不少；min-width 随之取消，不再横向滚动。 */
+  .task-list table { min-width:0; }
+  .task-list .tbl thead { display:none; }
+  .task-list .tbl, .task-list .tbl tbody, .task-list .tbl tbody tr { display:block; width:auto; }
+  .task-list .tbl tbody tr { padding:8px 0; border-bottom:1px solid var(--line); }
+  .task-list .tbl tbody td { display:block; width:auto; height:auto; padding:2px 12px; border-bottom:0; }
+  .task-list .tbl tbody td:nth-child(1), .task-list .tbl tbody td:nth-child(3) { display:inline-block; }
+  .task-list .tbl tbody td:nth-child(4), .task-list .tbl tbody td:nth-child(5),
+  .task-list .tbl tbody td:nth-child(6), .task-list .tbl tbody td:nth-child(7) { display:inline-block; }
+  .task-list .tbl tbody td:nth-child(4)::before { content:'报文 '; color:var(--text-4); }
+  .task-list .tbl tbody td:nth-child(5)::before { content:'大小 '; color:var(--text-4); }
+  .task-list .tbl tbody td:nth-child(6)::before { content:'会话 '; color:var(--text-4); }
+  .task-list .tbl tbody td:nth-child(7)::before { content:'异常 '; color:var(--text-4); }
+  .task-list .tbl tbody td:nth-child(8)::before { content:'创建 '; color:var(--text-4); }
+  .task-list .tbl tbody td:nth-child(9) { padding-top:6px; }
+}
 .task-name { max-width:245px; }
 .task-file { display:flex; align-items:center; gap:8px; min-width:0; font-weight:650; }
 .task-file .app-icon { color:var(--brand-lt); }
