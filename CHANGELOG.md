@@ -7,14 +7,13 @@
 ### 第六轮迭代（分支 `rem/round-6-ux-fixes`，基底 main 2f11f9f）
 
 - Windows 便携包的 exe 终于有了程序图标（R6 第 1 点）：之前 `GB28181-Analyzer.exe`（Rust 桌面壳）与 `engine/AnalyzerEngine.exe`（PyInstaller 引擎）都没嵌图标，资源管理器里显示未知图标。现在桌面壳用 `winres`（`desktop/build.rs`，仅 Windows 目标）把 `desktop/icons/icon.ico` 嵌进 exe，引擎由 `build-windows.ps1` 传 `--icon`；NSH 壳（`shell/AnalyzerShell.exe`，运行中窗口/任务栏的图标）由 `desktop-nsh/nsh.json` 的 `icon` 键指定 `desktop-nsh/icon.png`（由 `desktop/icons/icon.ico` 的 256×256 图层 Lanczos 放大到 1024×1024 导出，与 exe 图标同款），`nsh package` 在 Windows 打包时嵌进 exe 并写出 `shell/nsh/icon.ico`。安装器不用改：`.iss` 的快捷方式与 `UninstallDisplayIcon` 都指向带图标的 exe，自动跟上。`smoke-windows.py` 新增断言：两个自产 exe 含 `RT_GROUP_ICON` 资源、桌面包含 `shell/nsh/icon.ico`，缺失即失败。注意：`desktop/icons/icon.ico` 本身是现成的正式应用图标（16–256 七种尺寸、32 位，与前端 `brand/analyzer.svg` 同款），未重画。图标嵌入只能在 Windows 打包/CI 里验证，本机 Linux VM 无法实测 exe 图标，待真机/CI 验证。
-- - 不同窗口大小下各模块缩放协调（R6 第 2 点）：SIP 阶段条 ≤680px 改纵向时间线、会话详情时序图去掉 460px 底宽下限、任务表 ≤720px 改堆叠卡片（表头隐藏、每行一张卡，9 列信息一列不少，报文/大小/会话/异常/创建前加小字标签）；读数区加 1400px 断点，6→4→3→2 逐级收；CaptureFlow 1080px 以下先收 2 列、560px 以下改单列纵向时间线。窄屏检查新增已完成任务的工作台瀑布截图，v18 18 张深/浅截图页面级溢出全 false、19/19 键盘行为断言通过。剩余 4 处宽表/宽图（点播示意 SVG、SIP 消息表、报文表、会话详情媒体流表）保留卡片内横向滚动，未改堆叠。
-  - - 工作台首页点播信令交互按 GB/T 28181-2016 §9.2.2.1 重做（R6 第 3 点）：新建 `frontend/src/utils/playbackPhases.js`，8 步端到端简化时序——INVITE（带 SDP s=Play、c=接收地址、y=SSRC）→100 Trying→180 Ringing（标可选）→200 OK（SDP Answer、y=SSRC）→ACK→RTP/PS→BYE→200 OK，每步含方向、会话状态与关键字段；组件内注明这是端到端简化示意，省去了 SIP 服务器与媒体服务器之间的三方呼叫控制中转。`PlaybackIllustration.vue` 按此重写并接入 `PrecisionWorkspace`（有会话时才出现，走异步 chunk，不进首屏）；`SipLadder` 回放说明改为当前帧实况。未改任何分析结论口径。
-    - - 菜单栏与箭头图标重画并加点击动效（R6 第 4 点）：home、history、codec、signal、wave、file、compare、settings 菜单图标与 back、forward、next、prev、down、open 箭头图标及 info、storage 全部按 24×24 网格、描边 1.5px、圆角端点与连接、只用 currentColor 重画；按下时图标缩 0.96（150ms ease-out），当前页图标描边加粗到 2px 作激活态。
-      - - 页面切换加过渡动画（R6 第 5 点）：进入 250ms ease-out（opacity + 4px blur + 8px 上移），退出 150ms、比进入短（opacity + 4px blur + 固定 -12px 上移），只动 opacity/translate/filter；减弱动效下无过渡、无模糊。
-        - - 分析引擎 SIP-004 误判修复（R6 第 6 点）：「重复 SIP 请求」判定改为只有同一 CSeq 出现多份、且 Via 分支或 Call-ID 不同才报；CSeq 递增的先后请求（注册鉴权 401 后重发、查询、云台控制、检索、目录分片推送、re-INVITE）属正常事务序列，不再报；CSeq 缺失时按不报处理（宁可漏报）。诊断证据只统计命中的副本，文案同步写明「CSeq 相同」与「CSeq 递增属正常序列」。新增 10 个回归测试：五类正常流程 + re-INVITE 全部 0 诊断、结论 healthy；真阳性对照（同 CSeq 换分支、REGISTER 32 秒无响应、孤 200 OK）报警行为不变。
-         
-          - - 验证（本轮实测）：后端 pytest 711 passed / 5 skipped（1 条已知 StarletteDeprecationWarning）、ruff clean；前端 ESLint 0、Vitest 346 passed、vite build 通过、首屏同步 JS 98.3 KB（gzip，目标 100 KB、硬门禁 110 KB）；窄屏未重跑（版本号改动不碰布局，沿用 v18 结论）。
-            - 
+- 不同窗口大小下各模块缩放协调（R6 第 2 点）：SIP 阶段条 ≤680px 改纵向时间线、会话详情时序图去掉 460px 底宽下限、任务表 ≤720px 改堆叠卡片（表头隐藏、每行一张卡，9 列信息一列不少，报文/大小/会话/异常/创建前加小字标签）；读数区加 1400px 断点，6→4→3→2 逐级收；CaptureFlow 1080px 以下先收 2 列、560px 以下改单列纵向时间线。窄屏检查新增已完成任务的工作台瀑布截图，v18 18 张深/浅截图页面级溢出全 false、19/19 键盘行为断言通过。剩余 4 处宽表/宽图（点播示意 SVG、SIP 消息表、报文表、会话详情媒体流表）保留卡片内横向滚动，未改堆叠。
+- 工作台首页点播信令交互按 GB/T 28181-2016 §9.2.2.1 重做（R6 第 3 点）：新建 `frontend/src/utils/playbackPhases.js`，8 步端到端简化时序——INVITE（带 SDP s=Play、c=接收地址、y=SSRC）→100 Trying→180 Ringing（标可选）→200 OK（SDP Answer、y=SSRC）→ACK→RTP/PS→BYE→200 OK，每步含方向、会话状态与关键字段；组件内注明这是端到端简化示意，省去了 SIP 服务器与媒体服务器之间的三方呼叫控制中转。`PlaybackIllustration.vue` 按此重写并接入 `PrecisionWorkspace`（有会话时才出现，走异步 chunk，不进首屏）；`SipLadder` 回放说明改为当前帧实况。未改任何分析结论口径。
+- 菜单栏与箭头图标重画并加点击动效（R6 第 4 点）：home、history、codec、signal、wave、file、compare、settings 菜单图标与 back、forward、next、prev、down、open 箭头图标及 info、storage 全部按 24×24 网格、描边 1.5px、圆角端点与连接、只用 currentColor 重画；按下时图标缩 0.96（150ms ease-out），当前页图标描边加粗到 2px 作激活态。
+- 页面切换加过渡动画（R6 第 5 点）：进入 250ms ease-out（opacity + 4px blur + 8px 上移），退出 150ms、比进入短（opacity + 4px blur + 固定 -12px 上移），只动 opacity/translate/filter；减弱动效下无过渡、无模糊。
+- 分析引擎 SIP-004 误判修复（R6 第 6 点）：「重复 SIP 请求」判定改为只有同一 CSeq 出现多份、且 Via 分支或 Call-ID 不同才报；CSeq 递增的先后请求（注册鉴权 401 后重发、查询、云台控制、检索、目录分片推送、re-INVITE）属正常事务序列，不再报；CSeq 缺失时按不报处理（宁可漏报）。诊断证据只统计命中的副本，文案同步写明「CSeq 相同」与「CSeq 递增属正常序列」。新增 10 个回归测试：五类正常流程 + re-INVITE 全部 0 诊断、结论 healthy；真阳性对照（同 CSeq 换分支、REGISTER 32 秒无响应、孤 200 OK）报警行为不变。
+
+- 验证（本轮实测）：后端 pytest 711 passed / 5 skipped（1 条已知 StarletteDeprecationWarning）、ruff clean；前端 ESLint 0、Vitest 346 passed、vite build 通过、首屏同步 JS 98.3 KB（gzip，目标 100 KB、硬门禁 110 KB）；窄屏未重跑（版本号改动不碰布局，沿用 v18 结论）。
 ## [1.8.1] - 2026-12-03
 
 ### 热修复：Windows 启动崩溃
