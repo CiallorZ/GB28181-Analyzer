@@ -10,7 +10,10 @@ import json
 import logging
 import os
 import re
-import resource
+try:
+    import resource
+except ImportError:  # Windows：resource 是 Unix 专属标准库，导入即失败
+    resource = None
 import time
 import uuid
 from typing import Literal
@@ -37,6 +40,13 @@ from ..schemas import task as S
 
 router = APIRouter(prefix='/tasks', tags=['tasks'])
 log = logging.getLogger('gb28181.tasks')
+
+
+def _peak_rss_kb() -> int:
+    """峰值 RSS（KiB），报告导出基线用；Windows 上 resource 不可用时返回 0。"""
+    if resource is None:
+        return 0
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
 
 _running = analysis_control.active_tasks
 _run_lock = analysis_control.task_lock
@@ -258,7 +268,7 @@ def task_report(task_id: int, format: Literal['md', 'json', 'csv', 'html'] = 'md
     # 一次性进内存再拼串），记耗时/行数/峰值 RSS 增量作基线；分批取数
     # 或流式重建仍延后（见 review-4-backend），先有数再决定是否值得做。
     started = time.monotonic()
-    rss0 = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    rss0 = _peak_rss_kb()
     task = db.get(AnalysisTask, task_id)
     if not task:
         raise HTTPException(404, '任务不存在')
@@ -281,7 +291,7 @@ def task_report(task_id: int, format: Literal['md', 'json', 'csv', 'html'] = 'md
                   DiagnosticEvent.id)).all()
 
     def _log_export(fmt: str, extra: str = '') -> None:
-        rss1 = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        rss1 = _peak_rss_kb()
         log.info('报告导出：任务 #%s format=%s 会话 %d 条/流 %d 条/诊断 %d 条%s，'
                  '耗时 %.2f 秒，峰值 RSS 增量 %.1f MiB',
                  task_id, fmt, len(sessions), len(streams), len(diagnostics),
@@ -642,8 +652,6 @@ def storage_purge_all(db: Session = Depends(get_db)):
             total['removed'] += r['removed']
             total['freed_mb'] = round(total['freed_mb'] + r['freed_mb'], 2)
             total['tasks'] += 1
-            log_audit(trigger='delete-all', task_id=t.id, reason='清空全部存储',
-                      removed=r['removed'], freed_mb=r['freed_mb'])
     # SQLite 需要 VACUUM 才能真正回收磁盘
     total['vacuum'] = retention.vacuum_db(db)
     total['usage'] = retention.total_disk_usage()
