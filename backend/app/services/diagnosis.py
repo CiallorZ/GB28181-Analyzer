@@ -1508,8 +1508,8 @@ def _observations(sessions, streams, messages, capture_end):
         qualifying: list = []
         for cseq_copies in by_cseq.values():
             if len(cseq_copies) < 2:
-                        continue
-        by_call = defaultdict(set)
+                continue
+            by_call = defaultdict(set)
             for msg in cseq_copies:
                 by_call[msg.get('call_id')].add(msg.get('via_branch'))
             same_call_new_branch = any(len(branches) > 1
@@ -1537,7 +1537,7 @@ def _observations(sessions, streams, messages, capture_end):
             evidence={'kind': 'duplicate', 'method': method,
                       'observations': len(qualifying), 'endpoints': list(endpoints),
                       'via_branches': sorted({m.get('via_branch') for m in qualifying
-                                               if m.get('via_branch')}),
+                                                if m.get('via_branch')}),
                       'call_ids': sorted({c for c in
                                           (m.get('call_id') for m in qualifying) if c}),
                       'cseq_numbers': sorted({m.get('cseq_number') for m in qualifying
