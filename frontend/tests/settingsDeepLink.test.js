@@ -109,7 +109,7 @@ describe('settings ?tab= deep link (F-06)', () => {
     for (const file of [
       'src/components/CaptureIntake.vue', 'src/views/MediaView.vue', 'src/views/WorkbenchView.vue'
     ]) {
-      expect(src(file)).not.toMatch(/to="\\/settings"/)
+      expect(src(file)).not.toMatch(/to="\/settings"/)
     }
   })
 })
