@@ -9,11 +9,11 @@
     "webview": {
       "hosts": [],
       "runtimeOrigin": true
+    },
+    "process": {
+      "env": [
+        "GB28181_ENGINE_PORT"
+      ]
     }
-  },
-  "process": {
-    "env": [
-      "GB28181_ENGINE_PORT"
-    ]
   }
 }
