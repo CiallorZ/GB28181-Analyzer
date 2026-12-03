@@ -652,6 +652,8 @@ def storage_purge_all(db: Session = Depends(get_db)):
             total['removed'] += r['removed']
             total['freed_mb'] = round(total['freed_mb'] + r['freed_mb'], 2)
             total['tasks'] += 1
+            log_audit(trigger='delete-all', task_id=t.id, reason='清空全部存储',
+                      removed=r['removed'], freed_mb=r['freed_mb'])
     # SQLite 需要 VACUUM 才能真正回收磁盘
     total['vacuum'] = retention.vacuum_db(db)
     total['usage'] = retention.total_disk_usage()
