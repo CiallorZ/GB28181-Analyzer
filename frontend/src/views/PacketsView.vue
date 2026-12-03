@@ -519,7 +519,7 @@ if(props.embedded && items.value[0])openPacket(items.value[0])
   font-size: 13px; font-weight: 650; flex: none;
 }
 .pane-head::before { content:''; width:3px; height:14px; background:var(--color-data-primary); border-radius:2px; }
-.pane-body { flex: 1; overflow: auto; min-height: 0; }
+.pane-body { flex: 1; overflow: auto; min-height: 0; overscroll-behavior: contain; }
 .pane-body.scroll { padding: 10px 12px; }
 
 .mini {
