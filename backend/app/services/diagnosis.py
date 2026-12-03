@@ -1543,7 +1543,7 @@ def _observations(sessions, streams, messages, capture_end):
                       'cseq_numbers': sorted({m.get('cseq_number') for m in qualifying
                                               if m.get('cseq_number') is not None})},
         )
-        
+
     for key in dict.fromkeys((*requests, *responses)):
         req, resp = requests.get(key, []), responses.get(key, [])
         source = req or resp
