@@ -1537,7 +1537,7 @@ def _observations(sessions, streams, messages, capture_end):
             evidence={'kind': 'duplicate', 'method': method,
                       'observations': len(qualifying), 'endpoints': list(endpoints),
                       'via_branches': sorted({m.get('via_branch') for m in qualifying
-                                                if m.get('via_branch')}),
+                                              if m.get('via_branch')}),
                       'call_ids': sorted({c for c in
                                           (m.get('call_id') for m in qualifying) if c}),
                       'cseq_numbers': sorted({m.get('cseq_number') for m in qualifying
