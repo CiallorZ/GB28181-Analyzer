@@ -1506,12 +1506,12 @@ def _observations(sessions, streams, messages, capture_end):
             if cseq is not None:
                 by_cseq[cseq].append(msg)
         qualifying: list = []
-                for cseq_copies in by_cseq.values():
-                    if len(cseq_copies) < 2:
+        for cseq_copies in by_cseq.values():
+            if len(cseq_copies) < 2:
                         continue
         by_call = defaultdict(set)
-        for msg in cseq_copies:
-            by_call[msg.get('call_id')].add(msg.get('via_branch'))
+            for msg in cseq_copies:
+                by_call[msg.get('call_id')].add(msg.get('via_branch'))
             same_call_new_branch = any(len(branches) > 1
                                        for branches in by_call.values())
             same_session_new_call = (session_id is not None
@@ -1542,7 +1542,8 @@ def _observations(sessions, streams, messages, capture_end):
                                           (m.get('call_id') for m in qualifying) if c}),
                       'cseq_numbers': sorted({m.get('cseq_number') for m in qualifying
                                               if m.get('cseq_number') is not None})},
-            )
+        )
+        
     for key in dict.fromkeys((*requests, *responses)):
         req, resp = requests.get(key, []), responses.get(key, [])
         source = req or resp
