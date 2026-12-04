@@ -756,7 +756,10 @@ def test_spec_sdp003_offer_answer_mismatch():
     # offer y=0100000001，answer y=0100000002：同一对话内 SSRC 变了，应报。
     # 证据等级只给 suspected：标准示例自身在 SSRC 写法上就不严谨（J.4.5 的
     # 9 位与 10 位），单凭值不等不能断言为已确认的违规。
-    s = _dict_session(sdp_offer_ssrc=SSRC_LIVE, sdp_ssrc='0100000002')
+    # related_packet_ids 必须同时含 offer（INVITE）与 answer（200 OK），
+    # 顺序 offer 在前、answer 在后：CI run #168 的 e2e 曾只关联了 answer。
+    s = _dict_session(sdp_offer_ssrc=SSRC_LIVE, sdp_ssrc='0100000002',
+                      sdp_offer_packet=1, sdp_ssrc_packet=3)
     diags = diagnose({'sessions': [s]})
     ev = _rules(diags, 'SDP-003')
     assert len(ev) == 1, diags
@@ -764,6 +767,7 @@ def test_spec_sdp003_offer_answer_mismatch():
     assert ev[0].evidence['offer_ssrc'] == SSRC_LIVE
     assert ev[0].evidence['answer_ssrc'] == '0100000002'
     assert 'subject_ssrc' not in ev[0].evidence
+    assert ev[0].related_packet_ids == [1, 3], ev[0].related_packet_ids
 
 
 def test_spec_sdp003_offer_answer_equal_ok():
