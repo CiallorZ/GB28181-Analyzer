@@ -102,6 +102,9 @@ class SessionInfo:
     sdp_offer_ssrc: str = ''   # INVITE offer 的 SDP y=（与 answer 的 y= 比较用）
     subject_packet: int | None = None
     sdp_ssrc_packet: int | None = None
+    # SDP-003 要同时关联 offer（INVITE）与 answer（200 OK）两条报文：
+    # offer 包号单独留一份（分叉腿从共享 INVITE 借）。
+    sdp_offer_packet: int | None = None
 
     # 媒体关联方式：exact（SSRC 对上）/ mixed / weak（仅端口时间）/
     # none（没关联到流）。决定前端如何展示证据强度。
@@ -452,6 +455,11 @@ def build_sessions(dialogs: list[DialogInfo],
                     d.sdp_answer_packet if answer.get('y_ssrc')
                     else (d.sdp_offer_packet
                           or (origin.packet_number if origin else None)))
+                # SDP-003 的 related_packet_ids 要同时含 offer 与
+                # answer：offer 包号单独留一份，借法与上面一致。
+                s.sdp_offer_packet = (
+                    d.sdp_offer_packet
+                    or (origin.packet_number if origin else None))
 
         # Subject 里的媒体流序列号（附录 K/L），不是 SSRC，任何规则
         # 不得拿它与 SDP y= 比较。字段名 subject_ssrc 保留（DB 列与
