@@ -76,9 +76,11 @@ class TestSsrcMatching:
         # 按十六进制解释的值（超出 32 位）不应该匹配任何真实流
         assert _match_score(s, _stream(ssrc=0x0600001869 & 0xFFFFFFFF)) == 0
 
-    def test_subject_ssrc_also_matches(self):
+    def test_subject_seq_does_not_match_as_ssrc(self):
+        # R7：Subject 第二字段是媒体流序列号（附录 K/L），不是 SSRC，
+        # 绝不能拿它与线上流的 SSRC 匹配；只有 SDP y= 参与匹配。
         s = _session(subject_ssrc='00001234')
-        assert _match_score(s, _stream(ssrc=0x1234)) == 10000
+        assert _match_score(s, _stream(ssrc=0x1234)) == 0
 
     def test_ssrc_beats_port_only(self):
         """SSRC 命中的流必须排在只有端口命中的流前面"""

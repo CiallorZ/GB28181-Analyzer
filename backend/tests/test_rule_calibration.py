@@ -49,7 +49,10 @@ def test_retransmission_never_heads_the_one_glance_conclusion():
               for i in range(4)]
     events = diagnose({'messages': copies})
     verdict = build_verdict(events, [], [], {'count': 10}, [])
-    assert verdict['status'] == 'observation'
+    # 该测试的本意是“重传不主导一眼结论”（lead_rule_ids 与 headline
+    # 不变）；观察项本身不是问题，故不应把结论顶成 observation，
+    # 只有正面记录/重传观察项的健康抓包应判 healthy。
+    assert verdict['status'] == 'healthy'
     assert 'SIP-004' not in verdict['lead_rule_ids']
     assert '重传' not in verdict['headline']
 
