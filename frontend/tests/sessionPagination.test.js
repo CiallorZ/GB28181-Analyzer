@@ -65,6 +65,9 @@ describe('session pagination wiring (R3-P1-09)', () => {
     const src = read('src/views/SipView.vue')
     expect(src).toContain('api.sessionSip(id, { page: 1, page_size: 500 })')
     expect(src).toContain('sipTotal.value = r.total ?? sip.value.length')
-    expect(src).toContain('仅加载前 {{ sip.value.length }} 条（共 {{ sipTotal }} 条）')
+    // 模板里 ref 自动解包，sip 就是数组本身：{{ sip.value.length }} 会
+    // 在 sipTruncated 为真时整页崩掉（CI run #164 基准失败的根因），
+    // 只能写 sip.length；script 里才用 .value。
+    expect(src).toContain('仅加载前 {{ sip.length }} 条（共 {{ sipTotal }} 条）')
   })
 })
