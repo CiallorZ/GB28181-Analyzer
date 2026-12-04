@@ -31,6 +31,8 @@ RULE_NAMES = {
     'SIP-006': 'SIP 消息结构异常',
     'SIP-007': '会话非正常结束',
     'SIP-008': 'BYE 结束异常',
+    'SIP-009': '业务流正常完成',
+    'SIP-010': '请求超时无响应',
     'SDP-001': 'SDP 媒体地址异常',
     'SDP-002': 'SDP 协商与实际媒体不匹配',
     'SDP-003': 'SSRC 不一致',
@@ -82,6 +84,8 @@ _RULE_META = {
     'SIP-006': ('signal', 'malformed', 'signaling'),
     'SIP-007': ('signal', 'abnormal_end', 'signaling'),
     'SIP-008': ('signal', 'bye', 'signaling'),
+    'SIP-009': ('signal', 'completed', None),
+    'SIP-010': ('signal', 'timeout', 'signaling'),
     # ---- 协商 ----
     'SDP-001': ('negotiation', 'address', 'negotiation'),
     'SDP-002': ('negotiation', 'mismatch', 'negotiation'),
