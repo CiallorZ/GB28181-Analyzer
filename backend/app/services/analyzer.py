@@ -1486,6 +1486,9 @@ def _session_dict(s, sid) -> dict:
         'sdp_offer_ssrc': getattr(s, 'sdp_offer_ssrc', '') or '',
         'subject_packet': s.subject_packet,
         'sdp_ssrc_packet': s.sdp_ssrc_packet,
+        # 同 sdp_offer_ssrc：仅分析时 SessionInfo 自带，从库里重建的
+        # 会话行没有该字段，取不到时 SDP-003 只关联 answer 包。
+        'sdp_offer_packet': getattr(s, 'sdp_offer_packet', None),
         'first_media_latency': s.first_media_latency,
         'first_keyframe_latency': s.first_keyframe_latency,
         'call_ids': s.call_ids,

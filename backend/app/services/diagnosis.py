@@ -899,7 +899,10 @@ def _check_sdp(sessions: list) -> list[Diagnostic]:
                     timestamp=s.get('start_time'),
                     evidence={'offer_ssrc': offer_ssrc, 'answer_ssrc': sdp_ssrc},
                     related_packet_ids=list(dict.fromkeys(
-                        s[key] for key in ('sdp_ssrc_packet',) if s.get(key)
+                        # offer 在前、answer 在后：点开诊断要能同时看到
+                        # INVITE 的 y= 与 200 OK 的 y= 各是多少。
+                        s[key] for key in ('sdp_offer_packet',
+                                           'sdp_ssrc_packet') if s.get(key)
                     )),
                     possible_causes=['设备未按 INVITE 的 y= 回填 SSRC',
                                      'INVITE 与 200 OK 由不同模块填充'],
