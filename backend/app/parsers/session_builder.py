@@ -665,7 +665,7 @@ def link_media(sessions: list[SessionInfo], streams: list[dict]) -> None:
     for si, s in enumerate(sessions):
         if per_session_exact.get(si):
             continue
-        for want in (s.sdp_ssrc,):
+        for want in (s.sdp_ssrc, s.sdp_offer_ssrc):
             if not want:
                 continue
             for st in streams:
@@ -760,7 +760,10 @@ def _match_score(s: SessionInfo, st: dict) -> int:
     #    否则「没有 SSRC 的流」会拿到满分，比真实匹配还高。
     #    只认 SDP y=：Subject 第二字段是媒体流序列号（附录 K/L），
     #    不是 SSRC，绝不能拿它当 SSRC 匹配。
-    for want in (s.sdp_ssrc,):
+    #    offer 与 answer 的 y= 都认：SSRC 由本域产生并经 INVITE 发给
+    #    设备（§6.1），媒体流跟的是 offer 的值；answer 与 offer 不一致
+    #    是 SDP-003 的事，媒体归属仍按 offer 判。
+    for want in (s.sdp_ssrc, s.sdp_offer_ssrc):
         if not want or not raw_ssrc:
             continue
         if ssrc_matches(want, raw_ssrc):
