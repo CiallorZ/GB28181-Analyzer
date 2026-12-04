@@ -74,7 +74,7 @@ RULES = dict(rule_meta.RULE_NAMES)
 # 断言，两边不会各说各话。
 _RULE_IMPLEMENTED_FALLBACK = frozenset({
     'SIP-001', 'SIP-002', 'SIP-003', 'SIP-004', 'SIP-005', 'SIP-006',
-    'SIP-007', 'SIP-008',
+    'SIP-007', 'SIP-008', 'SIP-009', 'SIP-010',
     'SDP-001', 'SDP-002', 'SDP-003', 'SDP-004', 'SDP-005',
     'MED-001', 'MED-002', 'MED-003', 'MED-004', 'MED-005', 'MED-006',
     'MED-007', 'MED-008', 'MED-009', 'MED-010', 'MED-011', 'MED-012',
@@ -175,6 +175,7 @@ def diagnose(task_data: dict) -> list[Diagnostic]:
 
     # ---- 信令层规则 ----
     out += _check_signal(sessions, messages, task_data.get('capture_end'))
+    out += _check_business_flows(messages)
 
     # ---- SDP 层规则 ----
     out += _check_sdp(sessions)
@@ -415,7 +416,7 @@ def build_verdict(diagnostics, sessions, streams, stats, limits) -> dict:
         status = 'blocked'
     elif problems:
         status = 'attention'
-    elif items or capture_limited or empty_capture:
+    elif [d for d in items if not _is_observation(d)] or capture_limited or empty_capture:
         status = 'observation'
     else:
         status = 'healthy'
@@ -508,6 +509,96 @@ def _packets_of(messages: list, call_ids: list, predicate, limit: int = 5
             if len(ids) >= limit:
                 break
     return ids
+
+
+def _check_business_flows(messages: list) -> list[Diagnostic]:
+    """SIP-009：MESSAGE / SUBSCRIBE / NOTIFY 业务流正面完成记录。
+
+    按（方法，CmdType）聚合事务：同一事务键（Call-ID、CSeq、方法、
+    Via 分支）内收到 200–299 响应即算完成；每组完成数 > 0 时产出一条
+    聚合 INFO 诊断，只作正面记录（observation_only），不进结论层。
+    """
+    tx: dict = {}
+    order: list = []
+    for m in messages or []:
+        method = (m.get('cseq_method') or m.get('method') or '').upper()
+        if method not in ('MESSAGE', 'SUBSCRIBE', 'NOTIFY'):
+            continue
+        key = (m.get('call_id'), m.get('cseq_number'), method,
+               m.get('via_branch'))
+        if any(v is None or v == '' for v in key):
+            continue
+        slot = tx.get(key)
+        if slot is None:
+            slot = {'method': method, 'cmd_type': '', 'packets': [],
+                    'completed': False}
+            tx[key] = slot
+            order.append(key)
+        if m.get('is_request'):
+            slot['cmd_type'] = m.get('gb_command') or slot['cmd_type']
+        elif (m.get('status_code') is not None
+              and 200 <= m['status_code'] < 300):
+            slot['completed'] = True
+        if m.get('packet_number'):
+            slot['packets'].append(m['packet_number'])
+    groups: dict = {}
+    group_order: list = []
+    for key in order:
+        slot = tx[key]
+        gkey = (slot['method'], slot['cmd_type'])
+        g = groups.get(gkey)
+        if g is None:
+            g = {'method': slot['method'], 'cmd_type': slot['cmd_type'],
+                 'completed': 0, 'total': 0, 'packets': []}
+            groups[gkey] = g
+            group_order.append(gkey)
+        g['total'] += 1
+        if slot['completed']:
+            g['completed'] += 1
+        g['packets'].extend(slot['packets'])
+    out = []
+    for gkey in group_order:
+        g = groups[gkey]
+        if g['completed'] <= 0:
+            continue
+        method = g['method']
+        if method == 'SUBSCRIBE':
+            label = '订阅'
+        elif method == 'NOTIFY':
+            label = '通知'
+        else:
+            label = _CMD_LABELS.get(g['cmd_type']) or g['cmd_type'] or method
+        total, done = g['total'], g['completed']
+        if done == total:
+            desc = '%d 条 %s 事务均收到 2xx 响应' % (total, method)
+        else:
+            desc = '%d 条 %s 事务中 %d 条收到 2xx 响应' % (total, method, done)
+        out.append(Diagnostic(
+            rule_id='SIP-009', severity=INFO, evidence_level=CONFIRMED,
+            title='%s正常完成（%d/%d）' % (label, done, total),
+            description=desc + '，业务流正常完成。',
+            evidence={'method': method, 'cmd_type': g['cmd_type'],
+                      'completed': done, 'total': total,
+                      'observation_only': True},
+            related_packet_ids=g['packets'][:5],
+            possible_causes=[], recommendations=[],
+        ))
+    return out
+
+
+_CMD_LABELS = {
+    'Keepalive': '心跳保活',
+    'DeviceControl': '设备控制',
+    'Catalog': '目录查询',
+    'RecordInfo': '录像检索',
+    'Alarm': '报警',
+    'MediaStatus': '媒体状态',
+    'DeviceInfo': '设备信息',
+    'DeviceStatus': '设备状态',
+    'ConfigDownload': '配置下载',
+    'PresetQuery': '预置位查询',
+    'DeviceConfig': '设备配置',
+}
 
 
 def _check_signal(sessions: list, messages: list,
@@ -784,31 +875,39 @@ def _check_sdp(sessions: list) -> list[Diagnostic]:
         sid = s.get('id')
         dev = s.get('device_id') or ''
 
-        # SDP-003 SSRC 不一致
-        subj = (s.get('subject_ssrc') or '').strip()
+        # SDP-003 SSRC 不一致：同一会话内 INVITE offer 的 y= 与 200 OK
+        # answer 的 y= 应当一致（§6.1：SSRC 由本域产生并经 INVITE 发给
+        # 设备，设备在 200 OK 中携带此值）。Subject 第二字段是媒体流
+        # 序列号（附录 K/L），不是 SSRC，绝不参与比较。标准示例自身在
+        # SSRC 写法上不严谨（J.4.5 的 9 位与 10 位），单凭值不等只给
+        # suspected，不作已确认违规。
+        offer_ssrc = (s.get('sdp_offer_ssrc') or '').strip()
         sdp_ssrc = (s.get('sdp_ssrc') or '').strip()
-        if subj and sdp_ssrc:
+        if offer_ssrc and sdp_ssrc:
             # 两个字段可能是十进制也可能是十六进制，不能直接字符串比
-            if not _ssrc_pair_equal(subj, sdp_ssrc):
+            if not _ssrc_pair_equal(offer_ssrc, sdp_ssrc):
                 out.append(Diagnostic(
                     rule_id='SDP-003',
                     severity=WARNING,
-                    evidence_level=CONFIRMED,
+                    evidence_level=SUSPECTED,
                     title='SSRC 不一致',
-                    description=('设备 %s 的 Subject 中 SSRC 为 %s，'
-                                 '而 SDP 的 y= 字段为 %s。'
-                                 '两者不一致时，按 Subject 匹配 PS 流的播放器可能无法定位码流。'
-                                 % (dev or '未知', subj, sdp_ssrc)),
+                    description=('设备 %s 的 INVITE 携带的 SSRC 为 %s，'
+                                 '而 200 OK 回的 SSRC 为 %s。'
+                                 '两者不一致时，按协商 SSRC 定位码流的接收端可能无法定位码流。'
+                                 % (dev or '未知', offer_ssrc, sdp_ssrc)),
                     session_id=sid, device_id=dev,
                     timestamp=s.get('start_time'),
-                    evidence={'subject_ssrc': subj, 'sdp_ssrc': sdp_ssrc},
+                    evidence={'offer_ssrc': offer_ssrc, 'answer_ssrc': sdp_ssrc},
                     related_packet_ids=list(dict.fromkeys(
-                        s[key] for key in ('subject_packet', 'sdp_ssrc_packet') if s.get(key)
+                        # offer 在前、answer 在后：点开诊断要能同时看到
+                        # INVITE 的 y= 与 200 OK 的 y= 各是多少。
+                        s[key] for key in ('sdp_offer_packet',
+                                           'sdp_ssrc_packet') if s.get(key)
                     )),
-                    possible_causes=['设备厂商未统一 SSRC 生成规则',
-                                     'Subject 与 SDP 由不同模块填充'],
-                    recommendations=['要求厂商在 Subject 与 SDP y= 中填同一 SSRC',
-                                     '或确认播放器以哪个字段为准'],
+                    possible_causes=['设备未按 INVITE 的 y= 回填 SSRC',
+                                     'INVITE 与 200 OK 由不同模块填充'],
+                    recommendations=['核对设备是否按 INVITE 的 y= 回填 200 OK 的 SSRC',
+                                     '或确认接收端以哪个字段为准'],
                 ))
 
         # SDP-002 协商端口与实际媒体不匹配
@@ -876,17 +975,18 @@ def _comparable_streams(session: dict, streams: list) -> list:
 def _check_ssrc_on_wire(sessions: list, streams: list) -> list[Diagnostic]:
     """SDP-005：协商的 SSRC 与抓包中实际出现的 SSRC 不一致。
 
-    SDP-003 只比对 Subject 与 SDP 两处"声明"，从不与线上实际 SSRC 比对。
-    于是"抓包里其实有 RTP，只是 SSRC 不同"的情况会被误判成
+    SDP-003 只比对同一会话内 offer 与 answer 的 y=，从不与线上实际
+    SSRC 比对。于是"抓包里其实有 RTP，只是 SSRC 不同"的情况会被误判成
     「信令成功但未发现 RTP」——那是一条与事实相反的结论。
     """
     out = []
     for s in sessions:
         sid = s.get('id')
         dev = s.get('device_id') or ''
+        # 协商 SSRC 只认 SDP y=：Subject 第二字段是媒体流序列号
+        # （附录 K/L），不是 SSRC，不能拿它当声明值去比对线上流。
         declared = [(v, label) for v, label in (
-            ((s.get('subject_ssrc') or '').strip(), 'Subject'),
-            ((s.get('sdp_ssrc') or '').strip(), 'SDP y=')) if v]
+            ((s.get('sdp_ssrc') or '').strip(), 'SDP y='),) if v]
         if not declared:
             continue
         for st in _comparable_streams(s, streams):
@@ -1553,15 +1653,28 @@ def _observations(sessions, streams, messages, capture_end):
                       timestamp=first.get('timestamp'), related_packet_ids=[m['packet_number'] for m in source[:5] if m.get('packet_number')])
         evidence = dict(call_id=key[0], cseq=key[1], method=key[2], via_branch=key[3], observations=len(source))
         if not req:
+            # 孤响应只是 info/insufficient 的观察项：明细里保留，结论层
+            # 不引用（不进 lead_rule_ids、不进阶段结论）。
             yield Diagnostic(rule_id='SIP-005', severity='info', evidence_level='insufficient',
                              title='抓包中未找到响应对应的请求',
-                             description='在本次观察窗口内，未找到 Call-ID、CSeq、方法和 Via 分支均匹配的请求。', evidence=evidence, **common)
+                             description='在本次观察窗口内，未找到 Call-ID、CSeq、方法和 Via 分支均匹配的请求。', evidence={**evidence, 'observation_only': True}, **common)
         elif key[2] == 'REGISTER' and not resp and capture_end is not None and first.get('timestamp') is not None:
             window = capture_end - first['timestamp']
             if window >= 32:
                 yield Diagnostic(rule_id='SIP-002', severity='warning', evidence_level='suspected',
                                  title='REGISTER 后至少 32 秒未观察到响应',
                              description='观察窗口覆盖了请求后的 32 秒，同一事务内未见响应。', evidence={**evidence, 'window_s':window}, **common)
+        elif key[2] not in ('REGISTER', 'INVITE', 'ACK') and not resp and capture_end is not None and first.get('timestamp') is not None:
+            # SIP-010 通用请求超时无响应：REGISTER 已有 SIP-002、INVITE
+            # 已有 SIP-001 经会话判定、ACK 按设计无响应，三者排除在外。
+            # 措辞红线：不得写“离线/下线”——§9.6.1 要求连续 3 次超时
+            # 才判离线，单事务超时只是单事务超时。
+            window = capture_end - first['timestamp']
+            if window >= 32:
+                yield Diagnostic(rule_id='SIP-010', severity='warning', evidence_level='suspected',
+                                 title='请求超时无响应',
+                                 description='%s 请求发出后 %.0f 秒内未观察到响应，事务未完成。' % (key[2], window),
+                                 evidence={**evidence, 'window_s': window}, **common)
         if key[2] != 'ACK' and len(req) >= 4:
             directions = defaultdict(list)
             for msg in req:

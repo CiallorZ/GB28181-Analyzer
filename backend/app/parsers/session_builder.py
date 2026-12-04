@@ -99,8 +99,12 @@ class SessionInfo:
     negotiated_transport: str = ''
     subject_ssrc: str = ''
     sdp_ssrc: str = ''
+    sdp_offer_ssrc: str = ''   # INVITE offer 的 SDP y=（与 answer 的 y= 比较用）
     subject_packet: int | None = None
     sdp_ssrc_packet: int | None = None
+    # SDP-003 要同时关联 offer（INVITE）与 answer（200 OK）两条报文：
+    # offer 包号单独留一份（分叉腿从共享 INVITE 借）。
+    sdp_offer_packet: int | None = None
 
     # 媒体关联方式：exact（SSRC 对上）/ mixed / weak（仅端口时间）/
     # none（没关联到流）。决定前端如何展示证据强度。
@@ -114,7 +118,7 @@ class SessionInfo:
 # 1. 按消息归并 Dialog
 # ---------------------------------------------------------------
 def build_dialogs(messages: list[SipInfo]) -> list[DialogInfo]:
-    """按 (Call-ID, To-Tag) 归并 Dialog
+    """按 (Call-ID, 排序 tag 对) 归并 Dialog
 
     分叉（forking）下一个 Call-ID 会对应多个 Dialog：平台向多个设备
     发 INVITE，各自回不同 To-Tag 的终态。旧实现按 Call-ID 分组、每组
@@ -122,14 +126,17 @@ def build_dialogs(messages: list[SipInfo]) -> list[DialogInfo]:
     （如 486）就此丢失。
 
     归并规则：
-      * 响应 /  dialog 内请求按其 To-Tag 认领，各成一个 Dialog；
-      * To-Tag 为空的报文（初始 INVITE、重传、re-INVITE 前的请求、
-        无 To-Tag 的 100 Trying）先挂在“待认领”组，再并入该 Call-ID
-        下首个出现的 Dialog——它们是分叉前的共享报文，不专属于任一腿；
-      * 同一 Dialog 内 To-Tag 不变，所以 INVITE 重传（无 To-Tag）与
-        re-INVITE（带同一 To-Tag）都不会误拆出新 Dialog；
+      * 带双 tag 的报文按 dialog_key（Call-ID + 排序后的 From/To-Tag
+        对）认领，各成一个 Dialog；同一对话内双向 tag 对相同
+        （RFC 3261 §12），主叫 INVITE 与被叫 BYE / MESSAGE / INFO
+        落在同一桶，不再被拆成两个 Dialog；
+      * 任一 tag 为空的报文（初始 INVITE、重传、无 To-Tag 的 1xx）
+        先挂在“待认领”组，再并入该 Call-ID 下首个出现的 Dialog——
+        它们是分叉前的共享报文，不专属于任一腿；
+      * 同一 Dialog 内 tag 对不变，所以 INVITE 重传（无 To-Tag）与
+        re-INVITE（带同一 tag 对）都不会误拆出新 Dialog；
       * 全程无任何响应（只有 INVITE）时，“待认领”组自成一个
-        To-Tag 为空的 Dialog，保持“只有 INVITE 也算一场未完成会话”。
+        tag 对为空的 Dialog，保持“只有 INVITE 也算一场未完成会话”。
     """
     by_callid: dict[str, list[SipInfo]] = defaultdict(list)
     for m in messages:
@@ -141,31 +148,24 @@ def build_dialogs(messages: list[SipInfo]) -> list[DialogInfo]:
     for call_id, msgs in by_callid.items():
         msgs.sort(key=lambda x: (x.timestamp, x.packet_number))
 
-        # 各 To-Tag 的首现顺序：决定“待认领”组并入哪一个 Dialog。
-        to_tags: list[str] = []
-        for m in msgs:
-            if m.to_tag and m.to_tag not in to_tags:
-                to_tags.append(m.to_tag)
-
-        from_tag = ''
-        for m in msgs:
-            if m.from_tag:
-                from_tag = m.from_tag
-                break
-        # M-04：分桶键只用 To-Tag，不用 From-Tag。同一 Call-ID 被不同
-        # 主叫复用（不同 From-Tag、相同 To-Tag 巧合）时会串腿；国标场景
-        # 下极罕见，收紧须同步改 make_dialog_key 与 _match_dialog_id
-        # 的调用约定，面较大，暂不做，记录在案。
-
-        # 按 To-Tag 分桶；To-Tag 为空的进“待认领”桶（键 ''）。
+        # 按排序 tag 对分桶；任一 tag 为空的进“待认领”组。
+        # M-04：tag 对分桶同时修掉了旧注释担心的 Call-ID 被不同主叫
+        # 复用串腿的问题（不同 From-Tag → 不同 tag 对 → 不同桶）。
         buckets: dict[str, list[SipInfo]] = defaultdict(list)
+        pending: list[SipInfo] = []
+        key_order: list[str] = []
         for m in msgs:
-            buckets[m.to_tag or ''].append(m)
+            if not m.from_tag or not m.to_tag:
+                pending.append(m)
+                continue
+            k = m.dialog_key()
+            if k not in key_order:
+                key_order.append(k)
+            buckets[k].append(m)
 
-        pending = buckets.pop('', [])
-        if not to_tags:
-            # 没有任何响应：整组就是一个未建立的 Dialog。
-            to_tags = ['']
+        if not key_order:
+            # 没有任何带双 tag 的报文：整组就是一个未建立的 Dialog。
+            key_order = [make_dialog_key(call_id, '', '')]
 
         # R3-P2-01：待认领组里若有无 To-Tag 的非 1xx 终态响应（401/407
         # 摘要挑战不算终态，见 S-08），它会被并入首腿；首腿若已有终态，
@@ -186,22 +186,24 @@ def build_dialogs(messages: list[SipInfo]) -> list[DialogInfo]:
                 if _seen_tx[tk] > 1:
                     pending_retrans = True
 
-        for to_tag in to_tags:
-            bucket = buckets.get(to_tag, [])
-            if to_tag == to_tags[0]:
+        for i, key in enumerate(key_order):
+            own_bucket = buckets.get(key, [])
+            bucket = own_bucket
+            if i == 0:
                 # 分叉前的共享报文挂在首个 Dialog 上：邀请、重传与
                 # 无 To-Tag 的临时响应都属于这次呼叫的起点。
                 bucket = sorted(pending + bucket,
                                 key=lambda x: (x.timestamp, x.packet_number))
             if not bucket:
                 continue
+            from_tag, to_tag = _dialog_tags(bucket)
             d = _build_one_dialog(call_id, from_tag, to_tag, bucket)
-            if to_tag == to_tags[0]:
+            if i == 0:
                 if pending_finals:
                     own_final = any(not m.is_request and m.status_code is not None
                                     and 200 <= m.status_code <= 699
                                     and m.status_code not in (401, 407)
-                                    for m in buckets.get(to_tag, []))
+                                    for m in own_bucket)
                     if own_final:
                         codes = '、'.join(str(m.status_code) for m in pending_finals)
                         d.notes.append(
@@ -216,6 +218,28 @@ def build_dialogs(messages: list[SipInfo]) -> list[DialogInfo]:
     dialogs.sort(key=lambda d: (d.invite_time or d.messages[0].timestamp
                                 if d.messages else 0))
     return dialogs
+
+
+def _dialog_tags(msgs: list[SipInfo]) -> tuple[str, str]:
+    """从一组同 tag 对的报文推导 (from_tag, to_tag)。
+
+    from_tag 取桶内首条 INVITE 请求的 From-Tag（主叫侧）；to_tag 取
+    tag 对中另一侧。无 INVITE 时退回组内首个非空 From-Tag；全程无
+    响应时 to_tag 为空，与旧行为一致。
+    """
+    from_tag = ''
+    for m in msgs:
+        if m.method == 'INVITE' and m.is_request and m.from_tag:
+            from_tag = m.from_tag
+            break
+    if not from_tag:
+        for m in msgs:
+            if m.from_tag:
+                from_tag = m.from_tag
+                break
+    tags = sorted({t for m in msgs for t in (m.from_tag, m.to_tag) if t})
+    to_tag = next((t for t in tags if t != from_tag), '')
+    return from_tag, to_tag
 
 
 def _build_one_dialog(call_id: str, from_tag: str, to_tag: str,
@@ -420,6 +444,10 @@ def build_sessions(dialogs: list[DialogInfo],
             is_tcp = bool(answer.get('is_tcp') or offer.get('is_tcp'))
             s.negotiated_transport = 'TCP' if is_tcp else 'UDP'
             s.sdp_ssrc = (answer.get('y_ssrc') or offer.get('y_ssrc') or '')
+            # offer 的 y= 单独留一份，供 SDP-003 比较“同一会话内 offer
+            # 与 answer 的 y= 是否一致”（§6.1：SSRC 由本域产生并经
+            # INVITE 发给设备，设备在 200 OK 中携带此值）。
+            s.sdp_offer_ssrc = offer.get('y_ssrc') or ''
             if s.sdp_ssrc:
                 # SSRC 来自 answer 时指向 answer 包，否则指向 offer 包；
                 # 分叉腿借共享 INVITE 的 offer 时，offer 包号也从那条借。
@@ -427,8 +455,15 @@ def build_sessions(dialogs: list[DialogInfo],
                     d.sdp_answer_packet if answer.get('y_ssrc')
                     else (d.sdp_offer_packet
                           or (origin.packet_number if origin else None)))
+                # SDP-003 的 related_packet_ids 要同时含 offer 与
+                # answer：offer 包号单独留一份，借法与上面一致。
+                s.sdp_offer_packet = (
+                    d.sdp_offer_packet
+                    or (origin.packet_number if origin else None))
 
-        # Subject 里的 SSRC（格式：设备ID:SSRC,平台ID:SSRC）
+        # Subject 里的媒体流序列号（附录 K/L），不是 SSRC，任何规则
+        # 不得拿它与 SDP y= 比较。字段名 subject_ssrc 保留（DB 列与
+        # 前端在用，改名不在本轮），存的是序列号。
         # 分叉腿自己的报文里没有 INVITE，用共享的那条。
         if origin is not None and origin.subject:
             parts = origin.subject.split(',')
@@ -507,7 +542,7 @@ def link_media(sessions: list[SessionInfo], streams: list[dict]) -> None:
     """把 RTP 流关联到业务会话
 
     匹配优先级（从严到宽，避免误关联）：
-    1. SSRC 完全一致（SDP y= 或 Subject 中的 SSRC）
+    1. SSRC 完全一致（SDP y=）
     2. 传输五元组匹配协商的 IP:端口
     3. 时间窗重叠 + 同方向
     """
@@ -625,7 +660,7 @@ def link_media(sessions: list[SessionInfo], streams: list[dict]) -> None:
 
     # ---- 分叉媒体归属口径（B-01）----
     # link_media 是全局贪心独占分配：一条流只能归属一个会话。分叉的两场
-    # 会话共享同一条 INVITE、同一份 SDP/Subject SSRC，SSRC 精确匹配
+    # 会话共享同一条 INVITE、同一份 SDP SSRC，SSRC 精确匹配
     # 的分数相同，先排到的会话会独占这条流，后到的那场分不到精确流。
     # 这不是“后到的腿没有媒体”，而是“同一条流无法同时确证属于两场
     # 会话”——后到的那场如实标注待人工确认，不把弱关联流算成已确认。
@@ -638,7 +673,7 @@ def link_media(sessions: list[SessionInfo], streams: list[dict]) -> None:
     for si, s in enumerate(sessions):
         if per_session_exact.get(si):
             continue
-        for want in (s.sdp_ssrc, s.subject_ssrc):
+        for want in (s.sdp_ssrc, s.sdp_offer_ssrc):
             if not want:
                 continue
             for st in streams:
@@ -731,7 +766,12 @@ def _match_score(s: SessionInfo, st: dict) -> int:
     #
     #    注意：SSRC 缺失（0 / None）时**不能参与匹配**，
     #    否则「没有 SSRC 的流」会拿到满分，比真实匹配还高。
-    for want in (s.sdp_ssrc, s.subject_ssrc):
+    #    只认 SDP y=：Subject 第二字段是媒体流序列号（附录 K/L），
+    #    不是 SSRC，绝不能拿它当 SSRC 匹配。
+    #    offer 与 answer 的 y= 都认：SSRC 由本域产生并经 INVITE 发给
+    #    设备（§6.1），媒体流跟的是 offer 的值；answer 与 offer 不一致
+    #    是 SDP-003 的事，媒体归属仍按 offer 判。
+    for want in (s.sdp_ssrc, s.sdp_offer_ssrc):
         if not want or not raw_ssrc:
             continue
         if ssrc_matches(want, raw_ssrc):

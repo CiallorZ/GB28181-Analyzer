@@ -121,7 +121,7 @@ def main() -> None:
         from app.parsers import capture
         if capture.TSHARK:
             started = time.perf_counter()
-            rtp, _rtcp = capture.extract_udp_rtp_and_rtcp(str(pcap))
+            rtp, _rtcp, _budget = capture.extract_udp_rtp_and_rtcp(str(pcap))
             elapsed = time.perf_counter() - started
             result['extract'] = {
                 'status': 'ok', 'seconds': round(elapsed, 3),

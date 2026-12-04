@@ -114,14 +114,21 @@ def test_catalog_split_push_is_not_a_duplicate():
     _healthy(messages)
 
 
-def test_record_query_and_answer_produce_no_diagnostics():
+def test_record_query_and_answer_produce_only_positive_record():
+    # R7：正常完成的 MESSAGE 流会产生一条 SIP-009 正面记录（INFO），
+    # 但不得有任何 warning/critical 的误报诊断。
     query = _msg('MESSAGE', call='q-1', cseq=1, branch='z9hG4bK-q1',
                  src=PLAT, dst=DEV, packet=1, ts=5.0)
     answer = _msg('MESSAGE', call='a-1', cseq=1, branch='z9hG4bK-a1',
                   packet=3, ts=5.5)
     messages = [query, _resp(200, query, 2, 5.05),
                 answer, _resp(200, answer, 4, 5.55)]
-    assert _diagnostics(messages) == []
+    events = _diagnostics(messages)
+    assert [e for e in events if e.severity in ('warning', 'critical')] == [], events
+    positives = [e for e in events if e.rule_id == 'SIP-009']
+    assert len(positives) == 1, events
+    assert positives[0].evidence['completed'] == 2
+    assert positives[0].evidence['total'] == 2
 
 
 def test_reinvite_with_incremented_cseq_is_not_a_duplicate():
@@ -146,7 +153,10 @@ def test_same_cseq_different_branch_still_a_duplicate():
                  packet=1, ts=60.0)
     second = _msg('MESSAGE', call='dup-1', cseq=5, branch='z9hG4bK-d2',
                   packet=2, ts=60.5)
-    events = _diagnostics([first, second])
+    # 两条无响应的 MESSAGE 还会各报一条 SIP-010（R7 新规则），这里只
+    # 断言 SIP-004 的重复检出不受影响。
+    events = [e for e in _diagnostics([first, second])
+              if e.rule_id == 'SIP-004']
     assert len(events) == 1
     event = events[0]
     assert event.rule_id == 'SIP-004'
@@ -165,7 +175,10 @@ def test_duplicate_hidden_among_sequential_requests_still_found():
               packet=2, ts=70.5)
     r2_dup = _msg('MESSAGE', call='mix-1', cseq=2, branch='z9hG4bK-m3',
                   packet=3, ts=71.0)
-    events = _diagnostics([r1, r2, r2_dup])
+    # 三条无响应的 MESSAGE 还会各报一条 SIP-010（R7 新规则），这里只
+    # 断言 SIP-004 的重复检出不受影响。
+    events = [e for e in _diagnostics([r1, r2, r2_dup])
+              if e.rule_id == 'SIP-004']
     assert len(events) == 1
     event = events[0]
     assert event.rule_id == 'SIP-004'

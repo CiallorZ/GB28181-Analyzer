@@ -698,17 +698,25 @@ class TestDiagnosis:
 
     def test_ssrc_mismatch_rule(self):
         from app.services import diagnosis
+        # R7：SDP-003 只比较同一会话内 INVITE offer 的 y= 与 200 OK
+        # answer 的 y=；Subject 媒体流序列号不再参与比较。
         payload = {
             'sessions': [{
                 'id': 1, 'device_id': 'dev1',
                 'signal_status': 'success', 'media_status': 'received',
-                'subject_ssrc': '00001970', 'sdp_ssrc': '0600000841',
+                'subject_ssrc': '00001970', 'sdp_offer_ssrc': '0600000841',
+                'sdp_ssrc': '0600000842',
                 'start_time': 1.0,
             }],
             'streams': [], 'messages': [], 'limits': [],
         }
         out = diagnosis.diagnose(payload)
-        assert 'SDP-003' in [d.rule_id for d in out]
+        ev = [d for d in out if d.rule_id == 'SDP-003']
+        assert len(ev) == 1
+        assert ev[0].severity == 'warning'
+        assert ev[0].evidence_level == 'suspected'
+        assert ev[0].evidence == {'offer_ssrc': '0600000841',
+                                  'answer_ssrc': '0600000842'}
 
     def test_tcp_gap_is_insufficient_evidence(self):
         """TCP 承载的序号缺口证据等级必须是 insufficient"""

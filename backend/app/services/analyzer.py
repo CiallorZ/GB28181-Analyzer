@@ -1481,8 +1481,14 @@ def _session_dict(s, sid) -> dict:
         'negotiated_transport': s.negotiated_transport,
         'subject_ssrc': s.subject_ssrc,
         'sdp_ssrc': s.sdp_ssrc,
+        # 仅分析时 SessionInfo 自带；从库里重建的会话行（Row / 测试替身）
+        # 没有该字段，取不到 offer 时 SDP-003 不触发（缺 offer 不判）。
+        'sdp_offer_ssrc': getattr(s, 'sdp_offer_ssrc', '') or '',
         'subject_packet': s.subject_packet,
         'sdp_ssrc_packet': s.sdp_ssrc_packet,
+        # 同 sdp_offer_ssrc：仅分析时 SessionInfo 自带，从库里重建的
+        # 会话行没有该字段，取不到时 SDP-003 只关联 answer 包。
+        'sdp_offer_packet': getattr(s, 'sdp_offer_packet', None),
         'first_media_latency': s.first_media_latency,
         'first_keyframe_latency': s.first_keyframe_latency,
         'call_ids': s.call_ids,
@@ -1535,6 +1541,7 @@ def _message_dict(info) -> dict:
         'source_port': info.source_port, 'destination_port': info.destination_port,
         'parse_errors': info.parse_errors,
         'sdp_address': info.sdp.connection_address if info.sdp else None,
+        'gb_command': info.gb_command or '',
         'sdp_errors': (info.sdp.errors if info.sdp else
                        ['SDP 缺少版本行'] if info.body and 'application/sdp' in info.content_type.lower() else []),
     }

@@ -402,7 +402,7 @@ onMounted(() => {
               </tbody>
             </table>
             <p v-if="sipTruncated" class="message-limit">
-              会话 SIP 消息仅加载前 {{ sip.value.length }} 条（共 {{ sipTotal }} 条）；请用方法或 Call-ID 过滤缩小范围。
+              会话 SIP 消息仅加载前 {{ sip.length }} 条（共 {{ sipTotal }} 条）；请用方法或 Call-ID 过滤缩小范围。
             </p>
             <p v-else-if="filtered.length > MESSAGE_ROW_LIMIT" class="message-limit">
               仅显示前 {{ MESSAGE_ROW_LIMIT }} / {{ filtered.length }} 条；请用方法或 Call-ID 过滤缩小范围。
