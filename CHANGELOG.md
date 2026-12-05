@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## [1.9.1] - 2026-12-05
+
+### 第七轮迭代：分析引擎按 GB/T 28181 标准校准（分支 `rem/engine-spec-review`，基底 main 7973fa4）
+
+- SIP 会话拆分改按 (Call-ID, To-Tag) 双键（F1）：被叫方 BYE 不再被拆成孤会话，会话结束原因与 SIP-007 恢复正常判定；多 Dialog 端到端回归覆盖分叉 INVITE。
+- SDP-003 改为比对 INVITE offer 与 200 OK 应答的 `y=` 字段（F2）：Subject 头第二字段是媒体流序号不是 SSRC，不再拿它比对；判定降为 WARNING/疑似。SDP-005 与媒体归属（F3/F4）同步去掉 Subject 比对，媒体流改跟 INVITE offer 的 SSRC。
+- 新增 SIP-009（F5）：MESSAGE 正向完成记录（保活/设备控制/设备信息/设备状态/订阅/通知）按事务聚合计数，不再计入结论判定；`build_verdict` 只按非观察项定结论。
+- 新增 SIP-010（F6）：32 秒窗口内同一请求重复未响应报异常，REGISTER/INVITE/ACK 除外；文案不写「离线/下线」。
+- SIP-005 标记为仅观察项，不再进入结论。
+- 随带修了 3 处 CI 掩盖的失败：100MB 压测的 3 元组解包、`cross-spawn` 锁到 ^7.1.0（npm audit 门禁）、SipView 模板 `{{ sip.value.length }}` 应为 `{{ sip.length }}`（SIP 超 500 条时整个视图崩溃）。
+
+- 验证（本轮实测）：后端 pytest 741 passed / 5 skipped、ruff clean；前端 Vitest 346 passed；CI 8 项全绿；真机抓包（2026-11-24，279 包）重跑：结论 attention，SDP-003 已消失，SIP-009 保活 8/8、设备信息 20/20、设备状态 20/20、订阅 1/1、通知 10/10。
+
 ## [1.9.0] - 2026-12-03
 
 ### 第六轮迭代（分支 `rem/round-6-ux-fixes`，基底 main 2f11f9f）
