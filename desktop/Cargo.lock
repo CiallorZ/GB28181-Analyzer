@@ -46,7 +46,7 @@ checksum = "3e44f110d1777dc6559a51e7d45083945ded4f1bf3305494350f693b6d20b9c8"
 
 [[package]]
 name = "gb28181-desktop"
-version = "1.9.0"
+version = "1.9.1"
 dependencies = [
  "embed-resource",
  "windows-sys",
