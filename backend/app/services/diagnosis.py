@@ -485,12 +485,31 @@ def build_verdict(diagnostics, sessions, streams, stats, limits) -> dict:
         else:
             actions = [_VERDICT_GENERIC_ACTION[status]]
 
+    # 业务结论：SIP-009 正面记录里解析出的业务结果（目录/录像/设备等），
+    # 随一眼结论一起返回，供结果页首屏直接呈现。只取有 summary 的项。
+    business_conclusions = []
+    for d in items:
+        if str(_verdict_field(d, 'rule_id') or '') != 'SIP-009':
+            continue
+        evidence = _verdict_field(d, 'evidence')
+        if not isinstance(evidence, dict):
+            continue
+        biz = evidence.get('business')
+        if not isinstance(biz, dict) or not biz.get('summary'):
+            continue
+        business_conclusions.append({
+            'title': str(_verdict_field(d, 'title') or ''),
+            'summary': str(biz.get('summary') or ''),
+            'kind': str(biz.get('kind') or ''),
+        })
+
     return {
         'status': status,
         'headline': headline,
         'confidence': confidence,
         'lead_rule_ids': lead_rule_ids,
         'actions': actions,
+        'business_conclusions': business_conclusions,
         'stages': build_stage_conclusions(
             diagnostics, sessions, streams, stats, limits),
     }
@@ -509,6 +528,256 @@ def _packets_of(messages: list, call_ids: list, predicate, limit: int = 5
             if len(ids) >= limit:
                 break
     return ids
+
+
+# ---------------------------------------------------------------
+# 业务结论（SIP-009 的内容层）：把 MESSAGE 报文里解析出的业务结果
+# 翻译成人话结论。纪律（第 7 轮校准报告 §1.1）：
+# - 结论只能来自解析出的证据（xml_items / record_items / gb_fields），
+#   绝不从 Subject 头或未解析字段推断；
+# - 缺失数据时明说“未观察到”，不编造；
+# - 只是正面记录（observation_only），不进 verdict 的问题判定。
+# ---------------------------------------------------------------
+_BUSINESS_NAME_LIMIT = 5    # 结论里具名列出的结果条数上限
+_BUSINESS_DEVICE_LIMIT = 3  # 结论里具名列出的设备数上限
+
+
+def _new_business_content() -> dict:
+    return {
+        'devices': [],      # 去重后的 DeviceID（首次出现顺序）
+        'items': [],        # DeviceList 明细，按 DeviceID 去重
+        'item_ids': set(),
+        'records': [],      # RecordList 明细，按 (FilePath, StartTime) 去重
+        'record_keys': set(),
+        'ranges': [],       # (StartTime, EndTime) 查询时间范围，去重
+        'info': {},         # device_id -> {Manufacturer, Model, Firmware, DeviceName}
+        'status': {},       # device_id -> Status
+        'online': {},       # device_id -> Online（ONLINE/OFFLINE）
+        'result_by_device': {},  # device_id -> Result
+        'results': [],      # 去重后的 Result 值
+        'sum_nums': [],     # 去重后的 SumNum 值
+    }
+
+
+def _collect_business_content(c: dict, m: dict) -> None:
+    """从一条 MESSAGE 请求报文里收集业务结论素材。"""
+    did = (m.get('device_id') or '').strip()
+    if did and did not in c['devices']:
+        c['devices'].append(did)
+    for it in (m.get('xml_items') or []):
+        if not isinstance(it, dict):
+            continue
+        key = (it.get('DeviceID') or '').strip()
+        if key:
+            if key in c['item_ids']:
+                continue
+            c['item_ids'].add(key)
+        c['items'].append(it)
+    for rec in (m.get('record_items') or []):
+        if not isinstance(rec, dict):
+            continue
+        key = ((rec.get('FilePath') or '').strip(),
+               (rec.get('StartTime') or '').strip())
+        if key in c['record_keys']:
+            continue
+        c['record_keys'].add(key)
+        c['records'].append(rec)
+    fields = m.get('gb_fields') or {}
+    if not isinstance(fields, dict):
+        return
+    start = (fields.get('StartTime') or '').strip()
+    end = (fields.get('EndTime') or '').strip()
+    if start and end and (start, end) not in c['ranges']:
+        c['ranges'].append((start, end))
+    if did:
+        info = c['info'].setdefault(did, {})
+        for key in ('Manufacturer', 'Model', 'Firmware', 'DeviceName'):
+            value = (fields.get(key) or '').strip()
+            if value and key not in info:
+                info[key] = value
+        status = (fields.get('Status') or '').strip()
+        if status and did not in c['status']:
+            c['status'][did] = status
+        online = (fields.get('Online') or '').strip()
+        if online and did not in c['online']:
+            c['online'][did] = online
+    result = (fields.get('Result') or '').strip() or (m.get('result') or '').strip()
+    if result and result not in c['results']:
+        c['results'].append(result)
+    if result and did and did not in c['result_by_device']:
+        c['result_by_device'][did] = result
+    total = (fields.get('SumNum') or '').strip()
+    if total and total not in c['sum_nums']:
+        c['sum_nums'].append(total)
+
+
+def _business_item_name(it: dict) -> str:
+    return ((it.get('Name') or it.get('DeviceID') or it.get('FilePath') or '')
+            .strip() or '未命名')
+
+
+def _business_query_phrase(devices: list) -> str:
+    """查询对象短语：一个设备具名，多个只给个数，没有则为空。"""
+    if len(devices) == 1:
+        return '向设备 %s' % devices[0]
+    if len(devices) > 1:
+        return '向 %d 个设备' % len(devices)
+    return ''
+
+
+def _summarize_business(method: str, cmd_type: str, content: dict | None,
+                        total: int, done: int):
+    """为一组 MESSAGE 业务流生成一句话业务结论。
+
+    返回 (summary, business)：没有内容可讲时 summary 为 None（只保留
+    完成数记录）；business 是进 evidence 的结构化摘要。
+    """
+    kind = (cmd_type or '').strip() or method.lower()
+    if content is None:
+        return None, None
+    if method == 'SUBSCRIBE':
+        # 订阅本身不带业务结果，目录内容随 NOTIFY 推送，在 NOTIFY 组里结论。
+        return None, None
+    devices = content['devices']
+    phrase = _business_query_phrase(devices)
+    business: dict = {'kind': kind}
+    if devices:
+        business['targets'] = devices[:10]
+    summary = None
+
+    if kind == 'Catalog':
+        items = content['items']
+        if items:
+            names = [_business_item_name(it)
+                     for it in items[:_BUSINESS_NAME_LIMIT]]
+            if method == 'NOTIFY':
+                # 目录订阅：内容由设备推送，不是本组主动查询。
+                if len(devices) == 1:
+                    head = '设备 %s 推送目录' % devices[0]
+                elif devices:
+                    head = '%d 个设备推送目录' % len(devices)
+                else:
+                    head = '推送目录'
+                summary = ('目录订阅：%s，返回 %d 个设备/通道：%s（共 %d 个）'
+                           % (head, len(items), '、'.join(names), len(items)))
+            else:
+                head = (phrase + ' ' if phrase else '') + '查询目录'
+                summary = ('目录查询：%s，返回 %d 个设备/通道：%s（共 %d 个）'
+                           % (head, len(items), '、'.join(names), len(items)))
+            business['total'] = len(items)
+            business['names'] = names
+        elif devices:
+            if method == 'NOTIFY':
+                if len(devices) == 1:
+                    head = '设备 %s 推送' % devices[0]
+                else:
+                    head = '%d 个设备推送' % len(devices)
+                summary = '目录订阅：%s，未观察到目录内容' % head
+            else:
+                summary = '目录查询：%s发起查询，未观察到目录响应内容' % (
+                    phrase + ' ' if phrase else '')
+    elif kind == 'RecordInfo':
+        ranges = content['ranges']
+        range_text = ''
+        if ranges:
+            start, end = ranges[0]
+            range_text = ' 在 %s 至 %s' % (start, end)
+            business['start_time'] = start
+            business['end_time'] = end
+        total_n = None
+        if content['sum_nums']:
+            try:
+                total_n = int(content['sum_nums'][0])
+            except (TypeError, ValueError):
+                total_n = None
+        if total_n is None:
+            total_n = len(content['records'])
+        if content['records'] or total_n:
+            names = [_business_item_name(r)
+                     for r in content['records'][:_BUSINESS_NAME_LIMIT]]
+            head = (phrase + ' ' if phrase else '') + '查询'
+            summary = ('录像查询：%s%s的录像，返回 %d 条'
+                       % (head, range_text, total_n))
+            if names:
+                summary += '：%s' % '、'.join(names)
+                if total_n > len(names):
+                    summary += '……'
+                summary += '（共 %d 条）' % total_n
+            if (content['sum_nums'] and content['records']
+                    and len(content['records']) < total_n):
+                summary += '（本次抓包内含 %d 条明细）' % len(content['records'])
+            business['total'] = total_n
+            if names:
+                business['names'] = names
+        elif devices:
+            summary = '录像查询：%s发起查询%s，未观察到录像响应内容' % (
+                phrase + ' ' if phrase else '', range_text)
+    elif kind == 'DeviceInfo':
+        parts = []
+        for did in devices[:_BUSINESS_DEVICE_LIMIT]:
+            info = content['info'].get(did, {})
+            bits = []
+            if info.get('DeviceName'):
+                bits.append('名称 %s' % info['DeviceName'])
+            if info.get('Manufacturer'):
+                bits.append('厂商 %s' % info['Manufacturer'])
+            if info.get('Model'):
+                bits.append('型号 %s' % info['Model'])
+            if info.get('Firmware'):
+                bits.append('固件 %s' % info['Firmware'])
+            if bits:
+                parts.append('设备 %s（%s）' % (did, '、'.join(bits)))
+            else:
+                parts.append('设备 %s 未观察到设备信息响应内容' % did)
+        if parts:
+            summary = '设备信息：' + '；'.join(parts)
+            if len(devices) > _BUSINESS_DEVICE_LIMIT:
+                summary += '（共 %d 个设备）' % len(devices)
+    elif kind == 'DeviceStatus':
+        # 在线状态看 <Online>，<Status> 是设备自报状态（OK/ERROR），
+        # <Result> 是本次查询本身成没成：ERROR 时优先报出。
+        parts = []
+        for did in devices[:_BUSINESS_DEVICE_LIMIT]:
+            result = content['result_by_device'].get(did, '')
+            online = content['online'].get(did, '')
+            status = content['status'].get(did, '')
+            if result == 'ERROR':
+                parts.append('设备 %s 状态查询返回 ERROR' % did)
+            elif online == 'ONLINE':
+                parts.append('设备 %s 在线' % did)
+            elif online == 'OFFLINE':
+                parts.append('设备 %s 离线' % did)
+            elif status == 'OK':
+                parts.append('设备 %s 状态正常' % did)
+            elif status == 'ERROR':
+                parts.append('设备 %s 状态异常' % did)
+            elif status:
+                parts.append('设备 %s 状态为 %s' % (did, status))
+            elif result == 'OK':
+                parts.append('设备 %s 状态查询返回 OK' % did)
+            elif result:
+                parts.append('设备 %s 状态查询结果为 %s' % (did, result))
+            else:
+                parts.append('设备 %s 未观察到状态值' % did)
+        if parts:
+            summary = '设备状态：' + '；'.join(parts)
+            if len(devices) > _BUSINESS_DEVICE_LIMIT:
+                summary += '（共 %d 个设备）' % len(devices)
+    elif kind == 'DeviceControl':
+        if content['results']:
+            summary = '设备控制：%d 条控制指令，响应结果为 %s' % (
+                total, '、'.join(content['results']))
+    elif kind == 'Alarm':
+        if devices:
+            shown = devices[:_BUSINESS_DEVICE_LIMIT]
+            summary = '报警：设备 %s 上报报警' % '、'.join(shown)
+            if len(devices) > _BUSINESS_DEVICE_LIMIT:
+                summary += '（共 %d 个设备）' % len(devices)
+
+    if summary:
+        business['summary'] = summary
+        return summary, business
+    return None, None
 
 
 def _check_business_flows(messages: list) -> list[Diagnostic]:
@@ -556,6 +825,21 @@ def _check_business_flows(messages: list) -> list[Diagnostic]:
         if slot['completed']:
             g['completed'] += 1
         g['packets'].extend(slot['packets'])
+    # 业务结论素材：按（方法，CmdType）从请求报文里收集解析出的内容
+    # （设备目录明细、录像明细、设备信息字段等），与事务计数分开算。
+    content_by_group: dict = {}
+    for m in messages or []:
+        if not m.get('is_request'):
+            continue
+        method = (m.get('cseq_method') or m.get('method') or '').upper()
+        if method not in ('MESSAGE', 'SUBSCRIBE', 'NOTIFY'):
+            continue
+        gkey = (method, m.get('gb_command') or '')
+        slot = content_by_group.get(gkey)
+        if slot is None:
+            slot = _new_business_content()
+            content_by_group[gkey] = slot
+        _collect_business_content(slot, m)
     out = []
     for gkey in group_order:
         g = groups[gkey]
@@ -573,13 +857,20 @@ def _check_business_flows(messages: list) -> list[Diagnostic]:
             desc = '%d 条 %s 事务均收到 2xx 响应' % (total, method)
         else:
             desc = '%d 条 %s 事务中 %d 条收到 2xx 响应' % (total, method, done)
+        description = desc + '，业务流正常完成。'
+        evidence = {'method': method, 'cmd_type': g['cmd_type'],
+                    'completed': done, 'total': total,
+                    'observation_only': True}
+        summary, business = _summarize_business(
+            method, g['cmd_type'], content_by_group.get(gkey), total, done)
+        if summary:
+            description += ' ' + summary
+            evidence['business'] = business
         out.append(Diagnostic(
             rule_id='SIP-009', severity=INFO, evidence_level=CONFIRMED,
             title='%s正常完成（%d/%d）' % (label, done, total),
-            description=desc + '，业务流正常完成。',
-            evidence={'method': method, 'cmd_type': g['cmd_type'],
-                      'completed': done, 'total': total,
-                      'observation_only': True},
+            description=description,
+            evidence=evidence,
             related_packet_ids=g['packets'][:5],
             possible_causes=[], recommendations=[],
         ))

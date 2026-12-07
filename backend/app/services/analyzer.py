@@ -1542,6 +1542,13 @@ def _message_dict(info) -> dict:
         'parse_errors': info.parse_errors,
         'sdp_address': info.sdp.connection_address if info.sdp else None,
         'gb_command': info.gb_command or '',
+        # 业务结论用：报文内容（设备目录 / 录像明细 / 设备信息字段）。
+        'device_id': info.device_id or '',
+        'sn': info.sn or '',
+        'result': info.result or '',
+        'xml_items': info.xml_items or [],
+        'record_items': info.record_items or [],
+        'gb_fields': info.gb_fields or {},
         'sdp_errors': (info.sdp.errors if info.sdp else
                        ['SDP 缺少版本行'] if info.body and 'application/sdp' in info.content_type.lower() else []),
     }

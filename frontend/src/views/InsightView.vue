@@ -13,6 +13,7 @@ import { api } from '../api/client'
 import { useTaskStore } from '../stores/task'
 import { STAGE_STATE } from '../utils/metrics'
 import RootCauseChain from '../components/RootCauseChain.vue'
+import BusinessConclusions from '../components/BusinessConclusions.vue'
 import NatTopology from '../components/NatTopology.vue'
 import ExportReportDialog from '../components/ExportReportDialog.vue'
 import { cachedLoad, cacheKey, taskRevision } from '../utils/taskCache'
@@ -135,6 +136,12 @@ const leadRulesTotal = computed(() => Array.isArray(verdict.value?.lead_rule_ids
   ? verdict.value.lead_rule_ids.filter(v => v != null).length
   : 0)
 const leadRulesOverflow = computed(() => Math.max(0, leadRulesTotal.value - leadRules.value.length))
+// 业务结论：后端 verdict.business_conclusions 的附加字段；旧任务没有时
+// 整块不显示，不影响其他结论。
+const businessConclusions = computed(() => Array.isArray(verdict.value?.business_conclusions)
+  ? verdict.value.business_conclusions.filter(
+      (c) => c && typeof c.summary === 'string' && c.summary.trim())
+  : [])
 
 /* ---------------- 根因链 ---------------- */
 // 后端新增的 summary.root_cause 是附加字段；缺失时整块不显示，不影响其他结论。
@@ -457,6 +464,10 @@ function consult() { store.openAiPanel('general') }
               </div>
             </div>
           </section>
+
+          <!-- 业务结论：报文内容解析结果，紧跟 verdict hero，放在首屏第一单元内 -->
+          <BusinessConclusions v-if="businessConclusions.length"
+                               :conclusions="businessConclusions" />
 
           <!-- 根因链：最可能的失败环节，来自本地规则推理 -->
           <section v-if="rootCause" class="ins-root-cause"

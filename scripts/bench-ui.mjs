@@ -201,7 +201,12 @@ async function main() {
     cwd: join(ROOT, 'backend'),
     env: { ...process.env, DATA_DIR,
       DATABASE_URL: 'sqlite:///' + join(DATA_DIR, 'ui-demo.db').replaceAll('\\', '/'),
-      ALLOWED_HOSTS: '127.0.0.1,localhost', KEEP_TASKS: '50' }
+      ALLOWED_HOSTS: '127.0.0.1,localhost', KEEP_TASKS: '50',
+      // 基准夹具的 created_at 写死在 2026-11-29，服务启动时的 auto_purge
+      // 会按默认 KEEP_DAYS=7 把它的报文索引清掉，导致量测不到行而失败。
+      // 种子脚本自己也设了 KEEP_DAYS=0，这里给后端同样关掉保留天数，
+      // 让基准只测渲染性能，不受保留策略影响。
+      KEEP_DAYS: '0' }
   })
   await waitFor(`http://127.0.0.1:${API_PORT}/api/v1/health`, 'backend')
   run(npm, { args: ['run', 'preview', '--', '--host', '127.0.0.1',

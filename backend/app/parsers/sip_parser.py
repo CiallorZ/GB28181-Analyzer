@@ -135,6 +135,13 @@ class SipInfo:
     sn: str = ''
     result: str = ''
     xml_items: list = field(default_factory=list)
+    # 录像查询响应的 RecordList 明细（DeviceID/Name/FilePath/StartTime/
+    # EndTime/Secrecy/Type/FileSize），与设备目录的 xml_items 分开存放，
+    # 避免 _load_devices 把录像条目误当成设备。
+    record_items: list = field(default_factory=list)
+    # MANSCDP 正文里的标量字段（Manufacturer/Model/Firmware/DeviceName/
+    # Status/SumNum/StartTime/EndTime 等），供业务结论使用。
+    gb_fields: dict = field(default_factory=dict)
     parse_errors: list = field(default_factory=list)
 
     def dialog_key(self) -> str:
@@ -331,7 +338,7 @@ def parse_gb_xml(body: str) -> dict:
 
     out = {'_tag': root.tag}
     for tag in ('CmdType', 'SN', 'DeviceID', 'DeviceName', 'Result', 'Status',
-                'SumNum', 'Event', 'ParentID', 'Manufacturer', 'Model',
+                'Online', 'SumNum', 'Event', 'ParentID', 'Manufacturer', 'Model',
                 'Firmware', 'Owner', 'CivilCode', 'Address', 'Port',
                 'IPAddress', 'Longitude', 'Latitude', 'Secrecy', 'Parental',
                 'RegisterWay', 'IFameCmd', 'PTZCmd', 'StartTime', 'EndTime'):
@@ -341,21 +348,31 @@ def parse_gb_xml(body: str) -> dict:
 
     lst = root.find('DeviceList')
     if lst is not None:
-        items = []
-        for it in lst.findall('Item'):
-            d = {}
-            for ch in it:
-                if ch.text:
-                    d[ch.tag] = ch.text.strip()
-            if d:
-                items.append(d)
-        out['items'] = items
-        out['Num'] = lst.get('Num', str(len(items)))
+        out['items'] = _xml_list_items(lst)
+        out['Num'] = lst.get('Num', str(len(out['items'])))
         try:
-            out['SumNum'] = out.get('SumNum') or str(len(items))
+            out['SumNum'] = out.get('SumNum') or str(len(out['items']))
         except Exception:
             pass
+
+    rec = root.find('RecordList')
+    if rec is not None:
+        out['records'] = _xml_list_items(rec)
+        out['record_num'] = rec.get('Num', str(len(out['records'])))
     return out
+
+
+def _xml_list_items(lst) -> list:
+    """DeviceList / RecordList 的 Item 明细：子元素全量取文本。"""
+    items = []
+    for it in lst.findall('Item'):
+        d = {}
+        for ch in it:
+            if ch.text:
+                d[ch.tag] = ch.text.strip()
+        if d:
+            items.append(d)
+    return items
 
 
 # ---------------------------------------------------------------
@@ -476,6 +493,10 @@ def build_message(raw_header: str, raw_body: bytes, meta: dict) -> SipInfo | Non
                 info.sn = xml.get('SN', '')
                 info.result = xml.get('Result', '')
                 info.xml_items = xml.get('items', [])
+                info.record_items = xml.get('records', [])
+                info.gb_fields = {k: v for k, v in xml.items()
+                                  if k not in ('_tag', 'items', 'records',
+                                               'Num', 'record_num')}
 
     # 必填字段校验
     if not info.call_id:
