@@ -6,7 +6,7 @@
 // - PrecisionWorkspace 可正常加载（模板编译回归）。
 // 挂载方式沿用 verdictConvergence.test.js（jsdom + Vue 原生 createApp）。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, h, nextTick } from 'vue'
+import { createApp, nextTick } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 
