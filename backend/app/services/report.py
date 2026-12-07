@@ -162,6 +162,15 @@ def build_markdown(task, file, sessions, streams, diagnostics) -> str:
                 add('')
                 add('下一步：**%s**' % _cell(root_cause.get('next_check')))
             add('')
+        business = verdict.get('business_conclusions') or []
+        if business:
+            add('业务结论：')
+            add('')
+            for item in business:
+                if isinstance(item, dict) and item.get('summary'):
+                    add('- **%s**：%s' % (_cell(item.get('title') or '业务流'),
+                                          _cell(item.get('summary'))))
+            add('')
         stages = verdict.get('stages') or []
         if stages:
             add('| 阶段 | 状态 | 结论 |')
