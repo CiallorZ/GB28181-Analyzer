@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { api } from '../api/client'
 import { useTaskStore } from '../stores/task'
 import SipLadder from './SipLadder.vue'
+import BusinessConclusions from './BusinessConclusions.vue'
 import PlaybackIllustration from './PlaybackIllustration.vue'
 import LinkVerdict from './LinkVerdict.vue'
 import VideoPlayer from './VideoPlayer.vue'
@@ -81,6 +82,12 @@ const verdictConfidence = computed(() => VD_CONFIDENCE[verdict.value?.confidence
 // 模板里的 :actions 绑定，导致工作台 LinkVerdict 的「下一步检查」恒为空。
 // 这里把后端 verdict.actions 全量传下去，截断（前 4 条）与余数提示由 LinkVerdict 做。
 const verdictActions = computed(() => Array.isArray(verdict.value?.actions) ? verdict.value.actions : [])
+// 业务结论：后端 verdict.business_conclusions 的附加字段；旧任务没有时
+// 整块不显示，不影响原有结论条与阶段链路。
+const businessConclusions = computed(() => Array.isArray(verdict.value?.business_conclusions)
+  ? verdict.value.business_conclusions.filter(
+      (c) => c && typeof c.summary === 'string' && c.summary.trim())
+  : [])
 const counts = computed(() => sum.value.diagnostics)
 const diagnosticTotal = computed(() =>
   Object.values(counts.value || {}).reduce((total, count) => total + (count || 0), 0))
@@ -294,6 +301,9 @@ watch(filtered, (items) => {
               </button>
             </div>
           </section>
+          <!-- 业务结论：报文内容解析结果，紧跟结论条、放在阶段链路之前 -->
+          <BusinessConclusions v-if="businessConclusions.length"
+                               :conclusions="businessConclusions" />
           <!-- 点播链路判定：把"卡在哪一环"紧跟结论，回答"下一步看哪里" -->
           <LinkVerdict v-if="verdict" class="link-verdict"
             :stages="verdict.stages || []"
